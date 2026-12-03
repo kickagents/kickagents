@@ -1,0 +1,375 @@
+"""Generic streaming runner shared by all backends.
+
+Owns process management, the stderr-drain thread, timeout + inactivity watchdogs,
+anti-flood output batching, and final-answer/footer delivery. Everything
+agent-specific is delegated to the Backend (argv + event parsing + footer).
+
+`Runner` is the free edition: after the answer it waits for background tasks to
+finish (the chat stays busy; the watchdog keeps the user informed; /cancel stops).
+The closed Pro package subclasses it to detach instead (see the override points).
+"""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+from . import navigation, outputs
+from .backends import Sink, is_auth_error, is_limit_text
+
+IDLE_WARN_SEC = 120        # first heartbeat after this much silence (then backs off)
+CLI_LAUNCH_RETRY_SEC = 1.5  # a self-updating CLI can vanish for a moment mid-swap
+
+
+def _reap(p, term, kill):
+    """Reap the finished CLI. After the final result it should exit on its own;
+    a background child it spawned may still hold the pipe, but that no longer
+    blocks us (we already delivered the answer before calling this). Give it room
+    to exit cleanly, then SIGTERM the group so the CLI can finalize its session
+    file, and only SIGKILL if it ignores that. Returns True if it had to be
+    signalled (i.e. a lingering process was stopped)."""
+    def close_pipes():
+        for pipe in (p.stdout, p.stderr):
+            try:
+                if pipe:
+                    pipe.close()
+            except (OSError, AttributeError):
+                pass
+
+    try:
+        p.wait(timeout=6)                    # healthy CLI exits within ~1s of result
+        close_pipes()
+        return False
+    except subprocess.TimeoutExpired:
+        pass
+    term()                                   # graceful: lets it finalize its session
+    try:
+        p.wait(timeout=4)
+        close_pipes()
+        return True
+    except subprocess.TimeoutExpired:
+        pass
+    kill()                                   # last resort
+    try:
+        p.wait(timeout=4)
+    except subprocess.TimeoutExpired:
+        pass
+    close_pipes()
+    return True
+
+
+def _send_new_files(tg, cfg, chat_id, cwd, before, touched, since, requested=()):
+    """Attach the files the agent asked for (`[[send: path]]`) and the ones it
+    created this turn, up to outputs.MAX_SEND."""
+    send = getattr(tg, "send_document", None)
+    if send is None:
+        return
+    files = []
+    for path in requested:
+        if os.path.isfile(path) and navigation.is_allowed_path(cfg, path):
+            files.append(path)
+        else:
+            tg.send(chat_id, f"❌ Can't send {path}: not a file or not allowed.")
+    exclude = (os.path.expanduser("~/.telegram-agent-bot-files"),   # user uploads
+               cfg.log_path, cfg.log_path + ".state.json")
+    try:
+        files += [p for p in outputs.new_files(cwd, before, touched, since, exclude)
+                  if p not in files]
+    except Exception as e:  # noqa: BLE001 - never fail a turn over this
+        print(f"[warn] new-file scan: {e}", file=sys.stderr)
+    if not files:
+        return
+
+    base = os.path.realpath(cwd) if cwd else ""     # files come back realpath'd
+
+    def label(path):
+        rel = os.path.relpath(path, base) if base else path
+        return path if rel.startswith("..") else rel
+    for path in files[:outputs.MAX_SEND]:
+        if os.path.getsize(path) > outputs.MAX_BYTES:
+            tg.send(chat_id, f"📦 {label(path)} is over 50 MB, too big for Telegram. It's at:\n{path}")
+        elif not send(chat_id, path, f"📎 {label(path)}"):
+            tg.send(chat_id, f"❌ Couldn't send {label(path)} - it's at:\n{path}")
+    rest = files[outputs.MAX_SEND:]
+    if rest:
+        tg.send(chat_id, f"📦 {len(rest)} more new file(s) not attached:\n"
+                         + "\n".join(label(p) for p in rest[:20])
+                         + ("\n…" if len(rest) > 20 else ""))
+
+
+class Runner:
+    """One agent turn. Override points (all no-ops / waits in the free edition):
+    `wait_background`, `footer_lines`, `intercept_emit`, `is_detached`, `mark_detached`,
+    `cleanup_detached`, `detach`."""
+
+    def __init__(self, tg, cfg, backend, prompt, cwd, session, chat_id, st):
+        self.tg, self.cfg, self.backend = tg, cfg, backend
+        self.prompt, self.cwd, self.session = prompt, cwd, session
+        self.chat_id, self.st = chat_id, st
+        self.p = None
+        self.err_lines = []
+        self.fg_done = threading.Event()        # first result seen (answer ready)
+        self.reader_done = threading.Event()    # stdout reached EOF (process done emitting)
+        self.reap_lock = threading.Lock()       # serialize the finished-vs-detach decision
+        self.stop_watch = threading.Event()
+        self.t0 = time.monotonic()
+        self.buf, self.last_flush = [], time.monotonic()
+        self.buf_lock = threading.RLock()       # reader thread emits, watchdog flushes stale lines
+        self.last_out = time.monotonic()
+        self.last_action = ""                   # most recent progress line
+        self.sink = Sink(self.emit)
+        self.sink.session = session
+
+    # -- override points (free edition behaviour) --
+    def wait_background(self):
+        """Called once the foreground answer is in. Return when the turn may end.
+        Free edition: wait for the stream to end, i.e. every background task
+        finished (or /cancel killed the process group)."""
+        self.reader_done.wait()
+
+    def footer_lines(self):
+        """Free edition: the short footer (model and effort). Pro adds context and limits."""
+        return self.backend.footer_basic(self.sink, self.st, self.cfg)
+
+    def intercept_emit(self, line):
+        """Return True to take over a progress line (Pro: push it after detaching)."""
+        return False
+
+    def is_detached(self):
+        return False
+
+    def mark_detached(self):
+        """Called under reap_lock when the stream is still open at the end of the turn."""
+
+    def cleanup_detached(self):
+        """Called by the reader thread at EOF when the turn had detached."""
+
+    def detach(self):
+        """Stream still open at the end of the turn. Free edition never gets here
+        (it waits for EOF); stop the leftover process to be safe."""
+        _reap(self.p, self.term, self.killpg)
+
+    # -- process helpers --
+    def killpg(self, sig=signal.SIGKILL):
+        try:
+            os.killpg(os.getpgid(self.p.pid), sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    def term(self):
+        self.killpg(signal.SIGTERM)
+
+    # -- streaming --
+    def flush(self):
+        with self.buf_lock:                     # held while sending: keeps message order
+            if not self.buf:
+                return
+            text = "\n".join(self.buf).strip()
+            self.buf.clear()
+            self.last_flush = time.monotonic()
+            if text:
+                self.tg.send(self.chat_id, text)
+
+    def flush_stale(self):
+        """Send buffered lines older than the flush interval. Without this a line printed
+        right before a long silent step (a build, a long command) stayed hidden until the
+        next event or the idle notice."""
+        with self.buf_lock:
+            if self.buf and time.monotonic() - self.last_flush >= self.cfg.stream_flush_sec:
+                self.flush()
+
+    def emit(self, line):
+        line = outputs.strip_send_markers(line)   # files go out after the answer
+        if self.intercept_emit(line):
+            return
+        self.last_out = time.monotonic()
+        if line.strip():
+            self.last_action = line.strip()
+        with self.buf_lock:
+            self.buf.append(line)
+            if sum(len(x) + 1 for x in self.buf) > 1500 or \
+               (time.monotonic() - self.last_flush) > self.cfg.stream_flush_sec:
+                self.flush()
+
+    def watch(self):
+        """Inactivity watchdog: while the agent is quiet (e.g. waiting on a long
+        command / tool), keep the user informed with elapsed time and the last
+        step. Never kills. Also sends buffered lines once they are older than the
+        flush interval, so the last thing the agent said is never stuck."""
+        p = self.p
+        interval = IDLE_WARN_SEC          # grows each nudge; resets when output resumes
+        last_notice = 0.0
+        tick = max(0.2, min(20.0, float(self.cfg.stream_flush_sec or 20.0)))
+        while not self.stop_watch.wait(tick):
+            if not self.st.cancelled:
+                self.flush_stale()
+            if p.poll() is not None or self.st.cancelled:
+                if p.poll() is not None:
+                    return
+                continue
+            now = time.monotonic()
+            if now - self.last_out < IDLE_WARN_SEC:      # producing output -> quiet, reset
+                interval = IDLE_WARN_SEC
+                continue
+            if now - last_notice < interval:             # not time for the next nudge yet
+                continue
+            self.flush()
+            elapsed = int(now - self.t0)
+            mins = f"{elapsed // 60}m {elapsed % 60}s" if elapsed >= 60 else f"{elapsed}s"
+            step = self.last_action.strip()
+            step = "working" if (not step or step[0] in "💭✍️") else step.splitlines()[0][:80]
+            desc = f"running: {step}" if step != "working" else "working"
+            self.tg.send(self.chat_id, f"⏳ still {desc} · ~{mins} elapsed. /cancel to stop")
+            last_notice = now
+            interval = min(interval * 2, 1800)           # back off (cap 30m) to avoid spam
+
+    def reader(self):
+        """Read the whole stream. A backend that manages background tasks natively
+        (Claude) keeps the process alive past the first result to deliver the
+        task-completion callback + its follow-up turn, so we read to EOF instead
+        of breaking. A leftover child that merely holds the pipe (no native bg
+        signal) would never EOF, so there we stop at the first result."""
+        sink = self.sink
+        try:
+            for raw in self.p.stdout:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    o = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                self.backend.handle_event(o, sink)
+                if sink.result:
+                    self.fg_done.set()
+                    if not sink.bg_seen:
+                        break
+        finally:
+            self.fg_done.set()
+            with self.reap_lock:           # atomic vs the end-of-turn detach decision
+                self.reader_done.set()
+                owned = self.is_detached()
+            if owned:                      # the turn already ended; own the cleanup
+                self.cleanup_detached()
+
+    def already_shown(self, text):
+        """True if `text` was already streamed live (so we don't re-send it)."""
+        text = outputs.strip_send_markers(text)
+        return not text.strip() or "".join(text.split()) in "".join(
+            outputs.strip_send_markers(self.sink.partial).split())
+
+    # -- the turn --
+    def run(self):
+        """Run the agent and stream to the chat. Returns (new_session_id, error|None)."""
+        tg, cfg, backend, st, chat_id = self.tg, self.cfg, self.backend, self.st, self.chat_id
+        cwd, session, prompt = self.cwd, self.session, self.prompt
+        send_files = getattr(cfg, "send_generated_files", False)
+        if send_files:
+            prompt += outputs.SEND_HINT          # teach the agent the [[send: path]] marker
+        argv = backend.build_argv(cfg, prompt, cwd, session, st)
+        started_at = time.time()
+        before = outputs.snapshot(cwd) if send_files else set()
+        for attempt in range(2):
+            try:
+                self.p = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, text=True,
+                                          start_new_session=True, bufsize=1)
+                break
+            except FileNotFoundError:
+                if attempt == 0:               # CLI may be briefly gone mid auto-update
+                    time.sleep(CLI_LAUNCH_RETRY_SEC)
+                    continue
+                return session, (
+                    f"⚠️ '{backend.name}' CLI not found ({argv[0]}). It may be updating - "
+                    f"resend in a moment, or set its full path in secrets.env "
+                    f"(TGCLAUDE_{backend.name.upper()}_BIN).")
+        p = self.p
+        st.proc = p
+        err_lines = self.err_lines
+        threading.Thread(target=lambda: err_lines.extend(p.stderr) if p.stderr else None,
+                         daemon=True).start()
+
+        hard_timer = None
+        if cfg.timeout_sec > 0:
+            hard_timer = threading.Timer(cfg.timeout_sec, self.killpg)
+            hard_timer.daemon = True
+            hard_timer.start()
+
+        threading.Thread(target=self.watch, daemon=True).start()
+        threading.Thread(target=self.reader, daemon=True).start()
+
+        self.fg_done.wait()
+        self.wait_background()
+
+        self.stop_watch.set()
+        if hard_timer:
+            hard_timer.cancel()
+        self.flush()
+
+        sink = self.sink
+        if not sink.result:
+            if st.cancelled:
+                outcome = (sink.session, None)
+            else:
+                salvage = (sink.answer or sink.partial).strip()
+                if salvage:
+                    if not self.already_shown(salvage):
+                        tg.send(chat_id, outputs.strip_send_markers(salvage))
+                    tg.send(chat_id, "⚠️ (turn may be incomplete)")
+                    outcome = (sink.session, None)
+                elif sink.err:
+                    outcome = (sink.session, f"⚠️ {backend.name} error: {sink.err}")
+                else:
+                    tail = "".join(err_lines)[-800:]
+                    outcome = (sink.session,
+                               f"⚠️ Request interrupted (no final answer).\n{tail}")
+        else:
+            if sink.answer and not self.already_shown(sink.answer):   # not already streamed
+                tg.send(chat_id, outputs.strip_send_markers(sink.answer))
+            foot = self.footer_lines()
+            if foot:
+                tg.send(chat_id, "\n".join(foot))
+            outcome = (sink.session, None)
+
+        # Decide atomically whether the turn finished or the stream is still open,
+        # so we never both reap here and in the reader thread's finally.
+        with self.reap_lock:
+            finished = self.reader_done.is_set()
+            if not finished:
+                self.mark_detached()
+
+        if finished:
+            # everything - including any background callback - finished within the turn.
+            # A leftover child that merely held the pipe (no native bg protocol) is
+            # stopped by _reap; say so.
+            if _reap(p, self.term, self.killpg):
+                tg.send(chat_id, "🧹 A background task was left running and has been "
+                                 "stopped - it can't continue after the turn ends.")
+        else:
+            self.detach()
+
+        if send_files and not st.cancelled:
+            requested = outputs.send_requests(sink.partial + "\n" + (sink.answer or ""), cwd)
+            _send_new_files(tg, cfg, chat_id, cwd, before, sink.touched, started_at, requested)
+
+        # Flag a usage/rate-limit block so the app can react (Pro: auto-continue at reset).
+        blocked_text = " ".join(filter(None, [
+            sink.answer, sink.err, outcome[1], "".join(err_lines)[-1500:]]))
+        if is_limit_text(blocked_text):
+            st.limit_hit = True
+            st.limit_reset_epoch = backend.limit_reset_epoch(cfg)
+        else:
+            st.limit_hit = False
+            st.limit_reset_epoch = 0.0
+        # a CLI that refused for lack of auth: the app reacts (Pro: one-tap re-login)
+        st.auth_failed = bool(blocked_text) and is_auth_error(blocked_text)
+        return outcome
+
+
+def run_stream(tg, cfg, backend, prompt, cwd, session, chat_id, st, runner_cls=None):
+    """Run one turn with `runner_cls` (default: the free-edition Runner)."""
+    cls = runner_cls or Runner
+    return cls(tg, cfg, backend, prompt, cwd, session, chat_id, st).run()

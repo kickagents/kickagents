@@ -1,0 +1,330 @@
+import dataclasses
+import os
+import stat
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from agentbot import diag, envfile, wizard  # noqa: E402
+from agentbot.config import Project  # noqa: E402
+from test_app import cfg, fake_app  # noqa: E402
+
+
+class EnvFileTests(unittest.TestCase):
+    def test_set_update_remove_keeps_other_lines(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "secrets.env")
+            with open(path, "w") as f:
+                f.write('# comment\nexport TG_BOT_TOKEN="t"\nexport A="1"\nexport A="dup"\n')
+            envfile.set_vars(path, {"A": "x y", "B": 'q"$`\\', "TG_BOT_TOKEN": None})
+            with open(path) as f:
+                text = f.read()
+            self.assertIn("# comment", text)
+            self.assertNotIn("TG_BOT_TOKEN", text)
+            self.assertEqual(text.count("export A="), 1)
+            self.assertEqual(envfile.read(path), {"A": "x y", "B": 'q"$`\\'})
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    def test_value_survives_a_real_shell(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.env")
+            tricky = 'a b"c$HOME`x`\\z'
+            envfile.set_vars(path, {"V": tricky})
+            import subprocess
+            out = subprocess.run(["bash", "-c", f'source "{path}"; printf %s "$V"'],
+                                 capture_output=True, text=True).stdout
+            self.assertEqual(out, tricky)
+
+
+def setup_app(d, code="pair-code-123", allowed=frozenset()):
+    c = dataclasses.replace(cfg(), allowed_ids=set(allowed), setup_code=code,
+                            secrets_path=os.path.join(d, "secrets.env"), home_dir=d,
+                            log_path=os.path.join(d, "audit.log"))
+    bot = fake_app(c)
+    bot._project_notice = ""
+    return bot
+
+
+def msg(text, user=7):
+    return {"chat": {"id": user, "type": "private"}, "from": {"id": user}, "text": text}
+
+
+def cbq(data, user=7):
+    return {"id": "q", "from": {"id": user}, "data": data,
+            "message": {"chat": {"id": user}, "message_id": 5}}
+
+
+class PairingTests(unittest.TestCase):
+    def test_right_code_makes_sender_the_owner(self):
+        with tempfile.TemporaryDirectory() as d:
+            bot = setup_app(d)
+            with mock.patch.object(wizard, "find_agents", return_value=[]):
+                bot.handle_message(msg("/start pair-code-123"))
+            self.assertEqual(bot.cfg.allowed_ids, {7})
+            self.assertEqual(bot.cfg.setup_code, "")
+            saved = envfile.read(os.path.join(d, "secrets.env"))
+            self.assertEqual(saved["TG_ALLOWED_USER_IDS"], "7")
+            self.assertNotIn("TG_AGENT_SETUP_CODE", saved)
+            self.assertTrue(any("Paired" in t for _, t in bot.tg.sent))
+
+    def test_wrong_code_pairs_nobody_and_locks_after_attempts(self):
+        with tempfile.TemporaryDirectory() as d:
+            bot = setup_app(d)
+            for _ in range(wizard.MAX_PAIR_ATTEMPTS + 3):
+                bot.handle_message(msg("/start guess"))
+            bot.handle_message(msg("/start pair-code-123"))      # too late for user 7
+            self.assertEqual(bot.cfg.allowed_ids, set())
+            self.assertEqual(len(bot.tg.sent), wizard.MAX_PAIR_ATTEMPTS)
+
+    def test_without_code_only_shows_user_id(self):
+        with tempfile.TemporaryDirectory() as d:
+            bot = setup_app(d, code="")
+            bot.handle_message(msg("hi"))
+            self.assertEqual(bot.cfg.allowed_ids, set())
+            self.assertIn("Your user id: 7", bot.tg.sent[0][1])
+
+
+class WizardFlowTests(unittest.TestCase):
+    def test_full_setup_saves_and_applies_without_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("api", "web"):
+                os.makedirs(os.path.join(d, "work", name, ".git"))
+            typed = os.path.join(d, "notes")
+            os.makedirs(typed)
+            bot = setup_app(d, code="", allowed={7})
+            agents = [("codex", "Codex", "/bin/codex")]
+            with mock.patch.object(wizard, "find_agents", return_value=agents):
+                bot.handle_message(msg("hello"))                   # setup mode -> wizard
+                self.assertIn("Which agent", bot.tg.markup[-1][1])
+                bot.handle_callback(cbq("wz:agent:codex"))
+                cands = bot.wiz().chats[7]["cands"]
+                self.assertEqual(len(cands), 2)
+                bot.handle_callback(cbq("wz:prj:0"))
+                bot.handle_message(msg(typed))                     # a typed path
+                bot.handle_callback(cbq("wz:done"))
+            self.assertEqual(bot.cfg.default_backend, "codex")
+            self.assertEqual([p.path for p in bot.cfg.projects],
+                             [os.path.realpath(cands[0]), os.path.realpath(typed)])
+            saved = envfile.read(os.path.join(d, "secrets.env"))
+            self.assertEqual(saved["TG_AGENT_DEFAULT_AGENT"], "codex")
+            self.assertIn("notes=", saved["TG_AGENT_PROJECTS"])
+            st = bot.store.get(7)
+            self.assertEqual(st.cwd, bot.cfg.projects[0].path)
+            self.assertFalse(bot.wiz().setup_pending())
+            # free edition: the last step offers Pro through the store bot (URL buttons only)
+            text, markup = bot.tg.markup[-1][1], bot.tg.markup[-1][2]
+            self.assertIn("/license <key>", text)
+            urls = [b["url"] for row in markup["inline_keyboard"] for b in row]
+            self.assertEqual(urls, [f"https://t.me/{wizard.STORE_BOT}?start=trial",
+                                    f"https://t.me/{wizard.STORE_BOT}"])
+
+    def test_license_downloads_pro_when_missing(self):
+        import dataclasses
+        from agentbot import pro_download
+        with tempfile.TemporaryDirectory() as d:
+            bot = setup_app(d, code="", allowed={7})
+            bot.cfg = dataclasses.replace(bot.cfg, license_server="",
+                                          license_file=os.path.join(d, "license.key"))
+            with mock.patch.object(pro_download, "installed", return_value=False):
+                bot.handle_command(7, bot.store.get(7), "/license KEY")
+            self.assertIn("Downloading Pro", bot.tg.sent[-2][1])
+            self.assertIn("Could not download Pro: Pro download is off", bot.tg.sent[-1][1])
+            with mock.patch.object(pro_download, "installed", return_value=False), \
+                    mock.patch.object(pro_download, "install", return_value="1.0") as inst, \
+                    mock.patch("agentbot.hooks.load_pro", return_value=None):
+                bot.handle_command(7, bot.store.get(7), "/license KEY2")
+            inst.assert_called_once_with("KEY2", "", bot.cfg.pro_dir)
+
+    def test_license_without_key_in_free_edition_offers_the_store(self):
+        with tempfile.TemporaryDirectory() as d:
+            bot = setup_app(d, code="", allowed={7})
+            bot.handle_command(7, bot.store.get(7), "/license")
+            self.assertIn("Free edition", bot.tg.markup[-1][1])
+            self.assertIn("start=trial", str(bot.tg.markup[-1][2]))
+
+    def test_setup_mode_never_runs_an_agent(self):
+        with tempfile.TemporaryDirectory() as d:
+            bot = setup_app(d, code="", allowed={7})
+            st = bot.store.get(7)
+            st.active = True
+            with mock.patch.object(wizard, "find_agents", return_value=[]), \
+                    mock.patch.object(bot, "_deliver") as deliver:
+                bot.handle_message(msg("rm -rf everything"))
+            deliver.assert_not_called()
+
+    def test_done_needs_a_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            bot = setup_app(d, code="", allowed={7})
+            with mock.patch.object(wizard, "find_agents",
+                                   return_value=[("claude", "Claude Code", "/bin/claude")]):
+                bot.wiz().start(7)
+                bot.handle_callback(cbq("wz:agent:claude"))
+                bot.handle_callback(cbq("wz:done"))
+            self.assertIn(("q", "Pick at least one folder"), bot.tg.cbq)
+            self.assertTrue(bot.wiz().setup_pending())
+
+    def test_unknown_agent_button_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            bot = setup_app(d, code="", allowed={7})
+            with mock.patch.object(wizard, "find_agents", return_value=[]):
+                bot.wiz().start(7)
+                bot.handle_callback(cbq("wz:agent:evil"))
+            self.assertEqual(bot.wiz().chats[7]["step"], "agent")
+
+
+class HelpersTests(unittest.TestCase):
+    def test_find_repos_skips_hidden_and_nested(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "a", ".git"))
+            os.makedirs(os.path.join(d, "a", "inner", ".git"))      # inside a repo
+            os.makedirs(os.path.join(d, ".hidden", "b", ".git"))
+            os.makedirs(os.path.join(d, "node_modules", "c", ".git"))
+            os.makedirs(os.path.join(d, "x", "y", "z", "deep", ".git"))  # too deep
+            self.assertEqual(wizard.find_repos(d), [os.path.realpath(os.path.join(d, "a"))])
+
+    def test_project_names_are_unique(self):
+        self.assertEqual(wizard.projects_value(["/a/api", "/b/api"]),
+                         [("api", "/a/api"), ("api-2", "/b/api")])
+
+
+class DiagTests(unittest.TestCase):
+    def test_report_is_useful_and_leaks_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            c = dataclasses.replace(cfg((Project("api", d), Project("gone", d + "/x"))),
+                                    secrets_path=os.path.join(d, "secrets.env"))
+            bot = fake_app(c)
+            agents = [("claude", "Claude Code", "/bin/claude"),
+                      ("cursor", "Cursor", "/bin/cursor-agent")]
+
+            def run(argv, timeout=8):
+                if argv[1:] == ["--version"]:
+                    return 0, "2.1.0 (Claude Code)"
+                if argv[1:] == ["auth", "status"]:
+                    return 0, '{"loggedIn": true, "email": "me@example.com"}'
+                return 0, "✓ Logged in as me@example.com"
+            with mock.patch.object(wizard, "find_agents", return_value=agents):
+                text = diag.report(bot, run=run)
+        self.assertIn("free edition", text)
+        self.assertIn("Claude Code: 2.1.0 (Claude Code), logged in", text)
+        self.assertIn("Codex: not installed", text)
+        self.assertIn("✅ api", text)
+        self.assertIn("❌ missing gone", text)
+        self.assertNotIn("me@example.com", text)
+
+    def test_login_parsing(self):
+        self.assertFalse(diag._logged_in("codex", 1, "Not logged in"))
+        self.assertTrue(diag._logged_in("codex", 0, "Logged in using ChatGPT"))
+        self.assertIsNone(diag._logged_in("cursor", 0, "something else"))
+        self.assertFalse(diag._logged_in("claude", 0, '{"loggedIn": false}'))
+
+
+class InstallerHelperTests(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        spec = importlib.util.spec_from_file_location(
+            "setup_helper", os.path.join(root, "bin", "setup_helper.py"))
+        self.h = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.h)
+
+    def test_set_get_unset_via_stdin(self):
+        import io
+        with tempfile.TemporaryDirectory() as d:
+            self.h.SECRETS = os.path.join(d, "secrets.env")
+            with mock.patch("sys.stdin", io.StringIO("123:AAsecret\n")):
+                self.assertEqual(self.h.main(["x", "set", "TG_BOT_TOKEN"]), 0)
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.h.main(["x", "get", "TG_BOT_TOKEN"])
+            self.assertEqual(out.getvalue().strip(), "123:AAsecret")
+            self.h.main(["x", "unset", "TG_BOT_TOKEN"])
+            self.assertEqual(envfile.read(self.h.SECRETS), {})
+
+    def test_pairing_code_is_link_safe_and_random(self):
+        import io
+        import re
+        codes = set()
+        for _ in range(5):
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.h.main(["x", "new-code"])
+            code = out.getvalue().strip()
+            self.assertRegex(code, r"^[A-Za-z0-9_-]{16,64}$")
+            codes.add(code)
+        self.assertEqual(len(codes), 5)
+
+    def test_bot_username_checks_token_with_telegram(self):
+        import io
+        import json as _json
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        body = _json.dumps({"ok": True, "result": {"is_bot": True, "username": "my_bot"}})
+        with mock.patch("urllib.request.urlopen", return_value=Resp(body.encode())) as op:
+            self.assertEqual(self.h.bot_username("123:AAok\n"), "my_bot")
+        self.assertIn("/bot123:AAok/getMe", op.call_args[0][0])
+        self.assertIsNone(self.h.bot_username("has space"))
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("401")):
+            self.assertIsNone(self.h.bot_username("123:AAbad"))
+
+    def _http_error(self, code):
+        import urllib.error
+        return urllib.error.HTTPError("https://api.telegram.org/bot123:AAsecret/getMe",
+                                      code, "x", {}, None)
+
+    def test_check_token_tells_rejected_from_network_problems(self):
+        import socket
+        import urllib.error
+        tok = "123:AAsecret"
+        for code in (401, 404):
+            with mock.patch("urllib.request.urlopen", side_effect=self._http_error(code)):
+                self.assertEqual(self.h.check_token(tok), ("rejected", ""))
+        self.assertEqual(self.h.check_token("has space"), ("rejected", ""))
+        self.assertEqual(self.h.check_token(""), ("rejected", ""))
+        network = [self._http_error(502), self._http_error(429),
+                   urllib.error.URLError(socket.gaierror(8, "nodename nor servname")),
+                   urllib.error.URLError(ConnectionRefusedError(61, "refused")),
+                   socket.timeout("timed out"), ConnectionResetError(54, "reset"),
+                   urllib.error.URLError(f"proxy failed for {tok}")]
+        for err in network:
+            with mock.patch("urllib.request.urlopen", side_effect=err):
+                status, reason = self.h.check_token(tok)
+            self.assertEqual(status, "network", err)
+            self.assertTrue(reason)
+            self.assertNotIn(tok, reason)
+
+    def test_check_token_treats_garbled_answer_as_network(self):
+        import io
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        with mock.patch("urllib.request.urlopen", return_value=Resp(b"<html>portal</html>")):
+            self.assertEqual(self.h.check_token("123:AAx")[0], "network")
+        with mock.patch("urllib.request.urlopen", return_value=Resp(b'{"ok": false}')):
+            self.assertEqual(self.h.check_token("123:AAx"), ("rejected", ""))
+
+    def test_bot_username_command_exit_codes(self):
+        import io
+        cases = [(("ok", "my_bot"), 0, "my_bot"), (("rejected", ""), 1, ""),
+                 (("network", "timed out"), 3, "timed out")]
+        for result, rc, out_text in cases:
+            with mock.patch.object(self.h, "check_token", return_value=result), \
+                    mock.patch("sys.stdin", io.StringIO("123:AAsecret")), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(self.h.main(["x", "bot-username"]), rc)
+            self.assertEqual(out.getvalue().strip(), out_text)
+        with mock.patch("sys.stderr", new_callable=io.StringIO):
+            self.assertEqual(self.h.main(["x", "bot-username", "123:AAsecret"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

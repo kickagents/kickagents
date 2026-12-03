@@ -1,0 +1,34 @@
+name: Feature request
+description: Suggest an improvement to the open core.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Open questions and early ideas fit better in Discussions. Some features (switching
+        agents mid-chat, background tasks, auto-continue, phone login) are part of Pro and
+        stay out of the open core.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How it could work from the chat or the installer.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and workarounds
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: Fit with the project rules
+      options:
+        - label: It needs no third-party Python packages and no new network calls besides Telegram and the agent CLIs.

@@ -1,0 +1,210 @@
+"""Central configuration, read once from environment variables."""
+
+import os
+import sys
+from dataclasses import dataclass, field
+
+
+def _env(name, default=""):
+    return os.environ.get(name, default)
+
+
+def _env_any(names, default=""):
+    for name in names:
+        if name in os.environ:
+            return os.environ[name]
+    return default
+
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_SECRETS = os.path.join(ROOT, "secrets.env")
+
+
+@dataclass(frozen=True)
+class Project:
+    name: str
+    path: str
+
+
+@dataclass
+class Config:
+    bot_token: str
+    allowed_ids: set
+    start_dir: str
+    home_dir: str
+    default_backend: str
+    permission_mode: str
+    allowed_tools: str
+    disallowed_tools: str
+    max_budget_usd: str
+    timeout_sec: int
+    max_prompt_len: int
+    stream_flush_sec: float
+    tg_style: str
+    log_path: str
+    # backends
+    claude_bin: str
+    cursor_bin: str
+    codex_bin: str
+    api: str = field(default="")
+    api_base: str = "https://api.telegram.org"   # Bot API server (TG_AGENT_API_BASE: self-hosted / tests)
+    projects: tuple = field(default_factory=tuple)
+    restrict_to_project: bool = True
+    menu_commands: tuple = field(default_factory=tuple)
+    send_generated_files: bool = True
+    redact_secrets: bool = True
+    sandbox: bool = False           # run Cursor/Codex inside their own OS sandbox
+    license_file: str = ""          # where /license stores a Pro key (read by Pro)
+    license_server: str = "https://license.kickagents.com"  # Pro download; "" = off
+    pro_dir: str = ""               # where the Pro package lives (downloaded into)
+    secrets_path: str = ""          # secrets.env the wizard saves settings to
+    setup_code: str = ""            # one-time pairing code written by the installer
+
+    @classmethod
+    def from_env(cls):
+        token = _env("TG_BOT_TOKEN")
+        if not token:
+            sys.exit("[fatal] TG_BOT_TOKEN is not set")
+        ids_raw = _env("TG_ALLOWED_USER_IDS")
+        ids = {int(x) for x in ids_raw.replace(",", " ").split() if x.strip().isdigit()}
+        home = os.path.realpath(os.path.expanduser("~"))
+        base_dir = os.path.realpath(os.path.expanduser(os.path.expandvars(
+            _env_any(("TG_AGENT_BASE_DIR", "TGCLAUDE_BASE_DIR"), "~")
+        )))
+        projects = _parse_projects(_env("TG_AGENT_PROJECTS"))
+        free_navigation = _free_navigation(projects)
+        start_dir = projects[0].path if projects else base_dir
+        cfg = cls(
+            bot_token=token,
+            allowed_ids=ids,
+            start_dir=start_dir,
+            home_dir=home,
+            default_backend=_parse_default_backend(
+                _env_any(("TG_AGENT_DEFAULT_AGENT", "TG_AGENT_DEFAULT_BACKEND"))
+            ),
+            permission_mode=_env_any(("TG_AGENT_CLAUDE_PERMISSION_MODE", "TGCLAUDE_PERMISSION_MODE"),
+                                     "acceptEdits"),
+            allowed_tools=_env_any(("TG_AGENT_CLAUDE_ALLOWED_TOOLS", "TGCLAUDE_ALLOWED_TOOLS")),
+            disallowed_tools=_env_any(("TG_AGENT_CLAUDE_DISALLOWED_TOOLS", "TGCLAUDE_DISALLOWED_TOOLS")),
+            max_budget_usd=_env_any(("TG_AGENT_CLAUDE_MAX_BUDGET_USD", "TGCLAUDE_MAX_BUDGET_USD")),
+            timeout_sec=int(_env_any(("TG_AGENT_TIMEOUT_SEC", "TGCLAUDE_TIMEOUT_SEC"), "0")),
+            max_prompt_len=int(_env_any(("TG_AGENT_MAX_PROMPT_LEN", "TGCLAUDE_MAX_PROMPT_LEN"), "32000")),
+            stream_flush_sec=float(_env_any(("TG_AGENT_STREAM_FLUSH_SEC", "TGCLAUDE_STREAM_FLUSH_SEC"), "3")),
+            tg_style=_env_any(("TG_AGENT_CLAUDE_TG_STYLE", "TGCLAUDE_TG_STYLE"), _DEFAULT_STYLE),
+            log_path=os.path.expanduser(os.path.expandvars(
+                _env_any(("TG_AGENT_LOG", "TGCLAUDE_LOG"), "~/.telegram-agent-bot-audit.log")
+            )),
+            claude_bin=_env_any(("TG_AGENT_CLAUDE_BIN", "TGCLAUDE_CLAUDE_BIN"), "claude"),
+            cursor_bin=_env_any(("TG_AGENT_CURSOR_BIN", "TGCLAUDE_CURSOR_BIN"),
+                                os.path.expanduser("~/.local/bin/cursor-agent")),
+            codex_bin=_env_any(("TG_AGENT_CODEX_BIN", "TGCLAUDE_CODEX_BIN"), "codex"),
+            projects=projects,
+            restrict_to_project=not free_navigation,
+            menu_commands=_parse_menu_commands(_env("TG_AGENT_MENU_COMMANDS")),
+            send_generated_files=_env_bool("TG_AGENT_SEND_FILES", True),
+            redact_secrets=_env_bool("TG_AGENT_REDACT_SECRETS", True),
+            sandbox=_env_bool("TG_AGENT_SANDBOX", False),
+            license_server=(os.environ["KICKAGENTS_LICENSE_SERVER"].strip()
+                            if "KICKAGENTS_LICENSE_SERVER" in os.environ
+                            else "https://license.kickagents.com"),
+            pro_dir=os.path.expanduser(_env("KICKAGENTS_PRO_PATH") or os.path.join(ROOT, "pro")),
+            license_file=os.path.expanduser(_env("KICKAGENTS_LICENSE_FILE")
+                                            or "~/.kickagents/license.key"),
+            secrets_path=os.path.expanduser(_env("TG_AGENT_SECRETS_FILE") or DEFAULT_SECRETS),
+            setup_code=_env("TG_AGENT_SETUP_CODE").strip(),
+        )
+        cfg.api_base = (_env("TG_AGENT_API_BASE").strip() or "https://api.telegram.org").rstrip("/")
+        cfg.api = f"{cfg.api_base}/bot{token}/"
+        return cfg
+
+
+def _parse_projects(raw):
+    projects = []
+    seen = set()
+    for chunk in raw.replace("\n", ";").split(";"):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        if "=" in chunk:
+            name, path = chunk.split("=", 1)
+            name = name.strip()
+            path = path.strip()
+        else:
+            path = chunk
+            name = ""
+        real = os.path.realpath(os.path.expanduser(os.path.expandvars(path)))
+        if not os.path.isdir(real):
+            sys.exit(f"[fatal] TG_AGENT_PROJECTS path is not a directory: {real}")
+        name = name or os.path.basename(real) or real
+        key = name.lower()
+        if key in seen:
+            sys.exit(f"[fatal] TG_AGENT_PROJECTS contains duplicate project name: {name}")
+        seen.add(key)
+        projects.append(Project(name=name, path=real))
+    return tuple(projects)
+
+
+FREE_NAVIGATION_WARNING = (
+    "Free navigation is ON: the agent can reach every folder your OS user can. "
+    "Set TG_AGENT_PROJECTS to limit it to chosen projects."
+)
+
+
+def _free_navigation(projects):
+    """Safe by default: the bot is confined to TG_AGENT_PROJECTS. Free navigation over the
+    whole disk is an explicit opt-in (TG_AGENT_FREE_NAVIGATION=1, or the older
+    TG_AGENT_RESTRICT_TO_PROJECT=0), so a leaked chat never exposes $HOME by accident.
+    With no projects and no opt-in the bot starts in setup mode: it runs no agent until
+    the owner picks projects in the Telegram setup wizard."""
+    free = _env_bool("TG_AGENT_FREE_NAVIGATION", False) or \
+        not _env_bool("TG_AGENT_RESTRICT_TO_PROJECT", True)
+    if not projects and not free:
+        print("[info] No projects configured yet: the bot runs nothing until you pick "
+              "projects in Telegram (/setup) or set TG_AGENT_PROJECTS.", flush=True)
+    if free:
+        print(f"[warn] {FREE_NAVIGATION_WARNING}", file=sys.stderr, flush=True)
+    return free
+
+
+def _parse_default_backend(raw):
+    backend = raw.strip().lower()
+    if backend and backend not in ("claude", "cursor", "codex"):
+        sys.exit("[fatal] TG_AGENT_DEFAULT_AGENT must be one of: claude, cursor, codex")
+    return backend
+
+
+def _parse_menu_commands(raw):
+    if not raw.strip():
+        return ()
+    allowed = {
+        "project", "cd", "pwd", "ls", "cat", "new", "resume", "model",
+        "claude", "cursor", "codex", "cancel", "bg", "login", "stop", "limits", "whoami", "help",
+        "setup", "diag",
+    }
+    commands = []
+    for item in raw.replace(",", " ").replace(";", " ").split():
+        cmd = item.strip().lower().lstrip("/")
+        if not cmd:
+            continue
+        if cmd not in allowed:
+            sys.exit(f"[fatal] TG_AGENT_MENU_COMMANDS contains unknown command: {cmd}")
+        if cmd not in commands:
+            commands.append(cmd)
+    return tuple(commands)
+
+
+def _env_bool(name, default=False):
+    raw = _env(name)
+    if raw == "":
+        return default
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
+_DEFAULT_STYLE = (
+    "Your response is rendered in a Telegram chat, not a terminal. Format for Telegram: "
+    "use **double asterisks** to bold section headers and labels; use triple-backtick "
+    "fenced blocks WITH a language tag (```java) for ACTUAL code or commands ONLY - never "
+    "wrap prose, explanations, or review findings inside code fences; put a blank line "
+    "between sections; keep lines short; prefix severities with emoji: "
+    "🔴 Blocker/Major, 🟠 Minor, 🔵 Nit, 🟢 Praise."
+)

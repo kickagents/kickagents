@@ -1,0 +1,210 @@
+"""install.sh shell logic: token check retries and service restart on re-install.
+
+install.sh runs in a copy of the repo with a stub setup_helper.py and fake uname,
+systemctl and launchctl on PATH, so nothing touches the network, the real secrets.env
+or the real service manager.
+"""
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOKEN = "123456:AAgood-token"
+
+STUB_HELPER = r'''#!/usr/bin/env python3
+import json, os, secrets, sys
+state_path = os.environ["STUB_STATE"]
+state = json.load(open(state_path))
+cmd = sys.argv[1]
+if cmd == "get":
+    print(state["env"].get(sys.argv[2], ""))
+elif cmd == "set":
+    state["env"][sys.argv[2]] = sys.stdin.read().strip()
+elif cmd == "bot-username":
+    state["checked"].append(sys.stdin.read())
+    code = state["codes"].pop(0) if state["codes"] else 0
+    if code == 0:
+        print("my_bot")
+    elif code == 3:
+        print("timed out")
+elif cmd == "new-code":
+    code = 0
+    print("pair-code")
+else:
+    code = 0
+json.dump(state, open(state_path, "w"))
+sys.exit(code if cmd == "bot-username" else 0)
+'''
+
+FAKE_SYSTEMCTL = r'''#!/usr/bin/env bash
+echo "$*" >> "$FAKE_LOG"
+if [[ "$*" == *is-active* ]]; then
+  [[ "${FAKE_ACTIVE:-0}" == "1" ]] && exit 0
+  exit 3
+fi
+exit 0
+'''
+
+FAKE_LAUNCHCTL = r'''#!/usr/bin/env bash
+echo "$*" >> "$FAKE_LOG"
+case "$1" in
+  print) [[ -f "$FAKE_LOADED" ]] && exit 0; exit 113 ;;
+  bootout) rm -f "$FAKE_LOADED" ;;
+  bootstrap) touch "$FAKE_LOADED" ;;
+esac
+exit 0
+'''
+
+
+def _exe(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+    os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+@unittest.skipIf(sys.platform.startswith("win") or not shutil.which("bash"), "needs bash")
+class InstallScriptTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        self.app = os.path.join(d, "app")
+        os.makedirs(os.path.join(self.app, "bin"))
+        os.makedirs(os.path.join(self.app, "templates"))
+        shutil.copy(os.path.join(ROOT, "install.sh"), self.app)
+        for name in ("install-macos-launchagent.sh",):
+            shutil.copy(os.path.join(ROOT, "bin", name), os.path.join(self.app, "bin"))
+        shutil.copy(os.path.join(ROOT, "templates", "secrets.env.example"),
+                    os.path.join(self.app, "templates"))
+        _exe(os.path.join(self.app, "bin", "setup_helper.py"), STUB_HELPER)
+        self.fakebin = os.path.join(d, "fakebin")
+        os.makedirs(self.fakebin)
+        _exe(os.path.join(self.fakebin, "uname"), '#!/bin/sh\necho "$FAKE_UNAME"\n')
+        _exe(os.path.join(self.fakebin, "claude"), "#!/bin/sh\nexit 0\n")
+        _exe(os.path.join(self.fakebin, "systemctl"), FAKE_SYSTEMCTL)
+        _exe(os.path.join(self.fakebin, "launchctl"), FAKE_LAUNCHCTL)
+        self.home = os.path.join(d, "home")
+        os.makedirs(self.home)
+        self.state = os.path.join(d, "state.json")
+        self.log = os.path.join(d, "calls.log")
+        self.loaded = os.path.join(d, "loaded")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_install(self, env_vars=None, codes=(), stdin="", uname="Linux", active=False,
+                    loaded=False, args=("--no-brand",)):
+        with open(self.state, "w") as f:
+            json.dump({"env": dict(env_vars or {}), "codes": list(codes), "checked": []}, f)
+        if loaded:
+            open(self.loaded, "w").close()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TG_AGENT_")}
+        env.update(PATH=self.fakebin + os.pathsep + os.environ.get("PATH", ""),
+                   HOME=self.home, STUB_STATE=self.state, FAKE_LOG=self.log,
+                   FAKE_UNAME=uname, FAKE_ACTIVE="1" if active else "0",
+                   FAKE_LOADED=self.loaded)
+        r = subprocess.run(["bash", os.path.join(self.app, "install.sh")] + list(args),
+                           input=stdin, capture_output=True, text=True, env=env, timeout=60)
+        with open(self.state) as f:
+            state = json.load(f)
+        calls = []
+        if os.path.exists(self.log):
+            with open(self.log) as f:
+                calls = f.read().splitlines()
+        return r, state, calls
+
+    # --- token check ---------------------------------------------------------------
+
+    def test_network_failure_on_saved_token_retries_same_token(self):
+        r, state, _ = self.run_install({"TG_BOT_TOKEN": TOKEN, "TG_ALLOWED_USER_IDS": "7"},
+                                       codes=[3, 0], stdin="\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Could not reach Telegram (network problem: timed out)", r.stdout)
+        self.assertNotIn("did not accept", r.stdout)
+        self.assertNotIn("Paste the bot token", r.stdout)
+        self.assertIn("Using your bot @my_bot", r.stdout)
+        self.assertEqual(state["checked"], [TOKEN, TOKEN])
+        self.assertNotIn(TOKEN, r.stdout + r.stderr)
+
+    def test_network_failure_on_new_token_keeps_it_for_retry(self):
+        r, state, _ = self.run_install({"TG_ALLOWED_USER_IDS": "7"}, codes=[3, 3, 0],
+                                       stdin=TOKEN + "\n\n\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.count("Could not reach Telegram"), 2)
+        self.assertEqual(r.stdout.count("Paste the bot token"), 1)
+        self.assertEqual(state["checked"], [TOKEN] * 3)
+        self.assertEqual(state["env"]["TG_BOT_TOKEN"], TOKEN)
+        self.assertNotIn(TOKEN, r.stdout + r.stderr)
+
+    def test_network_failure_without_input_exits_cleanly(self):
+        r, state, _ = self.run_install({"TG_BOT_TOKEN": TOKEN}, codes=[3], stdin="")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(state["env"]["TG_BOT_TOKEN"], TOKEN)     # kept, not replaced
+        self.assertNotIn("did not accept", r.stdout)
+        self.assertNotIn("Starting the bot", r.stdout)
+
+    def test_rejected_token_asks_for_a_new_one(self):
+        r, state, _ = self.run_install({"TG_ALLOWED_USER_IDS": "7"}, codes=[1, 0],
+                                       stdin="bad\n" + TOKEN + "\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Telegram did not accept this token", r.stdout)
+        self.assertNotIn("Could not reach Telegram", r.stdout)
+        self.assertEqual(state["checked"], ["bad", TOKEN])
+        self.assertEqual(state["env"]["TG_BOT_TOKEN"], TOKEN)
+
+    def test_rejected_saved_token_is_replaced(self):
+        r, state, _ = self.run_install({"TG_BOT_TOKEN": "old", "TG_ALLOWED_USER_IDS": "7"},
+                                       codes=[1, 0], stdin=TOKEN + "\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("rejected the token in secrets.env", r.stdout)
+        self.assertEqual(state["env"]["TG_BOT_TOKEN"], TOKEN)
+
+    # --- Linux: systemd --------------------------------------------------------------
+
+    def test_systemd_fresh_install_starts_once(self):
+        r, _, calls = self.run_install({"TG_BOT_TOKEN": TOKEN, "TG_ALLOWED_USER_IDS": "7"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("--user enable --now kickagents.service", calls)
+        self.assertFalse([c for c in calls if " restart " in f" {c} "])
+        unit = os.path.join(self.home, ".config", "systemd", "user", "kickagents.service")
+        self.assertTrue(os.path.isfile(unit))
+
+    def test_systemd_reinstall_restarts_running_service(self):
+        r, _, calls = self.run_install({"TG_BOT_TOKEN": TOKEN, "TG_ALLOWED_USER_IDS": "7"},
+                                       active=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("--user restart kickagents.service", calls)
+        self.assertIn("--user enable kickagents.service", calls)
+        self.assertNotIn("--user enable --now kickagents.service", calls)
+        self.assertLess(calls.index("--user daemon-reload"),
+                        calls.index("--user restart kickagents.service"))
+        self.assertIn("Restarted the systemd user service", r.stdout)
+
+    # --- macOS: launchd --------------------------------------------------------------
+
+    def _launchctl(self, calls):
+        return [c.split()[0] + (" -k" if " -k " in f" {c} " else "")
+                for c in calls if not c.startswith("print")]
+
+    def test_launchd_fresh_install_starts_once(self):
+        r, _, calls = self.run_install({"TG_BOT_TOKEN": TOKEN, "TG_ALLOWED_USER_IDS": "7"},
+                                       uname="Darwin")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self._launchctl(calls), ["bootstrap", "kickstart"])
+        self.assertIn("Running in the background", r.stdout)
+
+    def test_launchd_reinstall_reloads_loaded_agent(self):
+        r, _, calls = self.run_install({"TG_BOT_TOKEN": TOKEN, "TG_ALLOWED_USER_IDS": "7"},
+                                       uname="Darwin", loaded=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self._launchctl(calls), ["bootout", "bootstrap", "kickstart"])
+        self.assertIn("Restarted with the current code", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,83 @@
+name: Bug report
+description: Something in the bot or the installer does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste your bot token, `secrets.env`, API keys or pairing codes here.** If you
+        did by accident, revoke the token in @BotFather (`/revoke`).
+        Security problems go through [SECURITY.md](https://github.com/kickagents/kickagents/blob/main/SECURITY.md), not public issues.
+        Check [docs/TROUBLESHOOTING.md](https://github.com/kickagents/kickagents/blob/main/docs/TROUBLESHOOTING.md) first.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Send ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: diag
+    attributes:
+      label: /diag output
+      description: Send `/diag` to your bot and paste the reply. It is built to be safe to share (no tokens, e-mails or file contents), but read it before posting. If the bot does not answer at all, write "no reply".
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS and version
+      placeholder: macOS 15.2 / Ubuntu 24.04
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version
+      description: Output of `python3 -V`
+    validations:
+      required: true
+  - type: textarea
+    id: agents
+    attributes:
+      label: Agent CLI versions
+      description: For the agent(s) involved, e.g. `claude --version`, `cursor-agent --version`, `codex --version`.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: start
+    attributes:
+      label: How the bot runs
+      options:
+        - macOS LaunchAgent (install.sh / start.sh daemon)
+        - Linux systemd user service (install.sh)
+        - In a terminal (start.sh terminal)
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Edition
+      options:
+        - Free
+        - Pro
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines
+      description: From `launchd.err` / `launchd.out` in the kickagents folder (macOS) or `journalctl --user -u kickagents` (Linux). Remove anything private first.
+      render: text

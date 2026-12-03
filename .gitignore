@@ -1,0 +1,11 @@
+# local secrets & runtime - never commit
+secrets.env
+*.log
+audit.log
+launchd.out
+launchd.err
+__pycache__/
+*.pyc
+*.state.json
+.DS_Store
+pro/

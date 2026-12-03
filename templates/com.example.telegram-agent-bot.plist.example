@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- macOS LaunchAgent template. Edit the paths (replace YOURNAME), save as
+     ~/Library/LaunchAgents/telegram-agent-bot.plist, then:
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/telegram-agent-bot.plist
+     Manage:
+       launchctl kickstart -k gui/$(id -u)/com.example.telegram-agent-bot   # restart
+       launchctl bootout   gui/$(id -u)/com.example.telegram-agent-bot      # stop -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.example.telegram-agent-bot</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/YOURNAME/telegram-agent-bot/start.sh</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/YOURNAME/telegram-agent-bot</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!-- launchd PATH is minimal; add wherever your agent CLIs live -->
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/Users/YOURNAME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <key>StandardOutPath</key>
+    <string>/Users/YOURNAME/telegram-agent-bot/launchd.out</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/YOURNAME/telegram-agent-bot/launchd.err</string>
+</dict>
+</plist>

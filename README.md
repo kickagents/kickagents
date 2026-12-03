@@ -1,0 +1,203 @@
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/lockup-dark.svg">
+    <img src="assets/brand/lockup-light.svg" alt="kickagents" height="64">
+  </picture>
+</h1>
+
+**Kick your AI coding agents from Telegram.** Claude Code, Cursor and Codex run on
+*your* computer; you give them tasks, watch them work and get the results on your phone.
+
+<p align="center">
+  <img src="assets/demo.gif" width="800" alt="Demo: a task sent from the phone in Telegram at a dinner table; the coding agent runs on the computer and replies with the fix and passing tests">
+</p>
+
+<!-- OWNER: once the repo is public, you can also drag an MP4 (e.g. the 35 s promo) into the
+     README editor on github.com. GitHub uploads it and renders it as an inline video player. -->
+
+- **Your bot, your token, your machine.** You create your own Telegram bot in two
+  minutes. Your prompts, code and answers never pass through a kickagents server,
+  because there isn't one in the path. Nothing to breach on our side, nothing to shut down.
+- **No open ports.** The bot long-polls Telegram: outbound HTTPS only, no tunnel.
+- **The official CLIs, your own logins.** kickagents runs the unmodified `claude`,
+  `cursor-agent` and `codex`, logged in with your own accounts. It never stores or
+  forwards your agent credentials.
+- **Zero dependencies.** Pure Python standard library. Read it all in an afternoon.
+
+> New here? **[docs/QUICKSTART.md](docs/QUICKSTART.md)**. Stuck?
+> **[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)**.
+> Working on the code (human or AI agent)? Read **[AGENTS.md](AGENTS.md)** and
+> **[CONTRIBUTING.md](CONTRIBUTING.md)** first.
+> Security model: **[SECURITY.md](SECURITY.md)**. Compared with Remote Control, Channels,
+> Happy and Omnara: **[docs/COMPARISON.md](docs/COMPARISON.md)**.
+
+## Free and Pro
+
+| | Free | Pro |
+|---|---|---|
+| Agents | One of Claude Code, Cursor, Codex (your choice) | All three, switch in the middle of a chat |
+| Live progress | Streams tool calls, edits and the answer as they happen | Same |
+| Long tasks | Background tasks keep the chat busy until they finish | **Background tasks free the chat** and report back when done |
+| Usage limits | "Limit reached, resend later" | **Continues automatically** when the limit resets |
+| Agent login expired | Log in again at the computer | **Log in from the phone** |
+| Projects | Up to 2 | Unlimited, plus `/cd` `/ls` `/cat` browsing and file downloads |
+| Models and history | Default model, current session | `/model` and effort picker, `/resume` past sessions |
+| Phone formatting | Markdown, safe message splitting | Tables as cards, pretty JSON, footer with context and plan limits, `/limits` |
+
+**In short: Free works while you're on it. Pro works without you.** Start a refactor in the
+evening, let the agent wait out a usage limit at night, read the result in the morning.
+
+Pro is a separate package (`kickagents_pro`) with a license key bound to your Telegram
+account, with a 7-day trial from [@kickagents_bot](https://t.me/kickagents_bot) (trial, purchase
+with Telegram Stars, your key). Send the key to your bot with `/license <key>`: Pro turns on
+at once, no restart. The key is checked offline (a signature, no phone-home to run); when
+it expires the bot keeps working as the free edition. The bot finds Pro through
+`KICKAGENTS_PRO_PATH` or a `pro/` folder next to it; the first `/license <key>` downloads
+it there for your Python version and platform.
+
+## Requirements
+
+- macOS or Linux with **Python 3.8+**.
+- A Telegram account.
+- At least one agent CLI installed and logged in:
+  - **Claude Code:** `claude` on PATH (subscription or API key).
+  - **Cursor:** `cursor-agent` on PATH, `cursor-agent login`.
+  - **Codex:** `codex` on PATH, `codex login`.
+
+## Setup (5 minutes)
+
+1. **Create your bot:** message [@BotFather](https://t.me/BotFather), send `/newbot`,
+   copy the token. This is *your* bot: only you in it, and its name and avatar stay yours to change.
+2. **Run the installer** in the kickagents folder:
+   ```bash
+   ./install.sh
+   ```
+   It checks Python and your agent CLIs, asks for the bot token (and verifies it with
+   Telegram), saves everything to `secrets.env` (`chmod 600`) and starts the bot in the
+   background: a LaunchAgent on macOS, a `systemd --user` service on Linux.
+   It also gives your bot the kickagents name, avatar, description, about text and
+   command menu. Change any of it later in @BotFather; reapply it with
+   `./install.sh --brand`, or skip it with `./install.sh --no-brand`.
+3. **Open the link it prints** on your phone and press Start. The link carries a
+   one-time pairing code: the account that opens it becomes the bot's only owner.
+4. **Finish in Telegram:** pick your agent and the project folders with buttons (found
+   git repositories are suggested, or send any path). Done, send a task.
+
+Change the agent or folders later with `/setup`. Something not working? `/diag` sends a
+report (versions, logins, folders, permissions) that is safe to share with support.
+Common failures and fixes: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+
+Prefer manual setup? Copy `templates/secrets.env.example` to `secrets.env`, fill in
+`TG_BOT_TOKEN`, `TG_ALLOWED_USER_IDS` and `TG_AGENT_PROJECTS`, and run `./start.sh`.
+
+Prefer to have it set up for you (Mac or a VPS that runs 24/7)? A done-for-you setup is
+available; see the contacts below.
+
+## Chat commands
+
+Free:
+
+- `/project` choose a project, then `new`
+- `/claude` `/cursor` `/codex` pick the agent
+- `/new` new conversation · `/cancel` stop the running request · `/stop` deactivate the agent
+- `/setup` agent and folders · `/diag` setup report · `/license` Pro key · `/whoami` status · `/help`
+
+Pro adds: `/resume` `/model` `/limits` `/bg` `/continue` `/login` `/cd` `/pwd` `/ls` `/cat`.
+
+Send a photo, document, video or voice message and it is handed to the agent (the caption
+becomes the prompt). Files the agent creates are sent back to the chat.
+
+## Projects
+
+Set `TG_AGENT_PROJECTS` to the exact folders the bot may use:
+
+```bash
+export TG_AGENT_PROJECTS="api=$HOME/work/api;web=$HOME/work/web"
+```
+
+Entries are separated by `;`, each is `name=/absolute/path` or a bare path. The bot only
+works inside these folders and their subfolders. **Safe by default:** with no projects
+the bot runs no agent at all until you pick folders (`/setup`).
+
+Free navigation over the whole disk is an explicit Pro opt-in
+(`TG_AGENT_FREE_NAVIGATION=1`). While it is on, the bot warns in its log and in Telegram
+on every start.
+
+Other useful settings in `secrets.env`:
+
+```bash
+export TG_AGENT_DEFAULT_AGENT="codex"     # claude | cursor | codex; empty = ask once
+export TG_AGENT_MENU_COMMANDS="project,new,cancel,stop,whoami,help"   # menu order
+export TG_AGENT_CLAUDE_PERMISSION_MODE="plan"   # read-only Claude; default acceptEdits
+export TG_AGENT_SANDBOX="1"                     # Cursor/Codex in their own sandbox
+```
+
+## Security
+
+The bot runs agents on your computer from a chat, so treat it as remote access to your
+machine. The essentials (details in **[SECURITY.md](SECURITY.md)**):
+
+- Whitelist only your own Telegram id; turn on Telegram two-step verification.
+- Private chats only; never add the bot to a group.
+- The project list is a boundary of the bot, **not an OS sandbox**: agents run with your
+  OS user's rights. For sensitive work, run the bot as a dedicated user or in a VM.
+- Keep `secrets.env` private (`chmod 600`, git-ignored).
+- Tokens, API keys and passwords the agent prints are masked before they reach Telegram
+  (`sk-a[hidden]`).
+
+## Running it
+
+`start.sh` is the single control file:
+
+```bash
+./start.sh              # use TG_AGENT_START_MODE, or ask
+./start.sh terminal     # run in this terminal; closing the window stops the bot
+./start.sh daemon       # install and start the macOS LaunchAgent; terminal can close
+./start.sh stop         # stop and remove the LaunchAgent
+./start.sh restart      # reinstall and restart the LaunchAgent
+./start.sh status       # LaunchAgent status
+```
+
+Set `TG_AGENT_START_MODE="terminal"` or `"daemon"` in `secrets.env` to skip the question.
+By default the LaunchAgent starts at login and does not restart after you quit it; set
+`TG_AGENT_LAUNCHD_KEEPALIVE="1"` to restart it after crashes. On Linux use a
+`systemd --user` service or `tmux`.
+
+**macOS menu bar indicator.** When `swift` is available, `start.sh` also starts a small
+status-bar icon that shows the bot is running (`Hide Icon`, `Quit Agent Bot`). It runs no
+commands. Disable it with `TG_AGENT_MENU_BAR="0"`.
+
+## How it works
+
+```
+start.sh        entry point             bin/bot.py     Python entry point
+agentbot/       the bot (open core)     tests/         unit and end-to-end tests
+templates/      secrets and launchd templates
+```
+
+One message starts the selected agent CLI headless in your project and streams its
+stream-json output back to the chat as it happens. Everything agent-specific sits behind
+one `Backend` class per agent. Pro plugs in through `agentbot/hooks.py`; the core never
+checks a license itself.
+
+Robust delivery: the worker never dies silently, sending retries on Telegram rate limits,
+a watchdog keeps you posted during long silent steps, and if the bot restarts mid-request
+it tells you so.
+
+## Development
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+The end-to-end tests stream fake agent output through the real runner and a fake Telegram
+transport. No network or agent CLI is needed.
+
+Environment variables use `TG_AGENT_*`; legacy `TGCLAUDE_*` names are still read.
+
+## Contacts
+
+Questions, done-for-you setup, team licenses and security reports: see the project page.
+
+kickagents is not affiliated with Anthropic, Cursor or OpenAI. Claude, Cursor and Codex are
+trademarks of their owners.

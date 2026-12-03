@@ -1,0 +1,90 @@
+"""Extension points the closed Pro package plugs into.
+
+The core never asks "is there a license?". At startup it tries to import
+`kickagents_pro`; Pro verifies its own key and, only if it is valid, registers its
+features in the app's `Hooks`. With nothing registered the core runs as the free
+edition. Hard limits are features whose code is absent here; soft limits (number
+of projects, agents) are answered by `allows`, which asks Pro when it is present.
+"""
+
+from __future__ import annotations
+
+import sys
+
+# Free-edition soft limits. Pro answers `allows` itself when it is active.
+FREE_LIMITS = {
+    "projects": 2,     # configured projects usable at once
+    "agents": 1,       # agents usable in one chat (switching mid-chat is Pro)
+    "free_navigation": 0,   # whole-disk navigation (TG_AGENT_FREE_NAVIGATION) is Pro
+}
+
+
+# Events the core emits (all receive `app` first):
+#   startup(app)                               bot is about to poll
+#   before_prompt(app, chat_id, st)            a new prompt is about to run
+#   cancel(app, chat_id, st) -> bool           /cancel; True if Pro stopped something
+#   text(app, chat_id, st, text) -> bool       plain text; True if Pro consumed it
+#   limit_hit(app, chat_id, st, orig) -> bool  turn blocked by a usage limit
+#   auth_failed(app, chat_id, st) -> bool      agent CLI is not logged in
+EVENTS = ("startup", "before_prompt", "cancel", "text", "limit_hit", "auth_failed")
+
+
+class Hooks:
+    """What Pro registered. Every field is optional; defaults are the free edition."""
+
+    def __init__(self):
+        self.edition = "free"
+        self.runner_cls = None      # agent.Runner subclass, e.g. one that detaches
+        self.allows_fn = None       # callable(feature: str, n: int) -> bool
+        self.commands = {}          # "/name" -> fn(app, chat_id, st, arg)
+        self.callbacks = {}         # callback_data prefix -> fn(app, cbq, chat_id, st, data)
+        self.handlers = {}          # event -> [fn(app, ...)]; see EVENTS
+        self.help_lines = []        # extra /help lines for Pro commands
+        self.text_transforms = []   # fn(text) -> text, applied before rendering a message
+
+    def on(self, event, fn):
+        if event not in EVENTS:
+            raise ValueError(f"unknown hook event: {event}")
+        self.handlers.setdefault(event, []).append(fn)
+
+    def emit(self, event, *args):
+        """Call every handler of `event`; return True if any returned truthy.
+        A failing handler is logged and skipped, never raised into the core."""
+        handled = False
+        for fn in self.handlers.get(event, ()):
+            try:
+                handled = bool(fn(*args)) or handled
+            except Exception as e:  # noqa: BLE001
+                print(f"[warn] pro hook {event}: {e}", file=sys.stderr)
+        return handled
+
+    def allows(self, feature, n):
+        """May the chat use `n` of `feature` (e.g. 3 projects)? Asks Pro when it is
+        active; otherwise, or if Pro fails, applies FREE_LIMITS."""
+        if self.allows_fn is not None:
+            try:
+                return bool(self.allows_fn(feature, n))
+            except Exception as e:  # noqa: BLE001 - a Pro bug must not lock the user out
+                print(f"[warn] pro allows({feature}, {n}): {e}", file=sys.stderr)
+        return n <= FREE_LIMITS.get(feature, 0)
+
+
+def load_pro(app, importer=None):
+    """Try to activate Pro on `app`. Returns the Pro module or None (free edition).
+    `importer` exists for tests."""
+    try:
+        if importer is not None:
+            pro = importer()
+        else:
+            import kickagents_pro as pro  # noqa: F401 - optional, closed package
+    except ImportError:
+        return None
+    try:
+        if pro.activate(app, app.hooks):
+            app.hooks.edition = "pro"
+            return pro
+    except Exception as e:  # noqa: BLE001 - never fail startup over Pro
+        print(f"[warn] Pro failed to activate, running the free edition: {e}",
+              file=sys.stderr)
+    app.hooks.__init__()                          # drop anything half-registered
+    return None

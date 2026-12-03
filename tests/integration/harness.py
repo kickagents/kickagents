@@ -1,0 +1,214 @@
+"""Runs the real bot (bin/bot.py) as a subprocess against FakeTelegram and fake agent CLIs.
+
+Isolation: a temp HOME (state, uploads, ~/.codex never touch the real ones), a temp
+project, fake `claude` / `codex` / `cursor-agent` executables, Pro switched off, no
+license server. Each test talks as its own Telegram user, so tests in one class share a
+bot process without sharing chat state.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+from .fake_telegram import FakeTelegram
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HERE = os.path.dirname(os.path.abspath(__file__))
+USERS = list(range(1001, 1061))         # allowed Telegram user ids, one per test
+TOKEN = "123:TEST"
+
+
+class BotProcess:
+    def __init__(self, extra_env=None, allowed=USERS, projects=True, agent_bins=None):
+        """agent_bins: {"claude": path, ...} to run real CLIs (live tier) with the real HOME
+        so their logins work; default: fake CLIs and an isolated HOME."""
+        self.tmp = tempfile.mkdtemp(prefix="kickagents-it-")
+        self.home = os.path.join(self.tmp, "home")
+        self.project = os.path.join(self.home, "proj")
+        self.bindir = os.path.join(self.tmp, "bin")
+        os.makedirs(self.project)
+        os.makedirs(self.bindir)
+        with open(os.path.join(self.project, "notes.md"), "w", encoding="utf-8") as f:
+            f.write("# notes\nexisting file\n")
+        with open(os.path.join(HERE, "fake_agent.py"), encoding="utf-8") as f:
+            src = f.read()
+        for name in ("claude", "codex", "cursor-agent"):
+            path = os.path.join(self.bindir, name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(f"#!{sys.executable}\n" + src)
+            os.chmod(path, 0o755)
+        self.agent_log = os.path.join(self.tmp, "agent-calls.jsonl")
+        self.tg = FakeTelegram(TOKEN).start()
+        self.env = {
+            "HOME": self.home,
+            "PATH": self.bindir + os.pathsep + os.environ.get("PATH", ""),
+            "TG_BOT_TOKEN": TOKEN,
+            "TG_ALLOWED_USER_IDS": ",".join(str(u) for u in allowed),
+            "TG_AGENT_API_BASE": self.tg.base,
+            "TG_AGENT_CLAUDE_BIN": os.path.join(self.bindir, "claude"),
+            "TG_AGENT_CODEX_BIN": os.path.join(self.bindir, "codex"),
+            "TG_AGENT_CURSOR_BIN": os.path.join(self.bindir, "cursor-agent"),
+            "TG_AGENT_LOG": os.path.join(self.tmp, "audit.log"),
+            "TG_AGENT_SECRETS_FILE": os.path.join(self.tmp, "secrets.env"),
+            "TG_AGENT_STREAM_FLUSH_SEC": "0.2",
+            "KICKAGENTS_PRO_PATH": os.path.join(self.tmp, "no-pro"),
+            "KICKAGENTS_LICENSE_SERVER": "",
+            "KICKAGENTS_LICENSE_FILE": os.path.join(self.tmp, "license.key"),
+            "FAKE_AGENT_LOG": self.agent_log,
+            "PYTHONUNBUFFERED": "1",
+            "PYTHONFAULTHANDLER": "1",           # SIGABRT on a failed test dumps every thread
+            "LANG": os.environ.get("LANG", "C.UTF-8"),
+        }
+        if agent_bins:
+            # real CLIs need the user's login (Keychain looks up USER/LOGNAME etc.): inherit
+            # the environment, minus variables of an enclosing agent session
+            inherited = {k: v for k, v in os.environ.items()
+                         if not k.startswith(("CLAUDE_CODE_", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT"))}
+            self.env = {**inherited, **self.env, "HOME": os.path.expanduser("~")}
+            for name, path in agent_bins.items():
+                key = {"claude": "TG_AGENT_CLAUDE_BIN", "codex": "TG_AGENT_CODEX_BIN",
+                       "cursor": "TG_AGENT_CURSOR_BIN"}[name]
+                self.env[key] = path
+        if projects:
+            self.env["TG_AGENT_PROJECTS"] = f"proj={self.project}"
+        self.env.update(extra_env or {})
+        self.proc = None
+        self.out_path = os.path.join(self.tmp, "bot.out")
+
+    def start(self):
+        self.out = open(self.out_path, "ab")
+        self.proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "bin", "bot.py")],
+                                     env=self.env, cwd=self.tmp, stdout=self.out,
+                                     stderr=subprocess.STDOUT, start_new_session=True)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                raise AssertionError("bot exited at startup:\n" + self.output())
+            if "bot started" in self.output():
+                return self
+            time.sleep(0.05)
+        raise AssertionError("bot did not start:\n" + self.output())
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+                self.proc.wait(5)
+        if getattr(self, "out", None):
+            self.out.close()
+
+    def restart(self):
+        self.stop()
+        return self.start()
+
+    def close(self):
+        self.stop()
+        self.tg.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def output(self):
+        try:
+            with open(self.out_path, encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    def agent_calls(self):
+        try:
+            with open(self.agent_log, encoding="utf-8") as f:
+                return [json.loads(line) for line in f if line.strip()]
+        except OSError:
+            return []
+
+
+class BotTestCase(unittest.TestCase):
+    """One bot per class; every test gets a fresh Telegram user (= fresh chat)."""
+    EXTRA_ENV: dict = {}
+    PROJECTS = True
+    _ids = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.bot = BotProcess(cls.EXTRA_ENV, projects=cls.PROJECTS).start()
+        cls.tg = cls.bot.tg
+        cls._ids = itertools.count()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.bot.close()
+
+    def setUp(self):
+        self.uid = USERS[next(self._ids)]
+
+    def tearDown(self):
+        if any(e is not None for _, e in getattr(self._outcome, "errors", []) or []) or \
+                not getattr(self._outcome, "success", True):
+            if os.environ.get("IT_DUMP_STACKS") and self.bot.proc.poll() is None:
+                os.kill(self.bot.proc.pid, signal.SIGABRT)
+                time.sleep(1)
+            print("\n--- bot output ---\n" + self.bot.output()[-6000:], file=sys.stderr)
+            print(f"--- queue: next_update_id={self.tg.next_update_id} pending={self.tg.updates}", file=sys.stderr)
+            tail = [(c["method"], str(c["params"].get("chat_id", "") or c["params"].get("offset", "")),
+                     str(c["params"].get("text", ""))[:60]) for c in self.tg.calls[-15:]]
+            print("--- last Bot API calls ---\n" + "\n".join(map(str, tail)), file=sys.stderr)
+
+    # -- talking to the bot --
+    def say(self, text, uid=None):
+        self.tg.push_text(uid or self.uid, text)
+
+    def expect(self, needle, timeout=10.0, uid=None):
+        return self.tg.wait_text(uid or self.uid, needle, timeout)
+
+    def text(self, uid=None):
+        return self.tg.chat_text(uid or self.uid)
+
+    def click(self, data_prefix, uid=None, timeout=10.0):
+        uid = uid or self.uid
+        mid, data = self.tg.wait_for(lambda: self.tg.find_button(uid, data_prefix), timeout,
+                                     f"button {data_prefix!r} in chat {uid}:\n{self.text(uid)}")
+        self.tg.push_callback(uid, data, mid)
+
+    def activate(self, agent="claude"):
+        """/claude (etc.) -> project card -> 'new' -> agent active in the project."""
+        self.say(f"/{agent}")
+        self.click("act:new")
+        self.expect("activated in")
+
+    def ask(self, prompt, done, timeout=15.0):
+        """Send a prompt, wait until the bot has finished the request (its audit line is
+        written after the session is saved), then check that `done` is in the chat."""
+        before = self.finished_prompts()
+        self.say(prompt)
+        self.tg.wait_for(lambda: self.finished_prompts() > before, timeout,
+                         lambda: f"request {prompt!r} to finish; chat:\n{self.text()}")
+        return self.expect(done, 5)
+
+    def finished_prompts(self):
+        """How many requests of this test's user the bot has finished (audit log)."""
+        try:
+            with open(self.bot.env["TG_AGENT_LOG"], encoding="utf-8") as f:
+                rows = [json.loads(line) for line in f if line.strip()]
+        except (OSError, ValueError):
+            return 0
+        return sum(1 for r in rows if r.get("event") == "prompt" and r.get("user_id") == self.uid)
+
+    def calls(self, uid_prompt_part=None):
+        calls = self.bot.agent_calls()
+        if uid_prompt_part:
+            calls = [c for c in calls if uid_prompt_part in (c.get("prompt") or "")]
+        return calls

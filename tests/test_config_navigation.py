@@ -1,0 +1,161 @@
+import io
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from agentbot import navigation  # noqa: E402
+from agentbot.config import Config, Project  # noqa: E402
+from agentbot.state import ChatState  # noqa: E402
+
+
+class FakeTG:
+    def __init__(self):
+        self.sent = []
+        self.markup = []
+
+    def send(self, chat_id, text):
+        self.sent.append((chat_id, text))
+
+    def send_markup(self, chat_id, text, markup):
+        self.markup.append((chat_id, text, markup))
+
+
+def cfg(projects=(), restrict_to_project=True):
+    start = projects[0].path if projects else "/tmp"
+    return Config(
+        bot_token="x", allowed_ids={1}, start_dir=start, home_dir="/tmp",
+        default_backend="", permission_mode="acceptEdits", allowed_tools="", disallowed_tools="",
+        max_budget_usd="", timeout_sec=0, max_prompt_len=8000, stream_flush_sec=3.0,
+        tg_style="", log_path="/tmp/x.log", claude_bin="claude",
+        cursor_bin="cursor-agent", codex_bin="codex",
+        api="https://api/", projects=projects, restrict_to_project=restrict_to_project,
+    )
+
+
+class ConfigEnvTests(unittest.TestCase):
+    def test_new_env_names_override_legacy_names(self):
+        with tempfile.TemporaryDirectory() as d:
+            one = os.path.join(d, "one")
+            two = os.path.join(d, "two")
+            os.mkdir(one)
+            os.mkdir(two)
+            env = {
+                "TG_BOT_TOKEN": "token",
+                "TG_ALLOWED_USER_IDS": "1",
+                "TGCLAUDE_BASE_DIR": "/legacy",
+                "TG_AGENT_BASE_DIR": d,
+                "TG_AGENT_PROJECTS": f"one={one};two={two}",
+                "TG_AGENT_CODEX_BIN": "new-codex",
+                "TGCLAUDE_CODEX_BIN": "old-codex",
+                "TG_AGENT_DEFAULT_AGENT": "codex",
+                "TG_AGENT_MENU_COMMANDS": "",
+            }
+            with mock.patch.dict(os.environ, env, clear=True):
+                loaded = Config.from_env()
+
+        self.assertEqual(loaded.start_dir, os.path.realpath(one))
+        self.assertEqual([p.name for p in loaded.projects], ["one", "two"])
+        self.assertEqual(loaded.codex_bin, "new-codex")
+        self.assertEqual(loaded.default_backend, "codex")
+        self.assertTrue(loaded.restrict_to_project)
+        self.assertEqual(loaded.menu_commands, ())
+
+    def test_restrict_to_project_env_can_disable_boundary(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = os.path.join(d, "repo")
+            os.mkdir(repo)
+            env = {
+                "TG_BOT_TOKEN": "token",
+                "TG_ALLOWED_USER_IDS": "1",
+                "TG_AGENT_PROJECTS": f"repo={repo}",
+                "TG_AGENT_RESTRICT_TO_PROJECT": "0",
+            }
+            with mock.patch.dict(os.environ, env, clear=True):
+                loaded = Config.from_env()
+
+        self.assertFalse(loaded.restrict_to_project)
+
+    def test_menu_commands_env_sets_preferred_order(self):
+        env = {
+            "TG_BOT_TOKEN": "token",
+            "TG_ALLOWED_USER_IDS": "1",
+            "TG_AGENT_MENU_COMMANDS": "/project, /ls cat;stop help /ls",
+            "TG_AGENT_FREE_NAVIGATION": "1",
+        }
+        with mock.patch.dict(os.environ, env, clear=True):
+            loaded = Config.from_env()
+
+        self.assertEqual(loaded.menu_commands, ("project", "ls", "cat", "stop", "help"))
+
+    def test_api_base_defaults_to_telegram_and_can_point_elsewhere(self):
+        env = {"TG_BOT_TOKEN": "123:abc", "TG_ALLOWED_USER_IDS": "1", "TG_AGENT_FREE_NAVIGATION": "1"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            loaded = Config.from_env()
+        self.assertEqual(loaded.api, "https://api.telegram.org/bot123:abc/")
+        env["TG_AGENT_API_BASE"] = "http://127.0.0.1:8081/"
+        with mock.patch.dict(os.environ, env, clear=True):
+            loaded = Config.from_env()
+        self.assertEqual(loaded.api, "http://127.0.0.1:8081/bot123:abc/")
+        from agentbot.telegram import Telegram
+        self.assertEqual(Telegram(loaded).file_api, "http://127.0.0.1:8081/file/bot123:abc/")
+
+
+class ProjectBoundaryTests(unittest.TestCase):
+    def test_allowlist_accepts_project_and_subdirs_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = os.path.join(d, "repo")
+            other = os.path.join(d, "other")
+            os.makedirs(os.path.join(repo, "src"))
+            os.mkdir(other)
+            c = cfg((Project("repo", os.path.realpath(repo)),))
+            self.assertTrue(navigation.is_allowed_path(c, os.path.join(repo, "src")))
+            self.assertFalse(navigation.is_allowed_path(c, other))
+            self.assertFalse(navigation.is_allowed_path(c, d))
+
+
+class SafeDefaultTests(unittest.TestCase):
+    """No project list means no access: free navigation is an explicit opt-in."""
+
+    def test_no_projects_starts_in_setup_mode_with_nothing_allowed(self):
+        env = {"TG_BOT_TOKEN": "token", "TG_ALLOWED_USER_IDS": "1"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            loaded = Config.from_env()
+        self.assertTrue(loaded.restrict_to_project)
+        self.assertEqual(loaded.projects, ())
+        self.assertIn("/setup", out.getvalue())
+        self.assertFalse(navigation.is_allowed_path(loaded, os.path.expanduser("~")))
+
+    def test_free_navigation_flag_allows_start_without_projects(self):
+        env = {"TG_BOT_TOKEN": "token", "TG_ALLOWED_USER_IDS": "1",
+               "TG_AGENT_FREE_NAVIGATION": "1"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            loaded = Config.from_env()
+        self.assertFalse(loaded.restrict_to_project)
+        self.assertIn("Free navigation is ON", err.getvalue())
+
+    def test_legacy_restrict_flag_still_opts_in(self):
+        env = {"TG_BOT_TOKEN": "token", "TG_ALLOWED_USER_IDS": "1",
+               "TG_AGENT_RESTRICT_TO_PROJECT": "0"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch("sys.stderr", new_callable=io.StringIO):
+            loaded = Config.from_env()
+        self.assertFalse(loaded.restrict_to_project)
+
+    def test_projects_without_opt_in_stay_restricted_and_quiet(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = {"TG_BOT_TOKEN": "token", "TG_ALLOWED_USER_IDS": "1",
+                   "TG_AGENT_PROJECTS": f"repo={d}"}
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                loaded = Config.from_env()
+        self.assertTrue(loaded.restrict_to_project)
+        self.assertEqual(err.getvalue(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

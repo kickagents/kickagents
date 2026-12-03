@@ -1,0 +1,101 @@
+import os
+import sys
+import types
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from agentbot import redact, telegram  # noqa: E402
+
+R = redact.redact
+
+
+class RedactTests(unittest.TestCase):
+    def assertHidden(self, text, secret):
+        out = R(text)
+        self.assertNotIn(secret, out)
+        self.assertIn(redact.HIDDEN, out)
+        return out
+
+    def test_known_token_formats(self):
+        for secret in [
+            "sk-ant-oat01-" + "a1B2" * 10,
+            "sk-proj-" + "Zx9_" * 8,
+            "ghp_" + "A1b2" * 9,
+            "github_pat_" + "11AB" * 10,
+            "glpat-" + "abCD12" * 4,
+            "AKIAIOSFODNN7EXAMPLE",
+            "xoxb-1234567890-abcdefghij",
+            "AIza" + "S" * 35,
+            "123456789:AA" + "h" * 33,
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N",
+        ]:
+            with self.subTest(secret=secret[:10]):
+                self.assertHidden(f"here: {secret} end", secret)
+
+    def test_prefix_kept_for_recognition(self):
+        self.assertIn("sk-a" + redact.HIDDEN, R("key sk-ant-api03-" + "x" * 40))
+
+    def test_env_style_assignments(self):
+        out = self.assertHidden('DB_PASSWORD="hunter2hunter2"', "hunter2hunter2")
+        self.assertTrue(out.startswith('DB_PASSWORD="'))
+        self.assertHidden("export STRIPE_SECRET=abcdefgh12345", "abcdefgh12345")
+        self.assertHidden('{"api_key": "qwertyuiop123"}', "qwertyuiop123")
+
+    def test_private_key_block(self):
+        block = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk=\n-----END OPENSSH PRIVATE KEY-----"
+        out = R("key:\n" + block + "\ndone")
+        self.assertNotIn("b3BlbnNzaC1rZXk", out)
+        self.assertIn("[private key hidden]", out)
+        self.assertIn("done", out)
+
+    def test_bearer_and_url_password(self):
+        self.assertHidden("Authorization: Bearer abcdef0123456789abcdef", "abcdef0123456789abcdef")
+        out = self.assertHidden("postgres://app:s3cretpw@db:5432/x", "s3cretpw")
+        self.assertIn("postgres://app:", out)
+        self.assertIn("@db:5432/x", out)
+
+    def test_ordinary_text_untouched(self):
+        for text in [
+            "max_tokens: 4096", "context 12,345 tokens", "Edited src/auth/token_store.py",
+            "the password field is required", "def get_token(self):", "https://example.com/a:b",
+            "<b>token</b>: none", "",
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(R(text), text)
+
+
+class TransportRedactionTests(unittest.TestCase):
+    def make(self, enabled=True):
+        cfg = types.SimpleNamespace(api="https://x/", bot_token="t", redact_secrets=enabled)
+        return telegram.Telegram(cfg)
+
+    def test_outgoing_text_and_caption_masked(self):
+        tg = self.make()
+        sent = []
+        with mock.patch("urllib.request.urlopen") as op:
+            op.side_effect = lambda req, timeout=0: (sent.append(req.data), _Resp())[1]
+            tg.call("sendMessage", {"chat_id": 1, "text": "TOKEN=abcdefgh1234"})
+            tg.call("editMessageText", {"chat_id": 1, "message_id": 2,
+                                        "text": "ghp_" + "a" * 36})
+        self.assertNotIn(b"abcdefgh1234", sent[0])
+        self.assertNotIn(b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", sent[1])
+
+    def test_can_be_turned_off(self):
+        tg = self.make(enabled=False)
+        self.assertEqual(tg._safe("TOKEN=abcdefgh1234"), "TOKEN=abcdefgh1234")
+
+
+class _Resp:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self, *a):
+        return b'{"ok": true}'
+
+
+if __name__ == "__main__":
+    unittest.main()

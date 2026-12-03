@@ -1,0 +1,236 @@
+import os
+import sys
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from agentbot import agent, backends  # noqa: E402
+from agentbot.config import Config  # noqa: E402
+from agentbot.state import ChatState  # noqa: E402
+
+
+def cfg():
+    return Config(
+        bot_token="x", allowed_ids={1}, start_dir="/tmp", home_dir="/tmp",
+        default_backend="", permission_mode="acceptEdits", allowed_tools="", disallowed_tools="",
+        max_budget_usd="", timeout_sec=0, max_prompt_len=8000, stream_flush_sec=3.0,
+        tg_style="", log_path="/tmp/x.log", claude_bin="claude",
+        cursor_bin="cursor-agent", codex_bin="codex",
+        api="https://api/",
+    )
+
+
+class FakeTG:
+    def __init__(self):
+        self.sent = []
+
+    def send(self, chat_id, text):
+        self.sent.append(text)
+
+
+# Emits the terminal result, then keeps stdout open (models an agent that spawned
+# a background process which inherits and holds the pipe). The old runner blocked
+# here waiting for EOF; the fix must break on the result and return promptly.
+BG_SCRIPT = (
+    "import sys, time\n"
+    "sys.stdout.write('{\"type\": \"result\", \"result\": \"done\"}\\n')\n"
+    "sys.stdout.flush()\n"
+    "time.sleep(30)\n"
+)
+
+
+class BgHolderBackend(backends.Backend):
+    name = "fake"
+
+    def build_argv(self, cfg, prompt, cwd, session, st):
+        return [sys.executable, "-c", BG_SCRIPT]
+
+    def handle_event(self, o, sink):
+        if o.get("type") == "result":
+            sink.result = o
+            sink.answer = (o.get("result") or "").strip()
+
+
+class StaleFlushTests(unittest.TestCase):
+    """A line printed right after a flush used to wait for the next event; the watchdog
+    now sends it once it is older than the flush interval."""
+
+    def _runner(self, flush_sec):
+        c = cfg()
+        c.stream_flush_sec = flush_sec
+        return agent.Runner(FakeTG(), c, backends.get("claude"), "p", "/tmp", None, 1,
+                            ChatState(cwd="/tmp"))
+
+    def test_fresh_line_is_buffered_then_sent_once_stale(self):
+        r = self._runner(0.2)
+        r.emit("about to run a long build")      # within the interval: stays buffered
+        self.assertEqual(r.tg.sent, [])
+        r.flush_stale()
+        self.assertEqual(r.tg.sent, [])           # not stale yet
+        time.sleep(0.25)
+        r.flush_stale()
+        self.assertEqual(r.tg.sent, ["about to run a long build"])
+        r.flush_stale()                           # nothing left: no duplicate send
+        self.assertEqual(len(r.tg.sent), 1)
+
+    def test_watchdog_flushes_stale_line_while_the_agent_is_silent(self):
+        r = self._runner(0.2)
+
+        class Quiet:                               # a process that is still running
+            pid = 0
+            def poll(self):
+                return None
+        r.p = Quiet()
+        import threading
+        t = threading.Thread(target=r.watch, daemon=True)
+        t.start()
+        r.emit("starting the test suite")
+        deadline = time.monotonic() + 3
+        while not r.tg.sent and time.monotonic() < deadline:
+            time.sleep(0.05)
+        r.stop_watch.set()
+        t.join(2)
+        self.assertEqual(r.tg.sent, ["starting the test suite"])
+
+
+class BackgroundDoesNotBlockTests(unittest.TestCase):
+    def test_result_delivered_without_waiting_for_lingering_child(self):
+        tg = FakeTG()
+        st = ChatState(cwd="/tmp")
+        t0 = time.monotonic()
+        _sid, err = agent.run_stream(tg, cfg(), BgHolderBackend(),
+                                     "hi", "/tmp", None, 1, st)
+        elapsed = time.monotonic() - t0
+
+        self.assertIsNone(err)
+        self.assertIn("done", tg.sent)                       # answer was delivered
+        self.assertLess(elapsed, 15, "must not block on the 30s background child")
+        self.assertTrue(any("background task" in s for s in tg.sent))
+
+
+# Streams an intro line, a tool line, a final line, then a result that echoes the
+# intro+final concatenated (as Cursor really does). Text must appear in place -
+# intro before the tool, final after - and the echoed result must NOT be re-sent.
+INTERLEAVE_SCRIPT = (
+    "import sys\n"
+    "for line in ["
+    "'{\"type\": \"text\", \"text\": \"Intro sentence.\"}',"
+    "'{\"type\": \"tool\"}',"
+    "'{\"type\": \"text\", \"text\": \"Final answer.\"}',"
+    "'{\"type\": \"result\", \"result\": \"Intro sentence.Final answer.\"}']:\n"
+    "    sys.stdout.write(line + '\\n'); sys.stdout.flush()\n"
+)
+
+
+class InterleaveBackend(backends.Backend):
+    name = "fake"
+
+    def build_argv(self, cfg, prompt, cwd, session, st):
+        return [sys.executable, "-c", INTERLEAVE_SCRIPT]
+
+    def handle_event(self, o, sink):
+        t = o.get("type")
+        if t == "text":
+            sink.emit(o["text"])
+            sink.partial += o["text"]
+        elif t == "tool":
+            sink.emit("🔧 TOOL")
+        elif t == "result":
+            sink.result = o
+            sink.answer = (o.get("result") or "").strip()
+
+
+class LiveStreamingTests(unittest.TestCase):
+    def test_text_streams_in_place_and_result_not_duplicated(self):
+        tg = FakeTG()
+        st = ChatState(cwd="/tmp")
+        _sid, err = agent.run_stream(tg, cfg(), InterleaveBackend(),
+                                     "hi", "/tmp", None, 1, st)
+        self.assertIsNone(err)
+        joined = "\n".join(tg.sent)
+        # order: intro, then the tool, then final
+        i_intro = joined.index("Intro sentence.")
+        i_tool = joined.index("TOOL")
+        i_final = joined.index("Final answer.")
+        self.assertLess(i_intro, i_tool)
+        self.assertLess(i_tool, i_final)
+        # the result echoed intro+final but must not be re-sent -> each appears once
+        self.assertEqual(joined.count("Final answer."), 1)
+        self.assertEqual(joined.count("Intro sentence."), 1)
+
+
+# Claude-format streams emitted by a fake CLI, exercising the real ClaudeBackend
+# background-task parsing end-to-end through run_stream.
+_BG_COMPLETE = r'''
+import sys, time, json
+def w(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+w({"type":"system","subtype":"task_started","task_id":"t1","description":"sleep job"})
+w({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"t1","description":"sleep job"}]})
+w({"type":"assistant","message":{"content":[{"type":"text","text":"Started in background."}]}})
+w({"type":"result","result":"Started in background."})
+time.sleep(1)
+w({"type":"system","subtype":"background_tasks_changed","tasks":[]})
+w({"type":"system","subtype":"task_notification","task_id":"t1","status":"completed","summary":"Background command completed (exit code 0)"})
+w({"type":"assistant","message":{"content":[{"type":"text","text":"The task finished."}]}})
+w({"type":"result","result":"The task finished."})
+'''
+
+_BG_SERVER = r'''
+import sys, time, json
+def w(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+w({"type":"system","subtype":"task_started","task_id":"t1","description":"web server"})
+w({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"t1","description":"web server"}]})
+w({"type":"assistant","message":{"content":[{"type":"text","text":"Started server in background."}]}})
+w({"type":"result","result":"Started server in background."})
+time.sleep(8)
+'''
+
+
+_BG_SHORT_SERVER = _BG_SERVER.replace("time.sleep(8)", "time.sleep(3)")
+
+
+class ClaudeBgBackend(backends.ClaudeBackend):
+    def __init__(self, script):
+        super().__init__()
+        self._script = script
+
+    def build_argv(self, cfg, prompt, cwd, session, st):
+        return [sys.executable, "-c", self._script]
+
+    def footer(self, sink, st, cfg):
+        return []                       # avoid the network usage fetch in tests
+
+
+class BackgroundTaskTests(unittest.TestCase):
+    def test_callback_streams_within_turn_not_cut_off(self):
+        tg = FakeTG()
+        st = ChatState(cwd="/tmp")
+        _sid, err = agent.run_stream(tg, cfg(), ClaudeBgBackend(_BG_COMPLETE),
+                                     "go", "/tmp", None, 1, st)
+        self.assertIsNone(err)
+        joined = "\n".join(tg.sent)
+        self.assertIn("Started in background.", joined)      # first result
+        self.assertIn("🔔", joined)                          # completion callback
+        self.assertIn("The task finished.", joined)          # follow-up turn after it
+        self.assertIsNone(st.bg)                             # completed, not detached
+        self.assertLess(joined.index("Started in background."), joined.index("🔔"))
+        self.assertLess(joined.index("🔔"), joined.index("The task finished."))
+
+    def test_free_edition_waits_for_background_task_and_never_detaches(self):
+        tg = FakeTG()
+        st = ChatState(cwd="/tmp")
+        t0 = time.monotonic()
+        _sid, err = agent.run_stream(tg, cfg(), ClaudeBgBackend(_BG_SHORT_SERVER),
+                                     "go", "/tmp", None, 1, st)
+        elapsed = time.monotonic() - t0
+        self.assertIsNone(err)
+        self.assertGreaterEqual(elapsed, 2.5, "free edition waits for the task to end")
+        self.assertIsNone(st.bg)                             # nothing left detached
+        self.assertFalse(any("Still running in the background" in s for s in tg.sent))
+
+
+if __name__ == "__main__":
+    unittest.main()

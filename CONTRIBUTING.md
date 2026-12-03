@@ -1,0 +1,79 @@
+# Contributing to kickagents
+
+Thanks for helping. kickagents is a small open core: bug reports, fixes, tests and docs
+are all welcome. Pro features live in a separate closed package and do not land here,
+not even behind a flag (see [AGENTS.md](AGENTS.md) §0).
+
+## Before you start
+
+- Read **[AGENTS.md](AGENTS.md)**. It is the code contract: module map, the streaming
+  model, how Pro plugs in through `agentbot/hooks.py`, and task recipes (add a command,
+  a config knob, a backend).
+- For anything bigger than a small fix, open an issue or a Discussion first so we can
+  agree on the approach.
+
+## Run the tests
+
+From the repo root:
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+The suite is stdlib `unittest` and hermetic: a fake Telegram transport and a fake
+`Popen` drive the real runner and backends, so no network, bot token or agent CLI is
+needed. It includes integration tests (`tests/integration/`): the real bot runs as a
+subprocess against a local fake Bot API server and fake `claude` / `codex` /
+`cursor-agent` executables, so whole conversations are checked without spending tokens.
+CI runs everything on Linux (Python 3.8 and 3.13) and macOS (`.github/workflows/release.yml`).
+
+Optional live check with the real agent CLIs (one tiny prompt each, a few tokens):
+
+```bash
+KICKAGENTS_LIVE=1 python3 -m unittest tests.integration.test_it_live -v
+```
+
+Run the suite before every push automatically: `git config core.hooksPath .githooks`.
+
+Every behaviour change needs a test. Prefer the fake Telegram / fake `Popen` pattern
+over mocks.
+
+## Rules
+
+- **Standard library only.** No pip dependencies, ever. Networking is `urllib`, JSON is
+  `json`, concurrency is `threading`.
+- **Python 3.8+.** Use `from __future__ import annotations` for `str | None` hints; no
+  3.10+ only syntax at runtime.
+- **English only** in code, comments, log lines and user-facing strings.
+- **No secrets** in code, tests, logs or issues. `secrets.env` and `*.state.json` are
+  git-ignored; keep it that way.
+- **No telemetry** and no new network calls besides Telegram, the agent CLIs and the
+  documented Pro download path.
+- **No new code that reads agent credentials** (AGENTS.md §5).
+
+## Style
+
+- Match the surrounding code: small pure functions, one responsibility per module,
+  comments that explain *why*.
+- Formatting belongs in `agentbot/render.py` (pure, no I/O). Settings are read only in
+  `agentbot/config.py`.
+- New config knobs go in the README and `templates/secrets.env.example`. New commands go
+  in `app.py` menus and `config._parse_menu_commands`.
+- No em dashes in code, comments, docs or commit messages. Use a hyphen, a colon or a
+  new sentence.
+- Short imperative commit subjects, one logical change per commit. Keep PR descriptions
+  short. Fixes after review go as new commits on top.
+
+## Pull request checklist
+
+The checklist in [AGENTS.md](AGENTS.md) §8 applies; the PR template repeats it.
+
+## Security issues
+
+Do **not** open a public issue for a vulnerability. Follow
+**[SECURITY.md](SECURITY.md#reporting-a-vulnerability)** and report it privately.
+
+## License
+
+By contributing you agree that your contribution is licensed under the MIT license of
+the open core.

@@ -1,0 +1,86 @@
+# Quickstart
+
+From zero to your first task in about five minutes. For the full reference see the
+[README](../README.md); if something fails, see [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+
+## 1. Check the machine
+
+- macOS or Linux with Python 3.8 or newer: `python3 -V`.
+- At least one agent CLI installed **and logged in on this computer**:
+
+  | Agent | On PATH as | Log in with |
+  |---|---|---|
+  | Claude Code | `claude` | run `claude` once, or `claude auth login` |
+  | Cursor | `cursor-agent` | `cursor-agent login` |
+  | Codex | `codex` | `codex login` |
+
+  Check the login with `claude auth status`, `cursor-agent status` or `codex login status`
+  (the same commands `/diag` uses later).
+
+## 2. Get the code
+
+```bash
+git clone https://github.com/kickagents/kickagents.git
+cd kickagents
+```
+
+Or download `kickagents.tar.gz` from the latest GitHub release, check it against
+`SHA256SUMS`, unpack it and `cd` into the folder.
+
+## 3. Create your bot
+
+In Telegram, message [@BotFather](https://t.me/BotFather), send `/newbot`, pick a name and
+a username ending in `bot`, and copy the token (looks like `123456789:AA...`). Keep it
+private: it controls the bot.
+
+## 4. Run the installer
+
+```bash
+./install.sh
+```
+
+It will:
+
+1. check Python and the agent CLIs,
+2. ask for the token (input is hidden) and verify it with Telegram,
+3. save everything to `secrets.env` (`chmod 600`, git-ignored),
+4. give the bot the kickagents name, avatar, texts and command menu (skip with
+   `./install.sh --no-brand`),
+5. create a one-time pairing code,
+6. start the bot in the background: a LaunchAgent on macOS, a `systemd --user` service on
+   Linux.
+
+Use `./install.sh --no-start` to configure without starting. The installer is safe to run
+again.
+
+## 5. Pair your phone
+
+The installer prints a link like `https://t.me/<your_bot>?start=<code>`. Open it on your
+phone and press **Start**. The first account that sends the code becomes the bot's only
+owner; the code is then deleted.
+
+## 6. Finish setup in Telegram
+
+The bot asks you to pick an agent and the project folders (found git repositories are
+suggested, or send any path). The free edition allows up to 2 projects. Until
+folders are picked, no agent runs.
+
+## 7. Send a task
+
+Pick a project with `/project` and write what you want, for example "run the tests and fix
+what fails". Progress streams into the chat; files the agent creates are sent back.
+
+Useful next:
+
+- `/cancel` stops the running request, `/new` starts a fresh conversation.
+- `/setup` changes the agent or folders later.
+- `/diag` prints a setup report that is safe to share.
+- Read [SECURITY.md](../SECURITY.md): the bot is remote code execution on your machine
+  from a chat, so whitelist only yourself and turn on Telegram two-step verification.
+
+## Stop or remove
+
+- macOS: `./start.sh stop` stops and removes the LaunchAgent; `./start.sh daemon` starts
+  it again.
+- Linux: `systemctl --user disable --now kickagents`; `systemctl --user enable --now
+  kickagents` starts it again.

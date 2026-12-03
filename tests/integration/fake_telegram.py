@@ -1,0 +1,255 @@
+"""A local fake of the Telegram Bot API for integration tests (stdlib only).
+
+The real bot process talks to it over HTTP (TG_AGENT_API_BASE). Tests push user updates
+(`push_text`, `push_callback`, `push_document`) and read what the bot did (`calls`,
+`chat_text`, `wait_for`). Nothing leaves the machine.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class FakeTelegram:
+    def __init__(self, token="123:TEST"):
+        self.token = token
+        self.cond = threading.Condition()
+        self.updates = []              # pending updates (dicts without update_id)
+        self.next_update_id = 1
+        self.next_message_id = 1000
+        self.calls = []                # every Bot API call: {"method", "params", "t"}
+        self.messages = {}             # message_id -> {"chat_id", "text", "markup", "edits"}
+        self.files = {}                # file_id -> (file_path, bytes) for getFile + download
+        self.fail_next = {}            # method -> [status codes] to return before succeeding
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self.server.daemon_threads = True
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    # -- lifecycle --
+    @property
+    def base(self):
+        return f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def start(self):
+        self.thread.start()
+        return self
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    # -- what the user does --
+    def _push(self, update):
+        with self.cond:
+            update["update_id"] = self.next_update_id
+            self.next_update_id += 1
+            self.updates.append(update)
+            self.cond.notify_all()
+
+    def _msg(self, user_id, chat_type="private", **extra):
+        with self.cond:
+            self.next_message_id += 1
+            mid = self.next_message_id
+        m = {"message_id": mid, "date": int(time.time()),
+             "chat": {"id": user_id, "type": chat_type},
+             "from": {"id": user_id, "is_bot": False, "first_name": "Test"}}
+        m.update(extra)
+        return m
+
+    def push_text(self, user_id, text, chat_type="private"):
+        self._push({"message": self._msg(user_id, chat_type, text=text)})
+
+    def push_document(self, user_id, filename, data, caption="", media_group_id=None):
+        file_id = f"file-{len(self.files) + 1}"
+        self.files[file_id] = (f"documents/{file_id}-{filename}", data)
+        extra = {"document": {"file_id": file_id, "file_unique_id": file_id, "file_name": filename}}
+        if caption:
+            extra["caption"] = caption
+        if media_group_id:
+            extra["media_group_id"] = media_group_id
+        self._push({"message": self._msg(user_id, **extra)})
+
+    def push_callback(self, user_id, data, message_id):
+        msg = self.messages.get(message_id, {})
+        self._push({"callback_query": {
+            "id": f"cbq-{self.next_update_id}", "data": data,
+            "from": {"id": user_id, "is_bot": False, "first_name": "Test"},
+            "message": {"message_id": message_id, "chat": {"id": msg.get("chat_id", user_id),
+                                                            "type": "private"},
+                        "text": msg.get("text", "")}}})
+
+    # -- what the bot did --
+    def calls_of(self, method):
+        with self.cond:
+            return [c for c in self.calls if c["method"] == method]
+
+    def chat_messages(self, chat_id):
+        """Current text of every message the bot sent to chat_id (after edits), in order."""
+        with self.cond:
+            return [m for _, m in sorted(self.messages.items()) if m["chat_id"] == chat_id]
+
+    def chat_text(self, chat_id):
+        return "\n".join(m["text"] for m in self.chat_messages(chat_id) if not m.get("deleted"))
+
+    def wait_for(self, predicate, timeout=10.0, what="condition"):
+        """Wait until predicate() is truthy; return its value or raise AssertionError."""
+        deadline = time.monotonic() + timeout
+        with self.cond:
+            while True:
+                v = predicate()
+                if v:
+                    return v
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise AssertionError(f"timed out waiting for {what() if callable(what) else what}")
+                self.cond.wait(min(left, 0.2))
+
+    def wait_text(self, chat_id, needle, timeout=10.0):
+        return self.wait_for(lambda: needle in self.chat_text(chat_id), timeout,
+                             lambda: f"{needle!r} in chat {chat_id}; chat so far:\n{self.chat_text(chat_id)}")
+
+    def find_button(self, chat_id, data_prefix):
+        """(message_id, callback_data) of the newest inline button whose data starts with prefix."""
+        for m in reversed(self.chat_messages(chat_id)):
+            for row in (m.get("markup") or {}).get("inline_keyboard", []):
+                for b in row:
+                    if b.get("callback_data", "").startswith(data_prefix):
+                        return m["message_id"], b["callback_data"]
+        return None
+
+    # -- HTTP side --
+    def _handler(self):
+        fake = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):           # keep test output clean
+                pass
+
+            def do_GET(self):
+                prefix = f"/file/bot{fake.token}/"
+                if self.path.startswith(prefix):
+                    want = self.path[len(prefix):]
+                    for fp, data in fake.files.values():
+                        if fp == want:
+                            self.send_response(200)
+                            self.send_header("Content-Length", str(len(data)))
+                            self.end_headers()
+                            self.wfile.write(data)
+                            return
+                self.send_error(404)
+
+            def do_POST(self):
+                prefix = f"/bot{fake.token}/"
+                if not self.path.startswith(prefix):
+                    self.send_error(404)
+                    return
+                method = self.path[len(prefix):]
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n)
+                ctype = self.headers.get("Content-Type", "")
+                if ctype.startswith("multipart/form-data"):
+                    params = _parse_multipart(body, ctype)
+                else:
+                    params = {k: v[0] for k, v in urllib.parse.parse_qs(body.decode()).items()}
+                status, payload = fake._dispatch(method, params)
+                raw = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        return H
+
+    def _dispatch(self, method, params):
+        with self.cond:
+            self.calls.append({"method": method, "params": params, "t": time.monotonic()})
+            self.cond.notify_all()
+            fails = self.fail_next.get(method)
+            if fails:
+                code = fails.pop(0)
+                body = {"ok": False, "error_code": code, "description": "fake failure"}
+                if code == 429:
+                    body["parameters"] = {"retry_after": 1}
+                return code, body
+        if method == "getUpdates":
+            return 200, {"ok": True, "result": self._take_updates(params)}
+        with self.cond:
+            try:
+                return 200, self._apply(method, params)
+            finally:
+                self.cond.notify_all()
+
+    def _take_updates(self, params):
+        offset = int(params.get("offset") or 0)
+        deadline = time.monotonic() + min(float(params.get("timeout") or 0), 0.5)
+        with self.cond:
+            self.updates = [u for u in self.updates if u["update_id"] >= offset]
+            while not self.updates and time.monotonic() < deadline:
+                self.cond.wait(0.05)
+            return list(self.updates)
+
+    def _apply(self, method, params):
+        if method in ("sendMessage", "sendDocument", "sendPhoto"):
+            self.next_message_id += 1
+            mid = self.next_message_id
+            chat_id = int(params.get("chat_id"))
+            markup = params.get("reply_markup")
+            text = params.get("text") or params.get("caption") or ""
+            if method != "sendMessage":
+                doc = params.get("document") or params.get("photo") or {}
+                text = f"[document {doc.get('filename', '?')}] {text}".strip()
+            self.messages[mid] = {"message_id": mid, "chat_id": chat_id, "text": text,
+                                  "markup": json.loads(markup) if markup else None,
+                                  "edits": 0, "method": method,
+                                  "document": params.get("document")}
+            return {"ok": True, "result": {"message_id": mid, "chat": {"id": chat_id},
+                                           "date": int(time.time()), "text": text}}
+        if method == "editMessageText":
+            m = self.messages.get(int(params.get("message_id") or 0))
+            if not m:
+                return {"ok": False, "error_code": 400, "description": "message not found"}
+            m["text"] = params.get("text", "")
+            m["edits"] += 1
+            if "reply_markup" in params:
+                m["markup"] = json.loads(params["reply_markup"]) if params["reply_markup"] else None
+            return {"ok": True, "result": {"message_id": m["message_id"]}}
+        if method == "deleteMessage":
+            m = self.messages.get(int(params.get("message_id") or 0))
+            if m:
+                m["deleted"] = True
+            return {"ok": True, "result": True}
+        if method == "getFile":
+            fid = params.get("file_id")
+            if fid in self.files:
+                return {"ok": True, "result": {"file_id": fid, "file_path": self.files[fid][0]}}
+            return {"ok": False, "error_code": 400, "description": "file not found"}
+        if method == "getMe":
+            return {"ok": True, "result": {"id": 42, "is_bot": True, "username": "test_bot"}}
+        # setMyCommands, answerCallbackQuery, sendChatAction, setMyName, ... : accept
+        return {"ok": True, "result": True}
+
+
+def _parse_multipart(body, ctype):
+    """Form fields as str; file fields as {"filename", "size", "data"}."""
+    import email.parser
+    import email.policy
+    msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
+        b"Content-Type: " + ctype.encode() + b"\r\n\r\n" + body)
+    out = {}
+    for part in msg.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        filename = part.get_filename()
+        data = part.get_payload(decode=True) or b""
+        if filename:
+            out[name] = {"filename": filename, "size": len(data), "data": data}
+        else:
+            out[name] = data.decode("utf-8", "replace")
+    return out
+
+
+__all__ = ["FakeTelegram"]

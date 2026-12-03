@@ -1,0 +1,316 @@
+"""First-run setup in Telegram: pair the owner, pick the agent, pick project folders.
+
+Flow (the installer writes a one-time `TG_AGENT_SETUP_CODE` and prints a link
+`t.me/<bot>?start=<code>`):
+
+1. Pairing. While the whitelist is empty, the first person who sends that code becomes
+   the owner: their Telegram id is saved to `TG_ALLOWED_USER_IDS` and the code is
+   deleted. Without the code nobody is paired; a wrong code is ignored and counted.
+2. Agent. Buttons for the agent CLIs found on this machine; saved as the default agent.
+3. Projects. Buttons for git repositories found under the home folder, or a typed path;
+   saved as `TG_AGENT_PROJECTS`.
+
+Settings are written to `secrets.env` and applied at once, no restart. Until projects are
+chosen the bot runs no agent (setup mode). `/setup` runs steps 2-3 again.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hmac
+import os
+import shutil
+
+from . import envfile, hooks
+from .config import Project
+
+STORE_BOT = "kickagents_bot"     # official store bot: trials, purchases, your license key
+
+
+def pro_offer_markup():
+    """URL buttons to the store bot (Telegram opens it; nothing is sent from here)."""
+    base = f"https://t.me/{STORE_BOT}"
+    return {"inline_keyboard": [
+        [{"text": "🎁 Free 7-day Pro trial", "url": f"{base}?start=trial"}],
+        [{"text": "⭐ Buy Pro", "url": base}],
+    ]}
+
+
+def send_pro_offer(app, chat_id, lead):
+    app.tg.send_markup(
+        chat_id,
+        lead + f"\nGet a key from @{STORE_BOT}, then send it here as /license <key>. "
+        "The key works only for your Telegram account.",
+        pro_offer_markup())
+
+AGENTS = (("claude", "Claude Code", "claude_bin"),
+          ("cursor", "Cursor", "cursor_bin"),
+          ("codex", "Codex", "codex_bin"))
+
+MAX_PAIR_ATTEMPTS = 5
+MAX_CANDIDATES = 8
+SKIP_DIRS = {"Library", "Applications", "Pictures", "Movies", "Music", "Public",
+             "node_modules", "venv", "target", "build", "dist", "vendor"}
+
+
+def find_agents(cfg):
+    """[(name, label, path)] for agent CLIs present on this machine."""
+    found = []
+    for name, label, attr in AGENTS:
+        binary = os.path.expanduser(getattr(cfg, attr, "") or name)
+        path = shutil.which(binary)
+        if path:
+            found.append((name, label, path))
+    return found
+
+
+def find_repos(root, max_depth=3, limit=MAX_CANDIDATES, budget=4000):
+    """Git repositories under `root` (not descending into them), newest first."""
+    repos, visited = [], 0
+    stack = [(os.path.realpath(root), 0)]
+    while stack and visited < budget:
+        path, depth = stack.pop()
+        visited += 1
+        if os.path.isdir(os.path.join(path, ".git")):
+            repos.append(path)
+            continue
+        if depth >= max_depth:
+            continue
+        try:
+            entries = sorted(os.scandir(path), key=lambda e: e.name)
+        except OSError:
+            continue
+        for e in entries:
+            if e.name.startswith(".") or e.name in SKIP_DIRS:
+                continue
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    stack.append((e.path, depth + 1))
+            except OSError:
+                continue
+
+    def mtime(p):
+        try:
+            return os.stat(os.path.join(p, ".git")).st_mtime
+        except OSError:
+            return 0
+    return sorted(repos, key=mtime, reverse=True)[:limit]
+
+
+def projects_value(paths):
+    """'name=/path;name2=/path2' with unique names."""
+    used, parts = set(), []
+    for path in paths:
+        base = os.path.basename(path.rstrip("/")) or "project"
+        name, n = base, 2
+        while name.lower() in used:
+            name, n = f"{base}-{n}", n + 1
+        used.add(name.lower())
+        parts.append((name, path))
+    return parts
+
+
+class Wizard:
+    def __init__(self, app):
+        self.app = app
+        self.chats = {}                 # chat_id -> {"step", "agent", "cands", "sel"}
+        self.failed = {}                # user_id -> wrong pairing attempts
+
+    # -- state --
+    @property
+    def cfg(self):
+        return self.app.cfg
+
+    def setup_pending(self):
+        """True until projects are chosen (and free navigation is not on)."""
+        return not self.cfg.projects and self.cfg.restrict_to_project
+
+    def active(self, chat_id):
+        return chat_id in self.chats
+
+    def _save(self, values):
+        path = self.cfg.secrets_path
+        if not path:
+            return False
+        try:
+            envfile.set_vars(path, values)
+            return True
+        except OSError as e:
+            print(f"[warn] setup: cannot write {path}: {e}", flush=True)
+            return False
+
+    # -- 1. pairing --
+    def on_unpaired(self, chat_id, user_id, text):
+        """A message while the whitelist is empty."""
+        tg, code = self.app.tg, self.cfg.setup_code
+        if not code:
+            tg.send(chat_id, f"⚠️ This bot has no owner yet. Your user id: {user_id}\n"
+                             "Run the installer again to get a pairing link, or put this id "
+                             "in TG_ALLOWED_USER_IDS and restart.")
+            return
+        if self.failed.get(user_id, 0) >= MAX_PAIR_ATTEMPTS:
+            return
+        sent = text.strip()
+        if sent.lower().startswith("/start"):
+            sent = sent[6:].strip()
+        if not sent:                                 # plain /start: explain, no penalty
+            tg.send(chat_id, "👋 Open the pairing link the installer printed, or send "
+                             "the pairing code from the terminal.")
+            return
+        if not hmac.compare_digest(sent.encode(), code.encode()):
+            self.failed[user_id] = self.failed.get(user_id, 0) + 1
+            self.app.audit(event="pair_denied", user_id=user_id)
+            tg.send(chat_id, "❌ Wrong pairing code.")
+            return
+        self._save({"TG_ALLOWED_USER_IDS": str(user_id), "TG_AGENT_SETUP_CODE": None})
+        self.app.cfg = dataclasses.replace(self.cfg, allowed_ids={user_id}, setup_code="")
+        self.app.audit(event="paired", user_id=user_id)
+        tg.send(chat_id, "✅ Paired. This bot now answers only you.")
+        self.start(chat_id)
+
+    # -- 2. agent --
+    def start(self, chat_id):
+        self.chats[chat_id] = {"step": "agent", "agent": "", "cands": [], "sel": set()}
+        self._ask_agent(chat_id)
+
+    def _ask_agent(self, chat_id):
+        found = find_agents(self.cfg)
+        if not found:
+            self.app.tg.send_markup(
+                chat_id,
+                "No agent CLI found on this computer. Install and log in to at least one:\n"
+                "• Claude Code: claude\n• Cursor: cursor-agent login\n• Codex: codex login",
+                {"inline_keyboard": [[{"text": "🔄 Check again", "callback_data": "wz:recheck"}]]})
+            return
+        rows = [[{"text": label, "callback_data": f"wz:agent:{name}"}]
+                for name, label, _ in found]
+        note = "" if self.app.hooks.allows("agents", 2) else \
+            "\nThe free edition uses one agent; Pro switches between all of them."
+        self.app.tg.send_markup(chat_id, "1/2 · Which agent should the bot run?" + note,
+                                {"inline_keyboard": rows})
+
+    # -- 3. projects --
+    def _ask_projects(self, chat_id, edit_cbq=None):
+        w = self.chats[chat_id]
+        if not w["cands"]:
+            w["cands"] = find_repos(self.cfg.home_dir or os.path.expanduser("~"))
+        rows = [[{"text": ("☑️ " if i in w["sel"] else "⬜ ") + self._short(p),
+                  "callback_data": f"wz:prj:{i}"}] for i, p in enumerate(w["cands"])]
+        rows.append([{"text": "✅ Done", "callback_data": "wz:done"}])
+        cap = hooks.FREE_LIMITS["projects"]
+        note = "" if self.app.hooks.allows("projects", cap + 1) else \
+            f" The free edition uses up to {cap}."
+        text = ("2/2 · Which folders may the agent work in? It cannot leave them."
+                f"{note}\nTap to select, or send a full path like /Users/me/work/api.")
+        if edit_cbq is not None and self.app._edit_callback_message(edit_cbq, text,
+                                                                     {"inline_keyboard": rows}):
+            return
+        self.app.tg.send_markup(chat_id, text, {"inline_keyboard": rows})
+
+    def _short(self, path):
+        home = self.cfg.home_dir or os.path.expanduser("~")
+        return "~" + path[len(home):] if path.startswith(home + os.sep) else path
+
+    def on_text(self, chat_id, text):
+        """A typed folder path during the projects step. True if consumed."""
+        w = self.chats.get(chat_id)
+        t = text.strip()
+        # "/Users/me/api" is a path, "/diag" is a command
+        is_path = t.startswith("~") or (t.startswith("/") and "/" in t[1:])
+        if not w or w["step"] != "projects" or not is_path:
+            return False
+        real = os.path.realpath(os.path.expanduser(text.strip()))
+        if not os.path.isdir(real):
+            self.app.tg.send(chat_id, f"Not a folder: {text.strip()}")
+            return True
+        if real not in w["cands"]:
+            w["cands"].append(real)
+        w["sel"].add(w["cands"].index(real))
+        self._ask_projects(chat_id)
+        return True
+
+    # -- buttons --
+    def on_callback(self, cbq, chat_id, data):
+        tg, cbq_id = self.app.tg, cbq.get("id")
+        w = self.chats.get(chat_id)
+        if w is None:
+            tg.answer_cbq(cbq_id, "Setup is closed. Send /setup to start again.")
+            return
+        if data == "wz:recheck":
+            tg.answer_cbq(cbq_id)
+            self._ask_agent(chat_id)
+        elif data.startswith("wz:agent:"):
+            name = data[len("wz:agent:"):]
+            if name not in {n for n, _, _ in find_agents(self.cfg)}:
+                tg.answer_cbq(cbq_id, "Agent not found")
+                return
+            w["agent"], w["step"] = name, "projects"
+            tg.answer_cbq(cbq_id, name.capitalize())
+            self.app._edit_callback_message(cbq, f"Agent: {name.capitalize()}")
+            self._ask_projects(chat_id)
+        elif data.startswith("wz:prj:"):
+            try:
+                i = int(data[len("wz:prj:"):])
+            except ValueError:
+                return tg.answer_cbq(cbq_id)
+            if 0 <= i < len(w["cands"]):
+                w["sel"] ^= {i}
+            tg.answer_cbq(cbq_id)
+            self._ask_projects(chat_id, edit_cbq=cbq)
+        elif data == "wz:done":
+            if not w["sel"]:
+                tg.answer_cbq(cbq_id, "Pick at least one folder")
+                return
+            tg.answer_cbq(cbq_id)
+            self._finish(chat_id, cbq)
+        else:
+            tg.answer_cbq(cbq_id)
+
+    def _finish(self, chat_id, cbq=None):
+        w = self.chats.pop(chat_id)
+        paths = [w["cands"][i] for i in sorted(w["sel"]) if os.path.isdir(w["cands"][i])]
+        named = projects_value(paths)
+        value = ";".join(f"{n}={p}" for n, p in named)
+        saved = self._save({"TG_AGENT_PROJECTS": value,
+                            "TG_AGENT_DEFAULT_AGENT": w["agent"] or None})
+        app = self.app
+        projects = tuple(Project(name=n, path=p) for n, p in named)
+        app.cfg = dataclasses.replace(app.cfg, projects=projects, restrict_to_project=True,
+                                      start_dir=projects[0].path,
+                                      default_backend=w["agent"] or app.cfg.default_backend)
+        app._limit_projects()
+        app.store._start_dir = app.cfg.start_dir
+        app.store._default_backend = app.cfg.default_backend
+        st = app.store.get(chat_id)
+        st.cwd, st.active, st.session = app.cfg.start_dir, False, None
+        if w["agent"]:
+            st.backend, st.backend_chosen = w["agent"], True
+        app.persist.save_chat(chat_id, st)
+        app.audit(event="setup_done", projects=[p for _, p in named], agent=w["agent"])
+        lines = ["🎉 Setup done.", f"Agent: {w['agent'].capitalize()}",
+                 "Projects: " + ", ".join(n for n, _ in named)]
+        if getattr(app, "_project_notice", ""):
+            lines.append(app._project_notice)
+        if not saved:
+            lines.append("⚠️ Could not save to secrets.env: settings last until restart.")
+        if cbq is not None:
+            app._edit_callback_message(cbq, "\n".join(lines))
+        else:
+            app.tg.send(chat_id, "\n".join(lines))
+        app.set_menu_for(chat_id, st)
+        app._send_project_actions(chat_id, st)
+        if app.hooks.edition == "free":
+            send_pro_offer(app, chat_id, "⭐ Optional: Pro adds all agents with switching, "
+                           "background tasks, auto-continue after usage limits, login from "
+                           "the phone, unlimited projects and file browsing.")
+
+    def remind(self, chat_id):
+        """Any other message while setup is pending."""
+        if not self.active(chat_id):
+            self.start(chat_id)
+            return
+        w = self.chats[chat_id]
+        self.app.tg.send(chat_id, "Finish the setup first: "
+                         + ("pick an agent above." if w["step"] == "agent"
+                            else "pick folders above and tap Done."))
+
