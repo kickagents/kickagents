@@ -7,7 +7,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Pro (optional): KICKAGENTS_PRO_PATH, or a `pro/` folder next to the core.
 PRO = os.environ.get("KICKAGENTS_PRO_PATH") or os.path.join(ROOT, "pro")
 if os.path.isdir(PRO):
-    sys.path.insert(0, PRO)
+    sys.path.append(PRO)                      # after the stdlib: Pro can never shadow it
 
 from agentbot.app import main  # noqa: E402
 

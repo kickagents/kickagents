@@ -15,7 +15,13 @@ This document says what protects you, what does not, and what you should do abou
   `https://license.kickagents.com/v1/renew` and nothing else. Set
   `KICKAGENTS_LICENSE_SERVER=` (empty) to turn it off and renew with `/license <key>` by hand.
   The first `/license <key>` also downloads the Pro package from the same server over
-  HTTPS (checksum-verified; only one compiled module file is extracted into `pro/`).
+  HTTPS. The server is not trusted with that code: every Pro build has a manifest (file,
+  SHA-256, size, version, platform) signed offline with a release key whose public half is
+  pinned in the core (`agentbot/release_keys.py`). The core installs a build only if the
+  signature is valid and the archive matches it, never an older version than the one
+  installed, and only from an `https` server. A compromised license server cannot push code.
+  Only one compiled module file is extracted into `pro/`, which is searched after the
+  standard library.
 - It runs the **official, unmodified** agent CLIs (`claude`, `cursor-agent`, `codex`)
   with **your own** logins. The bot never asks for, stores or forwards your agent
   passwords or tokens. Login from the phone (Pro) only forwards the approval link and

@@ -19,6 +19,10 @@ First public release of the open core (MIT).
   token from the environment.
 - Fix: one request per chat even when an album or a long split message races a quick text;
   /cancel during attachment download or CLI start really stops the turn.
+- Security: Pro builds are verified before they run: a manifest signed offline with a pinned
+  release key (primary + backup), matching archive, no downgrade, `https` only. The Pro folder
+  is searched after the standard library. Setup and `/diag` no longer claim the folder list is
+  a sandbox.
 - Code layout: `backends/` package (one file per agent), `app.py` split into `commands.py`,
   `intake.py` and `menus.py`, `agentbot/pro_api.py` as the Pro contract, `pyproject.toml` and
   `python3 -m agentbot`.
