@@ -14,6 +14,14 @@ First public release of the open core (MIT).
 - `TG_AGENT_API_BASE`: point the bot at a self-hosted Bot API server (default Telegram's).
 - Fix: a line the agent printed right before a long silent step stayed hidden for up to 2 minutes;
   it now shows up after the flush interval (3 s).
+- Security: secrets are masked on the whole reply before it is split into messages (a long
+  private key could leak in part across two messages); agent CLIs no longer inherit the bot
+  token from the environment.
+- Fix: one request per chat even when an album or a long split message races a quick text;
+  /cancel during attachment download or CLI start really stops the turn.
+- Code layout: `backends/` package (one file per agent), `app.py` split into `commands.py`,
+  `intake.py` and `menus.py`, `agentbot/pro_api.py` as the Pro contract, `pyproject.toml` and
+  `python3 -m agentbot`.
 
 ### Added
 
