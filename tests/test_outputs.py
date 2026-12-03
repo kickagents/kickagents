@@ -128,3 +128,29 @@ class SendMarkerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SendRequestAllowlistTests(unittest.TestCase):
+    def test_send_request_outside_the_projects_is_refused(self):
+        import dataclasses
+        from agentbot.config import Project
+        docs = []
+
+        class TG:
+            def send(self, chat_id, text):
+                pass
+
+            def send_document(self, chat_id, path, caption=""):
+                docs.append(path)
+                return True
+
+        with tempfile.TemporaryDirectory() as d:
+            d = os.path.realpath(d)
+            proj, outside = os.path.join(d, "proj"), os.path.join(d, "outside.txt")
+            write(os.path.join(proj, "ok.txt"))
+            write(outside)
+            c = dataclasses.replace(cfg(), projects=(Project("proj", proj),), restrict_to_project=True,
+                                    send_generated_files=True)
+            agent._send_new_files(TG(), c, 1, proj, {os.path.join(proj, "ok.txt"), outside}, set(),
+                                  time.time(), [outside, os.path.join(proj, "ok.txt")])
+        self.assertEqual(docs, [os.path.join(proj, "ok.txt")])

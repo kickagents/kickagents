@@ -32,8 +32,10 @@ class Persist:
         # caller holds self._lock; snapshot under the lock so no thread mutates mid-dump
         try:
             tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # holds prompts
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(self.data, f)
+            os.chmod(tmp, 0o600)
             os.replace(tmp, self.path)
         except OSError:
             pass

@@ -48,6 +48,7 @@ AGENTS = (("claude", "Claude Code", "claude_bin"),
           ("codex", "Codex", "codex_bin"))
 
 MAX_PAIR_ATTEMPTS = 5
+MAX_PAIR_FAILURES_TOTAL = 200          # all accounts together: bounds memory and guessing until restart
 MAX_CANDIDATES = 8
 SKIP_DIRS = {"Library", "Applications", "Pictures", "Movies", "Music", "Public",
              "node_modules", "venv", "target", "build", "dist", "vendor"}
@@ -148,7 +149,8 @@ class Wizard:
                              "Run the installer again to get a pairing link, or put this id "
                              "in TG_ALLOWED_USER_IDS and restart.")
             return
-        if self.failed.get(user_id, 0) >= MAX_PAIR_ATTEMPTS:
+        if self.failed.get(user_id, 0) >= MAX_PAIR_ATTEMPTS or \
+                sum(self.failed.values()) >= MAX_PAIR_FAILURES_TOTAL:
             return
         sent = text.strip()
         if sent.lower().startswith("/start"):

@@ -109,6 +109,28 @@ class ConfigEnvTests(unittest.TestCase):
         self.assertEqual(Telegram(loaded).file_api, "http://127.0.0.1:8081/file/bot123:abc/")
 
 
+class ProjectEscapeTests(unittest.TestCase):
+    def test_symlink_and_dotdot_out_of_a_project_are_refused(self):
+        from agentbot import navigation
+        from agentbot.config import Project
+        with tempfile.TemporaryDirectory() as d:
+            d = os.path.realpath(d)
+            repo, secret = os.path.join(d, "repo"), os.path.join(d, "secret")
+            os.makedirs(repo)
+            os.makedirs(secret)
+            os.symlink(secret, os.path.join(repo, "link"))
+            c = Config(bot_token="t", allowed_ids={1}, start_dir=repo, home_dir=d, default_backend="",
+                       permission_mode="acceptEdits", allowed_tools="", disallowed_tools="",
+                       max_budget_usd="", timeout_sec=0, max_prompt_len=8000, stream_flush_sec=3.0,
+                       tg_style="", log_path=os.path.join(d, "x.log"), claude_bin="claude",
+                       cursor_bin="cursor-agent", codex_bin="codex",
+                       projects=(Project("repo", repo),), restrict_to_project=True)
+            self.assertTrue(navigation.is_allowed_path(c, os.path.join(repo, "a.py")))
+            self.assertFalse(navigation.is_allowed_path(c, os.path.join(repo, "link", "key.pem")))
+            self.assertFalse(navigation.is_allowed_path(c, os.path.join(repo, "..", "secret")))
+            self.assertFalse(navigation.is_allowed_path(c, d + "/repo-other"))
+
+
 class ProjectBoundaryTests(unittest.TestCase):
     def test_allowlist_accepts_project_and_subdirs_only(self):
         with tempfile.TemporaryDirectory() as d:

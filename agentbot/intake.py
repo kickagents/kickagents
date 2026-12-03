@@ -10,6 +10,20 @@ from .agent import run_stream
 from .telegram import Telegram
 
 
+UPLOAD_KEEP_DAYS = 14       # files you sent the bot are deleted after this many days
+
+
+def _prune_uploads(d, now=None):
+    """Delete uploads older than UPLOAD_KEEP_DAYS (the agent has long been done with them)."""
+    cutoff = (now or time.time()) - UPLOAD_KEEP_DAYS * 86400
+    try:
+        for e in os.scandir(d):
+            if e.is_file(follow_symlinks=False) and e.stat(follow_symlinks=False).st_mtime < cutoff:
+                os.remove(e.path)
+    except OSError:
+        pass
+
+
 ALBUM_WINDOW_SEC = 1.5      # Telegram delivers an album as separate messages
 SPLIT_MIN_LEN = 3500        # clients split text over 4096 chars into several messages
 SPLIT_WINDOW_SEC = 2.0      # ...which arrive back to back; wait this long for the rest
@@ -87,7 +101,11 @@ class IntakeMixin:
             return
         if not self._claim(chat_id, st):
             return
-        self._deliver(chat_id, st, user_id, text, [att_meta] if att_meta else [])
+        if att_meta:                           # downloads can take seconds: keep the poll loop free
+            threading.Thread(target=self._deliver, args=(chat_id, st, user_id, text, [att_meta]),
+                             daemon=True).start()
+        else:
+            self._deliver(chat_id, st, user_id, text, [])
 
     def _buffer_album(self, chat_id, user_id, group_id, meta, text):
         """Collect the messages of one album (shared media_group_id) and hand them
@@ -212,9 +230,11 @@ class IntakeMixin:
         file_id, filename = meta
         d = os.path.expanduser("~/.telegram-agent-bot-files")
         try:
-            os.makedirs(d, exist_ok=True)
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            os.chmod(d, 0o700)
         except OSError:
             return None
+        _prune_uploads(d)
         name = os.path.basename(filename) or "attachment"
         path = os.path.join(d, name)
         stem, ext = os.path.splitext(name)

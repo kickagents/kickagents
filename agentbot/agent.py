@@ -9,6 +9,7 @@ finish (the chat stays busy; the watchdog keeps the user informed; /cancel stops
 The closed Pro package subclasses it to detach instead (see the override points).
 """
 
+import collections
 import json
 import os
 import signal
@@ -89,7 +90,11 @@ def _send_new_files(tg, cfg, chat_id, cwd, before, touched, since, requested=())
         rel = os.path.relpath(path, base) if base else path
         return path if rel.startswith("..") else rel
     for path in files[:outputs.MAX_SEND]:
-        if os.path.getsize(path) > outputs.MAX_BYTES:
+        try:
+            too_big = os.path.getsize(path) > outputs.MAX_BYTES
+        except OSError:                               # deleted or moved since the scan
+            continue
+        if too_big:
             tg.send(chat_id, f"📦 {label(path)} is over 50 MB, too big for Telegram. It's at:\n{path}")
         elif not send(chat_id, path, f"📎 {label(path)}"):
             tg.send(chat_id, f"❌ Couldn't send {label(path)} - it's at:\n{path}")
@@ -110,7 +115,7 @@ class Runner:
         self.prompt, self.cwd, self.session = prompt, cwd, session
         self.chat_id, self.st = chat_id, st
         self.p = None
-        self.err_lines = []
+        self.err_lines = collections.deque(maxlen=400)   # stderr tail; a chatty CLI can't grow it
         self.fg_done = threading.Event()        # first result seen (answer ready)
         self.reader_done = threading.Event()    # stdout reached EOF (process done emitting)
         self.reap_lock = threading.Lock()       # serialize the finished-vs-detach decision
@@ -331,7 +336,11 @@ class Runner:
         else:
             if sink.answer and not self.already_shown(sink.answer):   # not already streamed
                 tg.send(chat_id, outputs.strip_send_markers(sink.answer))
-            foot = self.footer_lines()
+            try:
+                foot = self.footer_lines()
+            except Exception as e:  # noqa: BLE001 - a footer must never turn an answer into an error
+                print(f"[warn] footer: {e}", file=sys.stderr)
+                foot = None
             if foot:
                 tg.send(chat_id, "\n".join(foot))
             outcome = (sink.session, None)

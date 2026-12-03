@@ -1,7 +1,6 @@
 """Command and callback handlers of the App (/start, /claude, /new, /cancel, buttons...)."""
 
 import os
-import signal
 import threading
 
 from . import backends, diag, hooks, navigation, pro_download, wizard
@@ -218,13 +217,7 @@ class CommandsMixin:
         elif cmd in ("/cancel", "/esc"):
             did = False
             if st.running:
-                st.cancelled = True
-                p = st.proc
-                if p and p.poll() is None:
-                    try:
-                        os.killpg(os.getpgid(p.pid), signal.SIGKILL)
-                    except (ProcessLookupError, PermissionError):
-                        pass
+                self._cancel_running(st)
                 self.tg.send(chat_id, "🛑 Interrupted the current request.")
                 did = True
             if self.hooks.emit("cancel", self, chat_id, st):

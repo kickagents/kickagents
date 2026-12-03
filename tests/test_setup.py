@@ -79,6 +79,17 @@ class PairingTests(unittest.TestCase):
             self.assertEqual(bot.cfg.allowed_ids, set())
             self.assertEqual(len(bot.tg.sent), wizard.MAX_PAIR_ATTEMPTS)
 
+    def test_pairing_stops_after_too_many_failures_from_many_accounts(self):
+        with tempfile.TemporaryDirectory() as d:
+            bot = setup_app(d)
+            with mock.patch.object(wizard, "MAX_PAIR_FAILURES_TOTAL", 6):
+                for user in range(100, 103):                     # 3 accounts x 2 wrong codes
+                    for _ in range(2):
+                        bot.handle_message(msg("/start guess", user=user))
+                bot.handle_message(msg("/start pair-code-123", user=200))   # right code, too late
+            self.assertEqual(bot.cfg.allowed_ids, set())
+            self.assertLessEqual(len(bot.wiz().failed), 6)
+
     def test_without_code_only_shows_user_id(self):
         with tempfile.TemporaryDirectory() as d:
             bot = setup_app(d, code="")

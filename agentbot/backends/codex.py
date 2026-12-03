@@ -242,11 +242,18 @@ class CodexBackend(Backend):
         sid = str(session_id or "")
         if not sid:
             return ""
+        cache = self.__dict__.setdefault("_session_paths", {})
+        hit = cache.get(sid)
+        if hit and os.path.isfile(hit):        # a session file never moves while it is in use
+            return hit
         base = os.path.expanduser("~/.codex/sessions")
         for root, _dirs, files in os.walk(base):
             for fn in files:
                 if fn.endswith(".jsonl") and sid in fn:
-                    return os.path.join(root, fn)
+                    if len(cache) > 256:
+                        cache.clear()
+                    cache[sid] = os.path.join(root, fn)
+                    return cache[sid]
         return ""
 
 
