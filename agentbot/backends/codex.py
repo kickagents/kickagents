@@ -1,0 +1,309 @@
+"""Codex adapter."""
+
+import json
+import os
+import re
+import subprocess
+import time
+from datetime import datetime
+
+from .base import Backend, _cmd_block, _note_paths, is_auth_error, _context_line
+
+
+class CodexBackend(Backend):
+    name = "codex"
+    color = "🟢"
+
+    def bin(self, cfg):
+        return cfg.codex_bin
+
+    def login_argv(self, cfg):
+        # Device-code flow: prints an approval URL plus a short code to enter on
+        # another device. Needs device-code login enabled in ChatGPT settings.
+        return [cfg.codex_bin, "login", "--device-auth"]
+
+    def auth_status(self, cfg):
+        try:
+            r = subprocess.run([cfg.codex_bin, "login", "status"],
+                               capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError) as e:
+            return False, f"couldn't run {cfg.codex_bin} login status: {e}"
+        out = ((r.stdout or "") + (r.stderr or "")).strip()
+        return r.returncode == 0 and not is_auth_error(out), out[:300]
+
+    def build_argv(self, cfg, prompt, cwd, session, st):
+        argv = [cfg.codex_bin, "exec"]
+        if session:
+            argv += ["resume", session]
+        if getattr(cfg, "sandbox", False):
+            # Codex's own sandbox: writes only inside the project, no network; never
+            # stop for approval (nobody is at the keyboard to answer)
+            argv += ["--json", "-c", 'sandbox_mode="workspace-write"',
+                     "-c", 'approval_policy="never"']
+        else:
+            argv += ["--json", "--dangerously-bypass-approvals-and-sandbox"]
+        model = st.codex_model.strip()
+        if model:
+            argv += ["-m", model]
+        effort = st.codex_effort.strip()
+        if effort:
+            argv += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
+        argv += [prompt]
+        return argv
+
+    def handle_event(self, o, sink):
+        self._capture_status(o, sink)
+        t = o.get("type")
+        if t == "thread.started":
+            sink.session = o.get("thread_id") or sink.session
+        elif t == "item.started":
+            it = o.get("item", {})
+            if it.get("type") == "command_execution":
+                sink.emit(_cmd_block("Bash", it.get("command", "")))
+        elif t == "item.completed":
+            it = o.get("item", {})
+            itype = it.get("type")
+            if itype == "agent_message":
+                txt = it.get("text", "")
+                if txt.strip():
+                    sink.emit(txt)                # stream in place, like a terminal
+                    sink.partial += txt
+                    sink.answer = txt
+            elif itype == "reasoning":
+                sink.hint("💭 thinking…")
+            elif itype == "file_change":
+                for ch in it.get("changes", []) or []:
+                    _note_paths(sink, ch)
+                paths = ", ".join(c.get("path", "") for c in it.get("changes", []))
+                sink.emit("✏️ " + paths[:120])
+            elif itype == "mcp_tool_call":
+                sink.emit(f"🔧 {it.get('server')}/{it.get('tool')}")
+        elif t == "turn.completed":
+            sink.result = True
+        elif t in ("turn.failed", "error"):
+            sink.err = (o.get("error") or {}).get("message") or o.get("message")
+
+    def footer_basic(self, sink, st, cfg):
+        self._hydrate_status_from_session(sink)
+        model = self._used_model(sink, st, cfg)
+        effort = self._used_effort(sink, st, model)
+        return [f"🧠 model: {self._model_label(model)} · effort: {effort or 'unknown'}"]
+
+    def footer(self, sink, st, cfg):
+        self._hydrate_status_from_session(sink)
+        model = self._used_model(sink, st, cfg)
+        effort = self._used_effort(sink, st, model)
+        lines = [f"🧠 model: {self._model_label(model)} · effort: {effort or 'unknown'}"]
+        lines.append(self._context_status_line(sink, model))
+        limits = self._rate_limits_line(sink.rate_limits)
+        if limits:
+            lines.append(limits)
+        else:
+            lines.append("📊 limits: unavailable")
+        return lines
+
+    def _capture_status(self, o, sink):
+        t = o.get("type")
+        if t == "turn_context":
+            self._capture_model_settings(o.get("payload") or {}, sink)
+        elif t == "event_msg":
+            payload = o.get("payload") or {}
+            kind = payload.get("type")
+            if kind == "thread_settings_applied":
+                self._capture_model_settings(payload.get("thread_settings") or {}, sink)
+            elif kind == "token_count":
+                self._capture_token_count(payload, sink)
+        elif t == "turn.completed":
+            usage = o.get("usage") or {}
+            if usage:
+                sink.usage.update(usage)
+
+    def _capture_model_settings(self, data, sink):
+        model = data.get("model")
+        if model:
+            sink.model = model
+        effort = data.get("effort") or data.get("reasoning_effort")
+        if not effort:
+            settings = (data.get("collaboration_mode") or {}).get("settings") or {}
+            effort = settings.get("reasoning_effort")
+        if effort:
+            sink.effort = effort
+
+    def _capture_token_count(self, payload, sink):
+        info = payload.get("info") or {}
+        total = info.get("total_token_usage") or {}
+        last = info.get("last_token_usage") or {}
+        if total:
+            sink.usage.update(total)
+        if last:
+            sink.last_usage = last
+        if info.get("model_context_window"):
+            sink.context_window = info["model_context_window"]
+        if payload.get("rate_limits"):
+            sink.rate_limits = payload["rate_limits"]
+
+    def _hydrate_status_from_session(self, sink):
+        if not sink.session:
+            return
+        if sink.model and sink.effort and sink.context_window and sink.rate_limits:
+            return
+        path = self._session_file(sink.session)
+        if not path:
+            return
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, 2)
+                f.seek(max(0, f.tell() - 2_000_000))
+                tail = f.read().decode("utf-8", "ignore")
+        except OSError:
+            return
+        for line in tail.splitlines():
+            try:
+                self._capture_status(json.loads(line), sink)
+            except json.JSONDecodeError:
+                continue
+
+    def _used_model(self, sink, st, cfg):
+        return sink.model or st.codex_model or _codex_config_value("model") or "(default)"
+
+    def _used_effort(self, sink, st, model):
+        if sink.effort:
+            return sink.effort
+        if st.codex_effort:
+            return st.codex_effort
+        configured = _codex_config_value("model_reasoning_effort")
+        if configured:
+            return configured
+        info = _codex_model_info(model)
+        return info.get("default_reasoning_level") if info else ""
+
+    def _model_label(self, model):
+        info = _codex_model_info(model)
+        return info.get("display_name") if info and info.get("display_name") else model
+
+    def _context_status_line(self, sink, model):
+        window = sink.context_window
+        if not window:
+            info = _codex_model_info(model)
+            window = info.get("context_window") if info else None
+        used = (sink.last_usage or {}).get("input_tokens")
+        if used is None and window:
+            total = (sink.usage or {}).get("input_tokens")
+            if total is not None and total <= window * 1.2:
+                used = total
+        return _context_line(used, window)
+
+    def _rate_limits_line(self, limits):
+        if not isinstance(limits, dict):
+            return ""
+        by_label = {}
+        for key, data in limits.items():
+            label = self._rate_limit_label(key, data)
+            part = self._format_rate_limit(label, data)
+            if part and label not in by_label:
+                by_label[label] = part
+        order = {"5h": 0, "weekly": 1}
+        parts = [part for label, part in sorted(
+            by_label.items(), key=lambda item: (order.get(item[0], 99), item[0])
+        )]
+        return "📊 limits: " + " · ".join(parts) if parts else ""
+
+    @staticmethod
+    def _rate_limit_label(key, data):
+        minutes = _float_value((data or {}).get("window_minutes")) \
+            if isinstance(data, dict) else None
+        if minutes:
+            if 240 <= minutes <= 360:
+                return "5h"
+            if 9_000 <= minutes <= 11_000:
+                return "weekly"
+            if minutes % 1440 == 0:
+                return f"{int(minutes // 1440)}d"
+            if minutes % 60 == 0:
+                return f"{int(minutes // 60)}h"
+            return f"{int(minutes)}m"
+        reset = _float_value((data or {}).get("resets_at")) \
+            if isinstance(data, dict) else None
+        if reset and (reset - time.time()) > 6 * 3600:
+            return "weekly"
+        return {"primary": "5h", "secondary": "weekly"}.get(key, str(key or "limit"))
+
+    @staticmethod
+    def _format_rate_limit(label, data):
+        if not isinstance(data, dict) or data.get("used_percent") is None:
+            return ""
+        try:
+            pct = float(data["used_percent"])
+        except (TypeError, ValueError):
+            return ""
+        return f"{label} {pct:.0f}%{_reset_epoch_suffix(data.get('resets_at'))}"
+
+    def _session_file(self, session_id):
+        sid = str(session_id or "")
+        if not sid:
+            return ""
+        base = os.path.expanduser("~/.codex/sessions")
+        for root, _dirs, files in os.walk(base):
+            for fn in files:
+                if fn.endswith(".jsonl") and sid in fn:
+                    return os.path.join(root, fn)
+        return ""
+
+
+    def effort_label(self, cfg, st, model):
+        if st.codex_effort:
+            return st.codex_effort
+        configured = _codex_config_value("model_reasoning_effort")
+        if configured:
+            return configured
+        info = _codex_model_info(model)
+        return info.get("default_reasoning_level") if info else "default"
+
+
+def _codex_config_value(key):
+    try:
+        with open(os.path.expanduser("~/.codex/config.toml"), encoding="utf-8") as f:
+            for line in f:
+                m = re.match(rf'^\s*{re.escape(key)}\s*=\s*"([^"]*)"', line)
+                if m:
+                    return m.group(1)
+    except OSError:
+        pass
+    return ""
+
+
+def _codex_model_info(model):
+    if not model or model == "(default)":
+        return {}
+    try:
+        with open(os.path.expanduser("~/.codex/models_cache.json"), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError, ValueError, TypeError):
+        return {}
+    for item in data.get("models", []):
+        if isinstance(item, dict) and item.get("slug") == model:
+            return item
+    return {}
+
+
+def _reset_epoch_suffix(epoch):
+    if not epoch:
+        return ""
+    try:
+        reset = datetime.fromtimestamp(float(epoch))
+    except (OSError, ValueError, TypeError):
+        return ""
+    rel = reset.timestamp() - time.time()
+    if rel <= 0:
+        return f" (resets {reset.strftime('%a %H:%M')})"
+    h, m = int(rel // 3600), int((rel % 3600) // 60)
+    if h:
+        return f" (resets {reset.strftime('%a %H:%M')}, in {h}h {m}m)"
+    return f" (resets {reset.strftime('%a %H:%M')}, in {m}m)"
+
+
+def _float_value(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
