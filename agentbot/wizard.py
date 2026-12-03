@@ -200,7 +200,9 @@ class Wizard:
         cap = hooks.FREE_LIMITS["projects"]
         note = "" if self.app.hooks.allows("projects", cap + 1) else \
             f" The free edition uses up to {cap}."
-        text = ("2/2 · Which folders may the agent work in? It cannot leave them."
+        text = ("2/2 · Which folders may the agent work in? The bot starts agents only there. "
+                "This is not a sandbox: an agent's own commands can still reach other files. "
+                "For an OS sandbox (Cursor/Codex) set TG_AGENT_SANDBOX=1."
                 f"{note}\nTap to select, or send a full path like /Users/me/work/api.")
         if edit_cbq is not None and self.app._edit_callback_message(edit_cbq, text,
                                                                      {"inline_keyboard": rows}):

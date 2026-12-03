@@ -40,7 +40,7 @@ This document says what protects you, what does not, and what you should do abou
 
 | Control | How it works |
 |---|---|
-| Project allowlist (default) | The bot only works inside folders listed in `TG_AGENT_PROJECTS`. Without a list it runs no agent (setup mode) until you pick folders. Navigation, file previews and file sending are all checked against this list. |
+| Project allowlist (default) | The bot only works inside folders listed in `TG_AGENT_PROJECTS`. Without a list it runs no agent (setup mode) until you pick folders. Navigation, file previews and files the agent asks to send are checked against this list. New files the agent creates are sent to the chat wherever its tools report them, also outside the list (turn sending off with `TG_AGENT_SEND_FILES=0`). |
 | Free navigation (opt-in, Pro) | `TG_AGENT_FREE_NAVIGATION=1` opens the whole disk. The bot warns in its log and in Telegram on every start while it is on. |
 | File sending | Files the agent asks to send (`[[send: path]]`) must be inside the allowlist. |
 | Uploads | Files you send to the bot are saved under `~/.telegram-agent-bot-files` and never sent back as "new files". |

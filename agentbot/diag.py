@@ -101,7 +101,8 @@ def report(app, run=_run):
     elif not cfg.projects:
         lines.append("Folders: none yet, setup not finished (/setup)")
     else:
-        lines.append(f"Folders: {len(cfg.projects)} project(s), agent confined to them")
+        lines.append(f"Folders: {len(cfg.projects)} project(s); agents start there "
+                     "(not a sandbox, see the line below)")
         for p in cfg.projects:
             ok = "✅" if os.path.isdir(p.path) else "❌ missing"
             lines.append(f"  {ok} {p.name}")
