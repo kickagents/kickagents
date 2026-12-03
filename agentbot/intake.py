@@ -1,0 +1,273 @@
+"""Message intake of the App: batching albums and split texts, saving attachments,
+claiming the chat and starting the agent worker."""
+
+import os
+import threading
+import time
+
+from . import backends, diag
+from .agent import run_stream
+from .telegram import Telegram
+
+
+ALBUM_WINDOW_SEC = 1.5      # Telegram delivers an album as separate messages
+SPLIT_MIN_LEN = 3500        # clients split text over 4096 chars into several messages
+SPLIT_WINDOW_SEC = 2.0      # ...which arrive back to back; wait this long for the rest
+
+
+def _attachment_meta(msg):
+    """(file_id, filename) for a Telegram attachment, or None."""
+    for kind, ext in (("document", ""), ("video", ".mp4"),
+                      ("audio", ".mp3"), ("voice", ".ogg")):
+        obj = msg.get(kind)
+        if isinstance(obj, dict) and obj.get("file_id"):
+            name = obj.get("file_name") or f"{kind}_{obj.get('file_unique_id', 'f')}{ext}"
+            return obj["file_id"], name
+    photo = msg.get("photo")
+    if isinstance(photo, list) and photo:
+        ph = photo[-1]                               # largest size
+        return ph["file_id"], f"photo_{ph.get('file_unique_id', 'img')}.jpg"
+    return None
+
+
+class IntakeMixin:
+    """Incoming messages: albums, long split texts, attachments, one request per chat,
+    and starting the agent turn. Mixed into App."""
+
+    # -- messages --
+    def handle_message(self, msg):
+        chat_id = msg["chat"]["id"]
+        if msg.get("chat", {}).get("type") != "private":
+            return                                   # private chats only (no group leaks)
+        user_id = msg.get("from", {}).get("id")
+        text = msg.get("text") or msg.get("caption") or ""
+        if not self.cfg.allowed_ids:                 # no owner yet: pairing
+            self.wiz().on_unpaired(chat_id, user_id, text)
+            return
+        if user_id not in self.cfg.allowed_ids:
+            self.audit(event="denied", user_id=user_id)
+            return
+        st = self.store.get(chat_id)
+        self._ensure_allowed_state(chat_id, st)
+        att_meta = _attachment_meta(msg)             # (file_id, filename) or None
+
+        wiz = self.wiz()
+        if att_meta is None and text and wiz.on_text(chat_id, text):
+            return                                   # a folder path typed in /setup
+        if wiz.setup_pending() and text.split(maxsplit=1)[:1] not in (
+                ["/setup"], ["/diag"], ["/whoami"], ["/help"], ["/license"]):
+            wiz.remind(chat_id)                      # setup mode: no agent runs yet
+            return
+
+        # plain-text-only paths (commands / resume picker) don't apply to attachments
+        st.incoming_message_id = msg.get("message_id") or 0
+        if att_meta is None and text and not text.startswith("/") and \
+                self.hooks.emit("text", self, chat_id, st, text):
+            return                                   # Pro consumed it (e.g. a login code)
+
+        if att_meta is None:
+            if text.startswith("/") and self.handle_command(chat_id, st, text):
+                return
+            # a long message comes as several; join the parts into one turn
+            if len(text) >= SPLIT_MIN_LEN or chat_id in self._bursts:
+                self._buffer_text(chat_id, user_id, text)
+                return
+
+        if len(text) > self.cfg.max_prompt_len:
+            self.tg.send(chat_id, f"⛔ Message too long (>{self.cfg.max_prompt_len}).")
+            return
+        if att_meta and msg.get("media_group_id"):   # part of an album -> batch it
+            self._buffer_album(chat_id, user_id, msg["media_group_id"], att_meta, text)
+            return
+        if not st.active:
+            self._send_inactive_hint(chat_id, st)
+            return
+        if not text and att_meta is None:
+            self.tg.send(chat_id, "Send text, or a file/photo, to the agent.")
+            return
+        if not self._claim(chat_id, st):
+            return
+        self._deliver(chat_id, st, user_id, text, [att_meta] if att_meta else [])
+
+    def _buffer_album(self, chat_id, user_id, group_id, meta, text):
+        """Collect the messages of one album (shared media_group_id) and hand them
+        to the agent as a single turn once the burst stops arriving."""
+        key = (chat_id, group_id)
+        with self._albums_lock:
+            alb = self._albums.get(key)
+            if alb is None:
+                alb = self._albums[key] = {"metas": [], "text": "", "user_id": user_id,
+                                           "timer": None}
+            alb["metas"].append(meta)
+            if text and not alb["text"]:            # the caption rides on one item only
+                alb["text"] = text
+            if alb["timer"]:
+                alb["timer"].cancel()
+            alb["timer"] = threading.Timer(ALBUM_WINDOW_SEC, self._flush_album, args=(key,))
+            alb["timer"].daemon = True
+            alb["timer"].start()
+
+    def _buffer_text(self, chat_id, user_id, text):
+        """Collect the parts of a long text that Telegram split into several
+        messages; they are handed over as one turn once the burst stops."""
+        with self._albums_lock:
+            burst = self._bursts.get(chat_id)
+            if burst is None:
+                burst = self._bursts[chat_id] = {"parts": [], "user_id": user_id,
+                                                 "timer": None}
+            burst["parts"].append(text)
+            if burst["timer"]:
+                burst["timer"].cancel()
+            burst["timer"] = threading.Timer(SPLIT_WINDOW_SEC, self._flush_text,
+                                             args=(chat_id,))
+            burst["timer"].daemon = True
+            burst["timer"].start()
+
+    def _flush_text(self, chat_id):
+        with self._albums_lock:
+            burst = self._bursts.pop(chat_id, None)
+        if not burst:
+            return
+        text = "\n".join(burst["parts"])
+        st = self.store.get(chat_id)
+        if len(text) > self.cfg.max_prompt_len:
+            self.tg.send(chat_id, f"⛔ Message too long (>{self.cfg.max_prompt_len}).")
+            return
+        if not st.active:
+            self._send_inactive_hint(chat_id, st)
+            return
+        if not self._claim(chat_id, st):
+            return
+        if len(burst["parts"]) > 1:
+            self.tg.send(chat_id, f"🧩 Joined {len(burst['parts'])} parts of a long "
+                                  f"message ({len(text)} chars) into one request.")
+        self._deliver(chat_id, st, burst["user_id"], text, [])
+
+    def _flush_album(self, key):
+        with self._albums_lock:
+            alb = self._albums.pop(key, None)
+        if not alb:
+            return
+        chat_id = key[0]
+        st = self.store.get(chat_id)
+        if not st.active:
+            self._send_inactive_hint(chat_id, st)
+            return
+        if not self._claim(chat_id, st):
+            return
+        self._deliver(chat_id, st, alb["user_id"], alb["text"], alb["metas"])
+
+    def _claim(self, chat_id, st):
+        """Mark the chat busy in one step, before slow work (downloads). The poll loop and the
+        album/long-message timers can reach this at the same time; without the lock both could
+        start an agent on the same session. Returns False (and says so) if a request runs."""
+        with self._run_lock:
+            if st.running:
+                busy = True
+            else:
+                busy = False
+                st.running = True
+                st.cancelled = False
+        if busy:
+            self.tg.send(chat_id, "⏳ A request is already running. /cancel to stop it.")
+        return not busy
+
+    def _deliver(self, chat_id, st, user_id, text, metas):
+        """Download every attachment and start one turn that references them all.
+        The chat is already claimed (_claim); release it on every path that starts nothing."""
+        try:
+            self._deliver_claimed(chat_id, st, user_id, text, metas)
+        except Exception:
+            st.running = False
+            raise
+
+    def _deliver_claimed(self, chat_id, st, user_id, text, metas):
+        paths, failed = [], 0
+        for meta in metas:
+            path = self._save_attachment(meta)
+            if path:
+                paths.append(path)
+            else:
+                failed += 1
+        if metas and not paths:
+            st.running = False
+            self.tg.send(chat_id, "❌ Couldn't download the attachment"
+                                  + ("s." if len(metas) > 1 else "."))
+            return
+        if st.cancelled:                       # /cancel while the files were downloading
+            st.running = False
+            return
+        prompt = text
+        if paths:
+            noun = "files" if len(paths) > 1 else "file"
+            prompt = (text or f"Look at the attached {noun} and help with it.") + "\n\n" + \
+                "\n".join(f"[Attached file saved at: {p}]" for p in paths)
+            names = ", ".join(os.path.basename(p) for p in paths)
+            note = f" ({failed} failed to download)" if failed else ""
+            self.tg.send(chat_id, f"📎 Saved {len(paths)} {noun}{note}: {names} - "
+                                  f"passing to {st.backend}.")
+        self._spawn(chat_id, st, user_id, prompt)
+
+    def _save_attachment(self, meta):
+        file_id, filename = meta
+        d = os.path.expanduser("~/.telegram-agent-bot-files")
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError:
+            return None
+        name = os.path.basename(filename) or "attachment"
+        path = os.path.join(d, name)
+        stem, ext = os.path.splitext(name)
+        n = 1
+        while os.path.exists(path):                  # albums can repeat a file name
+            path = os.path.join(d, f"{stem}-{n}{ext}")
+            n += 1
+        return path if self.tg.download(file_id, path) else None
+
+    def _spawn(self, chat_id, st, user_id, text):
+        # Pro: stop a detached background task (one live process per session) and
+        # drop a pending auto-continue (a fresh prompt supersedes it).
+        self.hooks.emit("before_prompt", self, chat_id, st)
+        backend = backends.get(st.backend)
+        prompt = backend.translate(text, st)
+        cwd, session, gen = st.cwd, st.session, st.gen      # snapshot (avoid stale write)
+        with self._run_lock:
+            if not st.running:                 # direct call (Pro auto-continue), not claimed
+                st.cancelled = False
+            st.running = True
+        self.persist.inflight_set(chat_id, text)
+        self.tg.send(chat_id, f"🤔 thinking… ({st.backend}; streaming; /cancel to stop)")
+        threading.Thread(target=self._work,
+                         args=(chat_id, st, user_id, prompt, text, backend, cwd, session, gen),
+                         daemon=True).start()
+
+    def _work(self, chat_id, st, user_id, prompt, orig_text, backend, cwd, session, gen):
+        try:
+            new_session, err = run_stream(self.tg, self.cfg, backend, prompt, cwd,
+                                          session, chat_id, st,
+                                          runner_cls=self.hooks.runner_cls)
+            if st.gen == gen:                        # context unchanged since spawn
+                st.session = new_session
+                self.persist.save_chat(chat_id, st)
+            self.audit(event="prompt", backend=backend.name, user_id=user_id,
+                       cwd=cwd, prompt=orig_text[:200], cancelled=st.cancelled,
+                       error=(err or "")[:200])
+            if err and not st.cancelled:
+                self.tg.send(chat_id, err)
+            if st.limit_hit and not st.cancelled and st.gen == gen and \
+                    not self.hooks.emit("limit_hit", self, chat_id, st, orig_text):
+                self._limit_notice(chat_id, st)
+            if st.auth_failed and not st.cancelled and \
+                    not self.hooks.emit("auth_failed", self, chat_id, st):
+                self._login_notice(chat_id, st)
+        except Exception as e:  # noqa: BLE001 - never let the worker die silently
+            self.audit(event="prompt_error", backend=backend.name, error=str(e)[:300])
+            try:
+                self.tg.send(chat_id, f"❌ Request failed: {e}")
+            except Exception:
+                pass
+        finally:
+            st.proc = None
+            st.running = False
+            st.cancelled = False
+            self.persist.inflight_clear(chat_id)

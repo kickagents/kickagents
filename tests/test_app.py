@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import app, backends, hooks, navigation  # noqa: E402
+from agentbot import app, backends, hooks, intake, navigation  # noqa: E402
 from agentbot.config import Config, Project  # noqa: E402
 from agentbot.persist import Persist  # noqa: E402
 from agentbot.state import Store  # noqa: E402
@@ -403,7 +403,7 @@ class AlbumTests(unittest.TestCase):
         bot._spawn = lambda chat_id, st, user_id, prompt: spawned.append(prompt)
         with tempfile.TemporaryDirectory() as home, \
              mock.patch.dict(os.environ, {"HOME": home}), \
-             mock.patch.object(app, "ALBUM_WINDOW_SEC", 0.05):
+             mock.patch.object(intake, "ALBUM_WINDOW_SEC", 0.05):
             for i, cap in enumerate(["", "compare these", ""]):
                 bot.handle_message(self._msg(f"u{i}", cap))
             time.sleep(0.3)
@@ -432,7 +432,7 @@ class SplitTextTests(unittest.TestCase):
     def test_long_message_split_by_telegram_is_one_turn(self):
         bot, _st, spawned = self._bot()
         parts = ["a" * 3600, "b" * 3600, "tail"]
-        with mock.patch.object(app, "SPLIT_WINDOW_SEC", 0.05):
+        with mock.patch.object(intake, "SPLIT_WINDOW_SEC", 0.05):
             for part in parts:
                 bot.handle_message(self._msg(part))
             time.sleep(0.3)
@@ -447,7 +447,7 @@ class SplitTextTests(unittest.TestCase):
     def test_joined_text_respects_the_prompt_limit(self):
         bot, _st, spawned = self._bot()
         bot.cfg = dataclasses.replace(bot.cfg, max_prompt_len=5000)
-        with mock.patch.object(app, "SPLIT_WINDOW_SEC", 0.05):
+        with mock.patch.object(intake, "SPLIT_WINDOW_SEC", 0.05):
             bot.handle_message(self._msg("a" * 4000))
             bot.handle_message(self._msg("b" * 4000))
             time.sleep(0.3)

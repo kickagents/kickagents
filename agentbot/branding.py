@@ -28,7 +28,7 @@ SHORT_DESCRIPTION = "Your coding agents on your own computer, driven from your o
 
 def default_commands():
     """The free command menu for the default scope (shown before pairing too)."""
-    from .app import DEFAULT_MENU_ORDER, MENU_DESCRIPTIONS, PRO_MENU_COMMANDS
+    from .menus import DEFAULT_MENU_ORDER, MENU_DESCRIPTIONS, PRO_MENU_COMMANDS
     return [{"command": c, "description": MENU_DESCRIPTIONS[c]}
             for c in DEFAULT_MENU_ORDER if c not in PRO_MENU_COMMANDS]
 
