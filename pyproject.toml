@@ -1,0 +1,25 @@
+# Project metadata and tool settings. kickagents runs from the source tarball (see README):
+# there are no dependencies to install. `python3 -m agentbot` is the same as `bin/bot.py`.
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kickagents"
+dynamic = ["version"]
+description = "Drive Claude Code, Codex and Cursor from your own Telegram bot, on your own machine."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Aliaksei Kisel" }]
+requires-python = ">=3.8"
+dependencies = []
+
+[project.urls]
+Homepage = "https://kickagents.com"
+Source = "https://github.com/kickagents/kickagents"
+
+[tool.setuptools]
+packages = ["agentbot", "agentbot.backends"]
+
+[tool.setuptools.dynamic]
+version = { attr = "agentbot.__version__" }

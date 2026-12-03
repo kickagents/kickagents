@@ -11,6 +11,27 @@ not even behind a flag.
 - For anything bigger than a small fix, open an issue or a Discussion first so we can
   agree on the approach.
 
+## Code map
+
+| Path | What |
+|---|---|
+| `agentbot/app.py` | Wiring, shared chat-state helpers, startup notices, the poll loop |
+| `agentbot/commands.py` | Commands and inline buttons (/claude, /new, /cancel, projects) |
+| `agentbot/intake.py` | Incoming messages: albums, split long texts, attachments, one request per chat |
+| `agentbot/menus.py` | Help text and the Telegram command menu |
+| `agentbot/agent.py` | Runs one agent turn: the CLI process, streaming, the watchdog |
+| `agentbot/backends/` | One adapter per agent (`claude.py`, `codex.py`, `cursor.py`) on `base.py` |
+| `agentbot/telegram.py` | Bot API transport (stdlib `urllib`), secret masking on the way out |
+| `agentbot/render.py` | Markdown to Telegram HTML, splitting long messages (pure, no I/O) |
+| `agentbot/config.py` | The only place that reads environment variables |
+| `agentbot/navigation.py` | Project allowlist and folder navigation |
+| `agentbot/wizard.py` | Pairing the owner and the setup flow in Telegram |
+| `agentbot/hooks.py`, `agentbot/pro_api.py` | How the closed Pro package plugs in, and the only core names it may use |
+| `bin/bot.py`, `install.sh`, `start.sh` | Entry point, installer, start/stop (macOS launchd) |
+| `tests/`, `tests/integration/` | Unit tests; the real bot against a fake Bot API and fake agent CLIs |
+
+Run it from the repo root with `python3 -m agentbot` (same as `bin/bot.py`).
+
 ## Run the tests
 
 From the repo root:
