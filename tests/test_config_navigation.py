@@ -90,6 +90,12 @@ class ConfigEnvTests(unittest.TestCase):
 
         self.assertEqual(loaded.menu_commands, ("project", "ls", "cat", "stop", "help"))
 
+    def test_scrub_secret_env_removes_only_bot_secrets(self):
+        from agentbot.config import scrub_secret_env
+        env = {"TG_BOT_TOKEN": "1:x", "TG_AGENT_SETUP_CODE": "c", "OPENAI_API_KEY": "k", "PATH": "/bin"}
+        scrub_secret_env(env)
+        self.assertEqual(env, {"OPENAI_API_KEY": "k", "PATH": "/bin"})
+
     def test_api_base_defaults_to_telegram_and_can_point_elsewhere(self):
         env = {"TG_BOT_TOKEN": "123:abc", "TG_ALLOWED_USER_IDS": "1", "TG_AGENT_FREE_NAVIGATION": "1"}
         with mock.patch.dict(os.environ, env, clear=True):

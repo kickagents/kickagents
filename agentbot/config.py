@@ -17,6 +17,16 @@ def _env_any(names, default=""):
 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# Bot secrets that no child process needs. Removed from the bot's own environment right
+# after the config is read, so agent CLIs (and every command an agent runs) never see them.
+SECRET_ENV = ("TG_BOT_TOKEN", "TG_AGENT_SETUP_CODE")
+
+
+def scrub_secret_env(environ=None):
+    environ = os.environ if environ is None else environ
+    for name in SECRET_ENV:
+        environ.pop(name, None)
 DEFAULT_SECRETS = os.path.join(ROOT, "secrets.env")
 
 

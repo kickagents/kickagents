@@ -30,6 +30,7 @@ class PromptFlow(BotTestCase):
         for flag in ("--output-format", "stream-json", "--permission-mode", "acceptEdits"):
             self.assertIn(flag, call["argv"])
         self.assertIsNone(call["session"], "first prompt of a conversation must not resume")
+        self.assertFalse(call["sees_bot_token"], "the agent process must not inherit the bot token")
 
     def test_second_prompt_resumes_the_session_and_new_clears_it(self):
         self.activate("claude")

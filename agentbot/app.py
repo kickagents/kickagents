@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 
 from . import backends, diag, hooks, navigation, pro_download, render, wizard
 from .agent import run_stream
-from .config import FREE_NAVIGATION_WARNING, Config
+from .config import FREE_NAVIGATION_WARNING, Config, scrub_secret_env
 from .persist import Persist
 from .state import Store
 from .telegram import Telegram
@@ -841,4 +841,6 @@ def _attachment_meta(msg):
 
 
 def main():
-    App(Config.from_env()).run()
+    cfg = Config.from_env()
+    scrub_secret_env()          # agents and their commands must not inherit the bot token
+    App(cfg).run()

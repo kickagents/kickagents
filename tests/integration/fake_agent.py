@@ -42,7 +42,8 @@ def log(prompt, session):
     if LOG:
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(json.dumps({"agent": AGENT, "argv": sys.argv[1:], "cwd": os.getcwd(),
-                                "prompt": prompt, "session": session, "pid": os.getpid()}) + "\n")
+                                "prompt": prompt, "session": session, "pid": os.getpid(),
+                                "sees_bot_token": "TG_BOT_TOKEN" in os.environ}) + "\n")
 
 
 # -- one event vocabulary per agent --
