@@ -95,6 +95,9 @@ class Telegram:
         """Send as Telegram HTML; on a markup error fall back to plain text."""
         if not text:
             text = "(empty)"
+        # mask secrets on the whole text first: masking each chunk after splitting would let a
+        # secret that crosses a chunk boundary (a long private key) through in part
+        text = self._safe(text)
         for transform in self.text_transforms:     # Pro: tables as cards, pretty JSON
             try:
                 text = transform(text)

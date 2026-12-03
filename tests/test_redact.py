@@ -81,6 +81,21 @@ class TransportRedactionTests(unittest.TestCase):
         self.assertNotIn(b"abcdefgh1234", sent[0])
         self.assertNotIn(b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", sent[1])
 
+    def test_long_secret_split_across_messages_is_masked(self):
+        # a private key longer than one Telegram message: every chunk must be clean
+        body = "\n".join("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo" + str(i).zfill(4) for i in range(160))
+        text = "here:\n```\n-----BEGIN RSA PRIVATE KEY-----\n" + body + \
+               "\n-----END RSA PRIVATE KEY-----\n```\ndone"
+        self.assertGreater(len(text), 5000)
+        tg = self.make()
+        sent = []
+        with mock.patch("urllib.request.urlopen") as op:
+            op.side_effect = lambda req, timeout=0: (sent.append(req.data), _Resp())[1]
+            tg.send(1, text)
+        self.assertTrue(sent)
+        self.assertFalse([d for d in sent if b"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo" in d])
+        self.assertTrue(any(b"done" in d for d in sent))
+
     def test_can_be_turned_off(self):
         tg = self.make(enabled=False)
         self.assertEqual(tg._safe("TOKEN=abcdefgh1234"), "TOKEN=abcdefgh1234")
