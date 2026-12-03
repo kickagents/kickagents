@@ -78,6 +78,7 @@ def fake_app(c):
     bot.persist = FakePersist()
     bot._continue_timers = {}
     bot._albums, bot._albums_lock, bot._bursts = {}, threading.Lock(), {}
+    bot._run_lock = threading.Lock()
     return bot
 
 
@@ -330,6 +331,58 @@ class CodexAuthTests(unittest.TestCase):
         self.assertFalse(ok2)
 
 
+class OneRequestPerChatTests(unittest.TestCase):
+    """A message that arrives while an attachment is still downloading must not start a
+    second agent on the same session (the album/long-message timers and the poll loop race)."""
+
+    def _doc(self, caption=""):
+        return {"chat": {"id": 1, "type": "private"}, "from": {"id": 1}, "message_id": 5,
+                "document": {"file_id": "f1", "file_name": "a.txt"}, "caption": caption}
+
+    def _bot(self, release):
+        bot = fake_app(cfg(restrict_to_project=False))
+        bot.store.get(1).active = True
+        started = threading.Event()
+
+        def slow_download(file_id, dest):
+            started.set()
+            release.wait(5)
+            return True
+        bot.tg.download = slow_download
+        spawned = []
+        bot._spawn = lambda chat_id, st, user_id, prompt: spawned.append(prompt)
+        return bot, started, spawned
+
+    def test_message_during_download_is_told_to_wait(self):
+        release = threading.Event()
+        bot, started, spawned = self._bot(release)
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+            t = threading.Thread(target=bot.handle_message, args=(self._doc("read it"),))
+            t.start()
+            self.assertTrue(started.wait(5))
+            bot.handle_message({"chat": {"id": 1, "type": "private"}, "from": {"id": 1},
+                                "message_id": 6, "text": "and this"})
+            release.set()
+            t.join(5)
+        self.assertEqual(len(spawned), 1)
+        self.assertIn("read it", spawned[0])
+        self.assertTrue(any("already running" in text for _, text in bot.tg.sent))
+
+    def test_cancel_during_download_starts_nothing(self):
+        release = threading.Event()
+        bot, started, spawned = self._bot(release)
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+            t = threading.Thread(target=bot.handle_message, args=(self._doc("read it"),))
+            t.start()
+            self.assertTrue(started.wait(5))
+            bot.handle_message({"chat": {"id": 1, "type": "private"}, "from": {"id": 1},
+                                "message_id": 6, "text": "/cancel"})
+            release.set()
+            t.join(5)
+        self.assertEqual(spawned, [])
+        self.assertFalse(bot.store.get(1).running)
+
+
 class AlbumTests(unittest.TestCase):
     def _msg(self, uid, caption=""):
         m = {"chat": {"id": 1, "type": "private"}, "from": {"id": 1},
@@ -342,6 +395,7 @@ class AlbumTests(unittest.TestCase):
     def test_album_becomes_one_turn_with_every_file(self):
         bot = fake_app(cfg(restrict_to_project=False))
         bot._albums, bot._albums_lock = {}, threading.Lock()
+        bot._run_lock = threading.Lock()
         st = bot.store.get(1)
         st.active = True
         bot.tg.download = lambda file_id, dest: True
@@ -364,6 +418,7 @@ class SplitTextTests(unittest.TestCase):
     def _bot(self):
         bot = fake_app(cfg(restrict_to_project=False))
         bot._albums_lock, bot._bursts = threading.Lock(), {}
+        bot._run_lock = threading.Lock()
         st = bot.store.get(1)
         st.active = True
         spawned = []

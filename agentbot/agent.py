@@ -285,9 +285,11 @@ class Runner:
                 return session, (
                     f"⚠️ '{backend.name}' CLI not found ({argv[0]}). It may be updating - "
                     f"resend in a moment, or set its full path in secrets.env "
-                    f"(TGCLAUDE_{backend.name.upper()}_BIN).")
+                    f"(TG_AGENT_{backend.name.upper()}_BIN).")
         p = self.p
         st.proc = p
+        if st.cancelled:                       # /cancel arrived while the CLI was starting
+            self.killpg()
         err_lines = self.err_lines
         threading.Thread(target=lambda: err_lines.extend(p.stderr) if p.stderr else None,
                          daemon=True).start()

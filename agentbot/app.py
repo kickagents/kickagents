@@ -102,6 +102,7 @@ class App:
         self.persist.restore(self.store)
         self._albums = {}                   # (chat_id, media_group_id) -> pending album
         self._albums_lock = threading.Lock()
+        self._run_lock = threading.Lock()       # one request per chat: see _claim
         self._bursts = {}                   # chat_id -> long text split by Telegram
         self.hooks = hooks.Hooks()          # free edition until Pro registers itself
         self.started_at = time.time()
@@ -546,10 +547,8 @@ class App:
         if not text and att_meta is None:
             self.tg.send(chat_id, "Send text, or a file/photo, to the agent.")
             return
-        if st.running:
-            self.tg.send(chat_id, "⏳ A request is already running. /cancel to stop it.")
+        if not self._claim(chat_id, st):
             return
-
         self._deliver(chat_id, st, user_id, text, [att_meta] if att_meta else [])
 
     def _buffer_album(self, chat_id, user_id, group_id, meta, text):
@@ -599,8 +598,7 @@ class App:
         if not st.active:
             self._send_inactive_hint(chat_id, st)
             return
-        if st.running:
-            self.tg.send(chat_id, "⏳ A request is already running. /cancel to stop it.")
+        if not self._claim(chat_id, st):
             return
         if len(burst["parts"]) > 1:
             self.tg.send(chat_id, f"🧩 Joined {len(burst['parts'])} parts of a long "
@@ -617,13 +615,35 @@ class App:
         if not st.active:
             self._send_inactive_hint(chat_id, st)
             return
-        if st.running:
-            self.tg.send(chat_id, "⏳ A request is already running. /cancel to stop it.")
+        if not self._claim(chat_id, st):
             return
         self._deliver(chat_id, st, alb["user_id"], alb["text"], alb["metas"])
 
+    def _claim(self, chat_id, st):
+        """Mark the chat busy in one step, before slow work (downloads). The poll loop and the
+        album/long-message timers can reach this at the same time; without the lock both could
+        start an agent on the same session. Returns False (and says so) if a request runs."""
+        with self._run_lock:
+            if st.running:
+                busy = True
+            else:
+                busy = False
+                st.running = True
+                st.cancelled = False
+        if busy:
+            self.tg.send(chat_id, "⏳ A request is already running. /cancel to stop it.")
+        return not busy
+
     def _deliver(self, chat_id, st, user_id, text, metas):
-        """Download every attachment and start one turn that references them all."""
+        """Download every attachment and start one turn that references them all.
+        The chat is already claimed (_claim); release it on every path that starts nothing."""
+        try:
+            self._deliver_claimed(chat_id, st, user_id, text, metas)
+        except Exception:
+            st.running = False
+            raise
+
+    def _deliver_claimed(self, chat_id, st, user_id, text, metas):
         paths, failed = [], 0
         for meta in metas:
             path = self._save_attachment(meta)
@@ -632,8 +652,12 @@ class App:
             else:
                 failed += 1
         if metas and not paths:
+            st.running = False
             self.tg.send(chat_id, "❌ Couldn't download the attachment"
                                   + ("s." if len(metas) > 1 else "."))
+            return
+        if st.cancelled:                       # /cancel while the files were downloading
+            st.running = False
             return
         prompt = text
         if paths:
@@ -669,8 +693,10 @@ class App:
         backend = backends.get(st.backend)
         prompt = backend.translate(text, st)
         cwd, session, gen = st.cwd, st.session, st.gen      # snapshot (avoid stale write)
-        st.cancelled = False
-        st.running = True
+        with self._run_lock:
+            if not st.running:                 # direct call (Pro auto-continue), not claimed
+                st.cancelled = False
+            st.running = True
         self.persist.inflight_set(chat_id, text)
         self.tg.send(chat_id, f"🤔 thinking… ({st.backend}; streaming; /cancel to stop)")
         threading.Thread(target=self._work,
