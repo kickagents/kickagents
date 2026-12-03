@@ -2,13 +2,12 @@
 
 Thanks for helping. kickagents is a small open core: bug reports, fixes, tests and docs
 are all welcome. Pro features live in a separate closed package and do not land here,
-not even behind a flag (see [AGENTS.md](AGENTS.md) §0).
+not even behind a flag.
 
 ## Before you start
 
-- Read **[AGENTS.md](AGENTS.md)**. It is the code contract: module map, the streaming
-  model, how Pro plugs in through `agentbot/hooks.py`, and task recipes (add a command,
-  a config knob, a backend).
+- Read the code map below. Pro plugs in only through `agentbot/hooks.py` and the names
+  listed in `agentbot/pro_api.py`; keep both stable.
 - For anything bigger than a small fix, open an issue or a Discussion first so we can
   agree on the approach.
 
@@ -49,7 +48,7 @@ over mocks.
   git-ignored; keep it that way.
 - **No telemetry** and no new network calls besides Telegram, the agent CLIs and the
   documented Pro download path.
-- **No new code that reads agent credentials** (AGENTS.md §5).
+- **No new code that reads agent credentials.** Logins stay with the agent CLIs.
 
 ## Style
 
@@ -66,7 +65,10 @@ over mocks.
 
 ## Pull request checklist
 
-The checklist in [AGENTS.md](AGENTS.md) §8 applies; the PR template repeats it.
+- `python3 -m unittest discover -s tests` is green, with new tests for your change.
+- Standard library only, English only, Python 3.8+ compatible, no secrets.
+- README and `templates/secrets.env.example` updated if you added config or commands.
+- No Pro feature code in the core.
 
 ## Security issues
 

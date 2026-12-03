@@ -26,8 +26,7 @@
 
 > New here? **[docs/QUICKSTART.md](docs/QUICKSTART.md)**. Stuck?
 > **[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)**.
-> Working on the code (human or AI agent)? Read **[AGENTS.md](AGENTS.md)** and
-> **[CONTRIBUTING.md](CONTRIBUTING.md)** first.
+> Working on the code? Read **[CONTRIBUTING.md](CONTRIBUTING.md)** first.
 > Security model: **[SECURITY.md](SECURITY.md)**. Compared with Remote Control, Channels,
 > Happy and Omnara: **[docs/COMPARISON.md](docs/COMPARISON.md)**.
 
