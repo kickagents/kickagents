@@ -19,13 +19,17 @@ From zero to your first task in about five minutes. For the full reference see t
 
 ## 2. Get the code
 
+Pick one. All three end in the same installer (step 4).
+
 ```bash
-git clone https://github.com/kickagents/kickagents.git
-cd kickagents
+curl -fsSL https://kickagents.com/install | bash         # downloads, checks SHA256, runs step 4
+brew install kickagents/tap/kickagents && kickagents setup   # Homebrew, then step 4
+git clone https://github.com/kickagents/kickagents.git && cd kickagents   # then ./install.sh
 ```
 
-Or download `kickagents.tar.gz` from the latest GitHub release, check it against
-`SHA256SUMS`, unpack it and `cd` into the folder.
+The first two put the bot in `~/kickagents`. With Homebrew, run `kickagents setup` again
+after `brew upgrade kickagents`; your settings stay. `kickagents start`, `stop`, `restart`
+and `status` control the background service.
 
 ## 3. Create your bot
 

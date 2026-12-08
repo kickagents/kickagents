@@ -9,6 +9,11 @@ All notable changes to the open core are listed here. Versions follow
 - License: the core is Fair Source, FSL-1.1-MIT (each release becomes MIT two years after
   it ships). It replaces MIT before the repository goes public. README states that free
   features never move to Pro.
+- Install: `kickagents` command (`bin/kickagents`: setup, start, stop, restart, status,
+  version) and a Homebrew formula in `packaging/homebrew/` for the kickagents/tap tap. The
+  one-line installer at kickagents.com/install checks SHA256SUMS and asks for Apple's
+  Command Line Tools before touching python3.
+- Menu bar icon: the kickagents mark instead of a paper plane.
 
 ## [0.1.0] - 2026-12-03
 

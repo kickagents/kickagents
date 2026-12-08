@@ -70,11 +70,20 @@ the free edition gets no artificial limits added later.
 
 1. **Create your bot:** message [@BotFather](https://t.me/BotFather), send `/newbot`,
    copy the token. This is *your* bot: only you in it, and its name and avatar stay yours to change.
-2. **Run the installer** in the kickagents folder:
+2. **Install** with one command (macOS or Linux):
    ```bash
-   ./install.sh
+   curl -fsSL https://kickagents.com/install | bash
    ```
-   It checks Python and your agent CLIs, asks for the bot token (and verifies it with
+   or with Homebrew:
+   ```bash
+   brew install kickagents/tap/kickagents && kickagents setup
+   ```
+   or from a clone of this repository: `./install.sh`. The one-line installer downloads
+   the latest release into `~/kickagents`, checks it against the release's `SHA256SUMS`
+   and runs `install.sh` ([read it first](https://kickagents.com/install)). On a Mac
+   without Apple's Command Line Tools (they include Python 3) it opens their installer.
+
+   `install.sh` checks Python and your agent CLIs, asks for the bot token (and verifies it with
    Telegram), saves everything to `secrets.env` (`chmod 600`) and starts the bot in the
    background: a LaunchAgent on macOS, a `systemd --user` service on Linux.
    It also gives your bot the kickagents name, avatar, description, about text and
