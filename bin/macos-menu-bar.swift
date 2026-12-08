@@ -16,17 +16,17 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
         if let button = statusItem.button {
             if #available(macOS 11.0, *),
                let image = NSImage(systemSymbolName: "paperplane.fill",
-                                   accessibilityDescription: "Telegram Agent Bot running") {
+                                   accessibilityDescription: "kickagents running") {
                 image.isTemplate = true
                 button.image = image
             } else {
                 button.title = "TG"
             }
-            button.toolTip = "Telegram Agent Bot is running"
+            button.toolTip = "kickagents is running"
         }
 
         let menu = NSMenu()
-        let title = NSMenuItem(title: "Telegram Agent Bot: Running", action: nil, keyEquivalent: "")
+        let title = NSMenuItem(title: "kickagents: running", action: nil, keyEquivalent: "")
         title.isEnabled = false
         menu.addItem(title)
 
@@ -39,7 +39,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
         quitItem.target = self
         menu.addItem(quitItem)
 
-        let quitBotItem = NSMenuItem(title: "Quit Agent Bot", action: #selector(quitBot), keyEquivalent: "q")
+        let quitBotItem = NSMenuItem(title: "Quit kickagents", action: #selector(quitBot), keyEquivalent: "q")
         quitBotItem.target = self
         menu.addItem(quitBotItem)
         statusItem.menu = menu

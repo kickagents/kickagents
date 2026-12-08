@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stop and remove the Telegram Agent Bot macOS LaunchAgent.
+# Stop and remove the kickagents macOS LaunchAgent.
 set -euo pipefail
 
 if [[ "$(uname -s)" != "Darwin" ]]; then

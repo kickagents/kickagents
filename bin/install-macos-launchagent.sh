@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install and start Telegram Agent Bot as a macOS LaunchAgent.
+# Install and start kickagents as a macOS LaunchAgent.
 set -euo pipefail
 
 if [[ "$(uname -s)" != "Darwin" ]]; then

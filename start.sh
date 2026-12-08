@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Single control entry point for Telegram Agent Bot.
+# Single control entry point for kickagents.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -128,7 +128,7 @@ interactive_menu() {
   fi
 
   cat <<EOF
-Telegram Agent Bot
+kickagents
 
 1. Run in this terminal
 2. Run as background daemon
