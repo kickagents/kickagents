@@ -54,6 +54,9 @@ it expires the bot keeps working as the free edition. The bot finds Pro through
 `KICKAGENTS_PRO_PATH` or a `pro/` folder next to it; the first `/license <key>` downloads
 it there for your Python version and platform.
 
+**Promise:** a feature that is free today stays free. Nothing moves from Free to Pro, and
+the free edition gets no artificial limits added later.
+
 ## Requirements
 
 - macOS or Linux with **Python 3.8+**.
@@ -163,7 +166,7 @@ By default the LaunchAgent starts at login and does not restart after you quit i
 `systemd --user` service or `tmux`.
 
 **macOS menu bar indicator.** When `swift` is available, `start.sh` also starts a small
-status-bar icon that shows the bot is running (`Hide Icon`, `Quit Agent Bot`). It runs no
+status-bar icon that shows the bot is running (`Hide Icon`, `Quit kickagents`). It runs no
 commands. Disable it with `TG_AGENT_MENU_BAR="0"`.
 
 ## How it works
@@ -193,6 +196,14 @@ The end-to-end tests stream fake agent output through the real runner and a fake
 transport. No network or agent CLI is needed.
 
 Environment variables use `TG_AGENT_*`; legacy `TGCLAUDE_*` names are still read.
+
+## License
+
+The core is **Fair Source** under the [Functional Source License, Version 1.1, MIT Future
+License](LICENSE) (FSL-1.1-MIT). You can read, run, modify and share it, for yourself, at
+work and in your company. The one thing it does not allow is selling it, or a product built
+from it, as a competing commercial product or service. Two years after each release, that
+release becomes MIT-licensed. Pro is a separate, closed package.
 
 ## Contacts
 

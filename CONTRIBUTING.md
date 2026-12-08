@@ -98,5 +98,6 @@ Do **not** open a public issue for a vulnerability. Follow
 
 ## License
 
-By contributing you agree that your contribution is licensed under the MIT license of
-the open core.
+By contributing you agree that your contribution is licensed under the license of the
+core, FSL-1.1-MIT (see [LICENSE](LICENSE)), including its conversion to MIT two years after
+each release.

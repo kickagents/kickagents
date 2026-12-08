@@ -9,7 +9,7 @@ name = "kickagents"
 dynamic = ["version"]
 description = "Drive Claude Code, Codex and Cursor from your own Telegram bot, on your own machine."
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "FSL-1.1-MIT" }
 authors = [{ name = "Aliaksei Kisel" }]
 requires-python = ">=3.8"
 dependencies = []

@@ -28,7 +28,7 @@ come back after reboots and continue through usage limits.
 | Notifications | The chat itself | Mobile push when a task finishes or needs a decision [15]; push delivery bugs were reported through mid-2026 [18] | Not documented here | Not documented here |
 | Files from the phone | Photos, documents, voice and video go to the agent; files it creates come back | File and photo upload [15] | Not documented here | Not documented here |
 | Agent login expired | Pro: log in from the phone | At the computer | At the computer | At the computer |
-| Open source | Core MIT; Pro closed | No | No | No |
+| Source code | Core public, Fair Source (FSL, becomes MIT after 2 years); Pro closed | No | No | No |
 | Price | Free; Pro $6/mo | Included in Claude plans [15] | Part of ChatGPT plans *(unverified)* | Part of Cursor plans *(unverified)* |
 
 **Cursor naming.** Cursor is now owned by SpaceX [25][26]. Its docs redirect to
@@ -48,7 +48,7 @@ CLI or the product keeps the Cursor name is *(unverified)*: re-check before rely
 | Usage limit hit | Pro waits for the reset and continues by itself | Session pauses | Not documented | Not documented |
 | Long tasks | Pro: background tasks free the chat and report back | Session-bound | Session-bound | Session-bound |
 | Approvals from the phone | Agents run without prompts inside the folders you allowed; optional OS sandbox (Cursor, Codex) | Permission relay (newer versions) [16] | Yes | Yes |
-| Open source | Core MIT; Pro closed | Plugin code public | MIT [8] | Repository public [11] |
+| Source code | Core public, Fair Source (FSL, becomes MIT after 2 years); Pro closed | Plugin code public | MIT [8] | Repository public [11] |
 | Price | Free; Pro $6/mo | Included in Claude plans | Free app; Plus in-app purchase $19.99/mo [9] | Free tier; paid tiers [10] (check their site) |
 
 Other open source Telegram bots for Claude Code exist; the largest has about 2.8k GitHub

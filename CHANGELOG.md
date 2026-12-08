@@ -4,9 +4,15 @@ All notable changes to the open core are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); the format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+- License: the core is Fair Source, FSL-1.1-MIT (each release becomes MIT two years after
+  it ships). It replaces MIT before the repository goes public. README states that free
+  features never move to Pro.
+
 ## [0.1.0] - 2026-12-03
 
-First public release of the open core (MIT).
+First release of the open core.
 
 - Integration tests (`tests/integration/`): the real bot process against a local fake Bot API
   server and fake agent CLIs, 34 scenarios, no network or tokens; opt-in live tier with the
