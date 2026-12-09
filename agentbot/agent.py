@@ -18,10 +18,12 @@ import sys
 import threading
 import time
 
-from . import navigation, outputs
+from . import approvals, navigation, outputs, progress
+from .telegram import send_quiet
 from .backends import Sink, is_auth_error, is_limit_text
 
 IDLE_WARN_SEC = 120        # first heartbeat after this much silence (then backs off)
+HELD_TEXT_SEC = 3          # card mode: the agent spoke, then went quiet: show its words
 CLI_LAUNCH_RETRY_SEC = 1.5  # a self-updating CLI can vanish for a moment mid-swap
 
 
@@ -127,6 +129,16 @@ class Runner:
         self.last_action = ""                   # most recent progress line
         self.sink = Sink(self.emit)
         self.sink.session = session
+        self.held = []                          # the agent's latest words, not sent yet
+        self.held_at = 0.0
+        self.said = ""                          # the agent's words already sent (card mode)
+        self.card = None                        # progress card (one edited message per run)
+        if getattr(cfg, "progress", "card") == "card" and hasattr(tg, "send_card"):
+            label = getattr(backend, "label", "") or backend.name.capitalize()
+            where = os.path.basename(os.path.normpath(cwd)) if cwd else ""
+            self.card = progress.ProgressCard(
+                tg, chat_id, f"{label} · {where}" if where else label,
+                f"r:stop:{getattr(st, 'gen', 0)}", cfg.stream_flush_sec or 2.5)
 
     # -- override points (free edition behaviour) --
     def wait_background(self):
@@ -157,6 +169,28 @@ class Runner:
         (it waits for EOF); stop the leftover process to be safe."""
         _reap(self.p, self.term, self.killpg)
 
+    def offer_blocked(self, blocked):
+        """Cursor and Codex cannot ask while they run: they skip what is not allowed. Show
+        the owner what was skipped, with a button to allow it and continue the session."""
+        label = getattr(self.backend, "label", "") or self.backend.name.capitalize()
+        seen = []
+        for what in blocked:
+            if what not in seen:
+                seen.append(what)
+        items = "\n".join(f"• {w[:300]}" for w in seen[:8])
+        more = f"\n• … and {len(seen) - 8} more" if len(seen) > 8 else ""
+        gen = getattr(self.st, "gen", 0)
+        markup = {"inline_keyboard": [[
+            {"text": "✅ Allow and continue", "callback_data": f"ab:{gen}:y"},
+            {"text": "❌ Skip", "callback_data": f"ab:{gen}:n"}]]}
+        text = (f"🔐 {label} was not allowed to:\n{items}{more}\n\n"
+                f"Allow and continue: the next step of {label} runs with these actions "
+                "allowed (for that one run).")
+        self.st.blocked_actions = seen
+        send = getattr(self.tg, "send_markup", None)
+        if send is not None:
+            send(self.chat_id, text, markup)
+
     # -- process helpers --
     def killpg(self, sig=signal.SIGKILL):
         try:
@@ -173,10 +207,50 @@ class Runner:
             if not self.buf:
                 return
             text = "\n".join(self.buf).strip()
+            lines = list(self.buf)
             self.buf.clear()
             self.last_flush = time.monotonic()
-            if text:
+            if self.card is not None:
+                for line in lines:
+                    if progress.is_agent_text(line):
+                        self.hold_text(line)
+                    elif line.strip():
+                        self.release_text(resume=False)
+                        self.card.add(line)
+                self.card.update()
+            elif text:
                 self.tg.send(self.chat_id, text)
+
+    def hold_text(self, line):
+        """Card mode: the agent spoke. Close the current card and keep the words until the
+        next step (then they go out silently) or the end of the run (then they are the
+        answer, and that message notifies)."""
+        if not self.held:
+            self.card.split()
+            self.held_at = time.monotonic()
+        self.held.append(line.strip("\n"))
+
+    def release_text(self, silent=True, resume=True):
+        """Send the held words as one formatted message (then, unless a step follows at
+        once, a fresh card with the time and Stop below them)."""
+        if not self.held:
+            return ""
+        text = "\n\n".join(t for t in self.held if t.strip())
+        self.held = []
+        if text.strip():
+            self.tg.send(self.chat_id, outputs.strip_send_markers(text), silent=silent)
+            self.said += "\n" + text
+        if self.card is not None:
+            self.card.holding = False
+            if resume and not self.st.cancelled:
+                self.card.resume()                   # time and Stop again, below the words
+        return text
+
+    def said_already(self, text):
+        """True if `text` already went out as the agent's words (card mode)."""
+        text = outputs.strip_send_markers(text)
+        return not text.strip() or "".join(text.split()) in "".join(
+            outputs.strip_send_markers(self.said).split())
 
     def flush_stale(self):
         """Send buffered lines older than the flush interval. Without this a line printed
@@ -216,6 +290,13 @@ class Runner:
                     return
                 continue
             now = time.monotonic()
+            if self.card is not None:                    # the card shows the elapsed time
+                with self.buf_lock:                      # words, then a long silent think
+                    if self.held and now - self.held_at >= HELD_TEXT_SEC:
+                        self.release_text()
+                if self.card.dirty or now - self.card.last_edit >= 10:
+                    self.card.update()
+                continue
             if now - self.last_out < IDLE_WARN_SEC:      # producing output -> quiet, reset
                 interval = IDLE_WARN_SEC
                 continue
@@ -260,6 +341,12 @@ class Runner:
             if owned:                      # the turn already ended; own the cleanup
                 self.cleanup_detached()
 
+    def shown(self, text):
+        """Already in the chat: streamed (messages mode) or sent as the agent's words."""
+        if self.card is not None:
+            return self.said_already(text)
+        return self.already_shown(text)
+
     def already_shown(self, text):
         """True if `text` was already streamed live (so we don't re-send it)."""
         text = outputs.strip_send_markers(text)
@@ -268,13 +355,36 @@ class Runner:
 
     # -- the turn --
     def run(self):
-        """Run the agent and stream to the chat. Returns (new_session_id, error|None)."""
+        """Run the agent and stream to the chat. Returns (new_session_id, error|None).
+        Claude's permission prompts go to the owner in Telegram while the run is live."""
+        broker = approvals.BROKER
+        self.approval_key = None
+        live = getattr(self.backend, "live_approvals", None)
+        if broker is not None and getattr(self.cfg, "approvals", False) and \
+                (self.backend.name == "claude" or (callable(live) and live(self.cfg))):
+            label = getattr(self.backend, "label", "") or self.backend.name.capitalize()
+            self.approval_key = broker.register(self.chat_id, self.cwd, label, self.card)
+        try:
+            return self._run()
+        finally:
+            if self.approval_key:
+                broker.unregister(self.approval_key)
+
+    def _run(self):
         tg, cfg, backend, st, chat_id = self.tg, self.cfg, self.backend, self.st, self.chat_id
         cwd, session, prompt = self.cwd, self.session, self.prompt
         send_files = getattr(cfg, "send_generated_files", False)
         if send_files:
             prompt += outputs.SEND_HINT          # teach the agent the [[send: path]] marker
         argv = backend.build_argv(cfg, prompt, cwd, session, st)
+        st.allow_all_once = False                # one run only, consumed by build_argv
+        if self.approval_key:
+            if backend.name == "claude":
+                argv += approvals.BROKER.claude_argv(self.approval_key)
+            else:                                 # Cursor over ACP: the bridge asks the bot
+                argv = backend.approval_argv(argv, approvals.BROKER.path, self.approval_key)
+        if self.card is not None:
+            self.card.update(force=True)         # the card appears as soon as the run starts
         started_at = time.time()
         before = outputs.snapshot(cwd) if send_files else set()
         for attempt in range(2):
@@ -315,15 +425,25 @@ class Runner:
         if hard_timer:
             hard_timer.cancel()
         self.flush()
-
         sink = self.sink
+        held = ""
+        if self.card is not None:
+            with self.buf_lock:
+                held, self.held = "\n\n".join(t for t in self.held if t.strip()), []
+            self.card.finish("stopped" if st.cancelled else
+                             "done" if sink.result and not sink.err else "failed")
+        quiet_answer = False                     # the answer went out silently earlier
+
         if not sink.result:
             if st.cancelled:
                 outcome = (sink.session, None)
             else:
+                if held.strip():
+                    tg.send(chat_id, outputs.strip_send_markers(held))
+                    self.said += "\n" + held
                 salvage = (sink.answer or sink.partial).strip()
                 if salvage:
-                    if not self.already_shown(salvage):
+                    if not self.shown(salvage):
                         tg.send(chat_id, outputs.strip_send_markers(salvage))
                     tg.send(chat_id, "⚠️ (turn may be incomplete)")
                     outcome = (sink.session, None)
@@ -334,15 +454,25 @@ class Runner:
                     outcome = (sink.session,
                                f"⚠️ Request interrupted (no final answer).\n{tail}")
         else:
-            if sink.answer and not self.already_shown(sink.answer):   # not already streamed
-                tg.send(chat_id, outputs.strip_send_markers(sink.answer))
+            answer = (sink.answer or "").strip()
+            if held.strip():                     # the agent's last words: notify with them
+                answered = not answer or "".join(answer.split()) in "".join(held.split())
+                tg.send(chat_id, outputs.strip_send_markers(held), silent=not answered)
+                self.said += "\n" + held
+            if answer and not self.shown(answer):
+                tg.send(chat_id, outputs.strip_send_markers(answer))
+            elif answer and self.card is not None and not held.strip():
+                quiet_answer = True              # sent silently while the agent thought
             try:
                 foot = self.footer_lines()
             except Exception as e:  # noqa: BLE001 - a footer must never turn an answer into an error
                 print(f"[warn] footer: {e}", file=sys.stderr)
                 foot = None
             if foot:
-                tg.send(chat_id, "\n".join(foot))
+                if quiet_answer:                 # one sound when the turn is over
+                    tg.send(chat_id, "\n".join(foot))
+                else:
+                    send_quiet(tg, chat_id, "\n".join(foot))
             outcome = (sink.session, None)
 
         # Decide atomically whether the turn finished or the stream is still open,
@@ -361,6 +491,9 @@ class Runner:
                                  "stopped - it can't continue after the turn ends.")
         else:
             self.detach()
+
+        if sink.blocked and not st.cancelled:
+            self.offer_blocked(sink.blocked)
 
         if send_files and not st.cancelled:
             requested = outputs.send_requests(sink.partial + "\n" + (sink.answer or ""), cwd)

@@ -18,6 +18,8 @@ class Telegram:
         self.api = cfg.api
         base = getattr(cfg, "api_base", "") or "https://api.telegram.org"
         self.file_api = f"{base}/file/bot{cfg.bot_token}/"
+        if str(getattr(cfg, "api", "")).endswith("/test/"):    # Telegram's test environment
+            self.file_api += "test/"
         self.text_transforms = []        # set by App from hooks (Pro formatting)
         self.redact_secrets = getattr(cfg, "redact_secrets", True)
 
@@ -59,9 +61,11 @@ class Telegram:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)
 
-    def _raw_send(self, chat_id, text, parse_mode, retries=3):
+    def _raw_send(self, chat_id, text, parse_mode, retries=3, silent=False):
         """Send one message, retrying transient failures and honoring 429 retry_after."""
         params = {"chat_id": chat_id, "text": text}
+        if silent:                                   # routine status: no sound on the phone
+            params["disable_notification"] = True
         if parse_mode:
             params["parse_mode"] = parse_mode
         for attempt in range(retries):
@@ -91,8 +95,9 @@ class Telegram:
                 return False
         return False
 
-    def send(self, chat_id, text):
-        """Send as Telegram HTML; on a markup error fall back to plain text."""
+    def send(self, chat_id, text, silent=False):
+        """Send as Telegram HTML; on a markup error fall back to plain text. `silent`: no
+        notification sound (routine status lines; answers and questions do notify)."""
         if not text:
             text = "(empty)"
         # mask secrets on the whole text first: masking each chunk after splitting would let a
@@ -105,17 +110,34 @@ class Telegram:
                 print(f"[warn] text transform: {e}", file=sys.stderr)
         for chunk in render.split_md(text):
             html = render.md_to_html(chunk)
-            if not self._raw_send(chat_id, html, "HTML"):
-                self._raw_send(chat_id, render.strip_tags(html), None)
+            extra = {"silent": True} if silent else {}
+            if not self._raw_send(chat_id, html, "HTML", **extra):
+                self._raw_send(chat_id, render.strip_tags(html), None, **extra)
 
-    def send_markup(self, chat_id, text, markup):
-        """Plain-text message with an inline keyboard."""
+    def send_markup(self, chat_id, text, markup, html=False):
+        """Message with an inline keyboard. Plain text, or Telegram HTML with `html`
+        (retried as plain text if Telegram refuses the markup)."""
+        params = {"chat_id": chat_id, "text": text, "reply_markup": json.dumps(markup)}
+        if html:
+            params["parse_mode"] = "HTML"
+        try:
+            self.call("sendMessage", params, timeout=30)
+        except Exception as e:  # noqa: BLE001
+            if html and getattr(e, "code", None) == 400:
+                return self.send_markup(chat_id, render.strip_tags(text), markup)
+            print(f"[warn] sendMessage(markup): {e}", file=sys.stderr)
+            self.send(chat_id, render.strip_tags(text) if html else text)
+
+    def send_keyboard(self, chat_id, text, markup):
+        """A silent message that installs a reply keyboard (quick buttons). True if sent."""
         try:
             self.call("sendMessage", {"chat_id": chat_id, "text": text,
+                                      "disable_notification": True,
                                       "reply_markup": json.dumps(markup)}, timeout=30)
-        except Exception as e:  # noqa: BLE001
-            print(f"[warn] sendMessage(markup): {e}", file=sys.stderr)
-            self.send(chat_id, text)
+            return True
+        except Exception as e:  # noqa: BLE001 - buttons are a convenience, never a blocker
+            print(f"[warn] quick buttons: {e}", file=sys.stderr)
+            return False
 
     def send_document(self, chat_id, path, caption=""):
         """Send a local file as a Telegram document. Returns True on success."""
@@ -156,16 +178,25 @@ class Telegram:
             print(f"[warn] sendDocument: {e}", file=sys.stderr)
             return False
 
-    def edit_message(self, chat_id, message_id, text, markup=None):
-        """Edit a bot message and replace or remove its inline keyboard. Best-effort."""
+    def edit_message(self, chat_id, message_id, text, markup=None, html=False):
+        """Edit a bot message and replace or remove its inline keyboard. Best-effort.
+        `html`: the text is Telegram HTML; if Telegram rejects the markup, it is retried
+        as plain text."""
         if not chat_id or not message_id:
             return False
         params = {"chat_id": chat_id, "message_id": message_id, "text": text}
         params["reply_markup"] = json.dumps(markup or {"inline_keyboard": []})
+        if html:
+            params["parse_mode"] = "HTML"
         try:
             self.call("editMessageText", params, timeout=15)
             return True
         except Exception as e:  # noqa: BLE001
+            if _not_modified(e):                  # same screen redrawn: nothing to do
+                return True
+            if html and getattr(e, "code", None) == 400:
+                return self.edit_message(chat_id, message_id, render.strip_tags(text), markup)
+            self._note_retry_after(e)
             print(f"[warn] editMessageText: {e}", file=sys.stderr)
             return False
 
@@ -180,6 +211,42 @@ class Telegram:
         except Exception as e:  # noqa: BLE001
             print(f"[warn] deleteMessage: {e}", file=sys.stderr)
             return False
+
+    def send_card(self, chat_id, text, markup=None, html=False, silent=True):
+        """A message meant to be edited later (progress card, approval request). Returns
+        its message_id, or None if it could not be sent. `html`: Telegram HTML, retried as
+        plain text if the markup is refused. Silent by default: a card is progress, the
+        answer that follows is the message that notifies."""
+        params = {"chat_id": chat_id, "text": text}
+        if silent:
+            params["disable_notification"] = True
+        if markup:
+            params["reply_markup"] = json.dumps(markup)
+        if html:
+            params["parse_mode"] = "HTML"
+        try:
+            r = self.call("sendMessage", params, timeout=30)
+            return (r.get("result") or {}).get("message_id")
+        except Exception as e:  # noqa: BLE001
+            if html and getattr(e, "code", None) == 400:
+                return self.send_card(chat_id, render.strip_tags(text), markup, silent=silent)
+            self._note_retry_after(e)
+            print(f"[warn] sendMessage(card): {e}", file=sys.stderr)
+            return None
+
+    def _note_retry_after(self, err):
+        """On 429 remember until when Telegram asked us to wait (progress cards check it)."""
+        if getattr(err, "code", None) != 429:
+            return
+        wait = 5.0
+        try:
+            wait = float(json.load(err).get("parameters", {}).get("retry_after", wait))
+        except Exception:  # noqa: BLE001
+            pass
+        self.retry_until = time.monotonic() + min(max(wait, 1.0), 300.0)
+
+    def backing_off(self):
+        return time.monotonic() < getattr(self, "retry_until", 0.0)
 
     def answer_cbq(self, cbq_id, text=None):
         params = {"callback_query_id": cbq_id}
@@ -205,3 +272,23 @@ class Telegram:
         if offset is not None:
             params["offset"] = offset
         return self.call("getUpdates", params, timeout=timeout + 15)
+
+
+def send_quiet(tg, chat_id, text):
+    """Send a routine status line without a notification sound (test doubles and older
+    transports without the `silent` flag get a normal send)."""
+    try:
+        tg.send(chat_id, text, silent=True)
+    except TypeError:
+        tg.send(chat_id, text)
+
+
+def _not_modified(err):
+    """True for Telegram's 400 "message is not modified" (an edit with identical content)."""
+    if "message is not modified" in str(err):
+        return True
+    try:
+        body = err.read().decode("utf-8", "replace") if hasattr(err, "read") else ""
+    except Exception:  # noqa: BLE001
+        body = ""
+    return "message is not modified" in body

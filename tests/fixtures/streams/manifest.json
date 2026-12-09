@@ -1,0 +1,40 @@
+{
+ "claude-answer": [
+  "assistant",
+  "rate_limit_event",
+  "result/success",
+  "system/init"
+ ],
+ "claude-permission": [
+  "assistant",
+  "rate_limit_event",
+  "result/success",
+  "system/init",
+  "user"
+ ],
+ "claude-tool": [
+  "assistant",
+  "rate_limit_event",
+  "result/success",
+  "system/init",
+  "user"
+ ],
+ "cursor-answer": [
+  "assistant",
+  "result/success",
+  "system/init",
+  "thinking/completed",
+  "thinking/delta",
+  "user"
+ ],
+ "cursor-rejected": [
+  "assistant",
+  "result/success",
+  "system/init",
+  "thinking/completed",
+  "thinking/delta",
+  "tool_call/completed",
+  "tool_call/started",
+  "user"
+ ]
+}

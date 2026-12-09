@@ -1,0 +1,11 @@
+{"type": "system", "subtype": "init", "apiKeySource": "", "cwd": "/private/PROJECT", "session_id": "00000000-0000-0000-0000-000000000000", "model": "Grok 4.7 256K Extra High", "permissionMode": "default"}
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Reply with exactly: PONG"}]}, "session_id": "00000000-0000-0000-0000-000000000000"}
+{"type": "thinking", "subtype": "delta", "text": "The", "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1796758385259}
+{"type": "thinking", "subtype": "delta", "text": " user", "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1796758385263}
+{"type": "thinking", "subtype": "delta", "text": " wants", "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1796758385263}
+{"type": "thinking", "subtype": "delta", "text": " me", "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1796758385303}
+{"type": "thinking", "subtype": "delta", "text": " to", "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1796758385363}
+{"type": "thinking", "subtype": "delta", "text": " reply with exactly \"PONG\".", "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1796758385664}
+{"type": "thinking", "subtype": "completed", "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1796758385664}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "PONG"}]}, "session_id": "00000000-0000-0000-0000-000000000000"}
+{"type": "result", "subtype": "success", "duration_ms": 4895, "duration_api_ms": 4895, "is_error": false, "result": "PONG", "session_id": "00000000-0000-0000-0000-000000000000", "request_id": "00000000-0000-0000-0000-000000000000", "usage": {"inputTokens": 7490, "outputTokens": 32, "cacheReadTokens": 6400, "cacheWriteTokens": 0, "reasoningTokens": 30}}

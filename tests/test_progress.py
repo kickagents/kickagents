@@ -1,0 +1,152 @@
+"""Progress card (agentbot/progress.py): steps formatted like the old message stream,
+edited in place while live, closed into plain step messages."""
+
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from agentbot import progress, render  # noqa: E402
+
+BASH = "🔧 Bash\n```sh\npython3 - <<'PY'\nprint(1 < 2)\nPY\n```"
+
+
+class FakeTG:
+    def __init__(self):
+        self.sent, self.edits, self.deleted, self.plain = [], [], [], []
+
+    def send_card(self, chat_id, text, markup=None, html=False):
+        self.sent.append((text, markup))
+        return 100 + len(self.sent)
+
+    def edit_message(self, chat_id, message_id, text, markup=None, html=False):
+        self.edits.append((message_id, text, markup))
+        return True
+
+    def delete_message(self, chat_id, message_id):
+        self.deleted.append(message_id)
+
+    def send(self, chat_id, text, silent=False):
+        self.plain.append(text)
+
+
+class FormatTests(unittest.TestCase):
+    def test_steps_look_exactly_like_the_old_stream(self):
+        lines = [BASH, "🔧 webFetch · https://x.si/a", "⛔ not allowed: webFetchToolCall"]
+        old = render.md_to_html("\n".join(lines))              # what the old stream sent
+        tg = FakeTG()
+        card = progress.ProgressCard(tg, 1, "Cursor · kisel", "r:stop:1", min_interval=1)
+        for line in lines:
+            card.add(line)
+        card.update(force=True)
+        live = tg.sent[-1][0]
+        self.assertIn('<pre><code class="language-sh">python3 - &lt;&lt;', live)
+        self.assertTrue(live.endswith(old))                    # header on top, then the same
+        self.assertTrue(live.startswith("⏳ <b>Cursor · kisel</b>"))
+        card.finish("done")
+        self.assertEqual(tg.edits[-1][1], old)                 # closed: the old message
+        self.assertIsNone(tg.edits[-1][2])
+
+    def test_agent_text_is_told_apart_from_steps(self):
+        self.assertTrue(progress.is_agent_text("Let me look at the tests."))
+        for line in (BASH, "📄 Read · a.py", "  ↳ exit 1", "", "💭 thinking…"):
+            self.assertFalse(progress.is_agent_text(line), line)
+
+    def test_elapsed_format(self):
+        self.assertEqual(progress.fmt_elapsed(5), "5s")
+        self.assertEqual(progress.fmt_elapsed(75), "1m 15s")
+        self.assertEqual(progress.fmt_elapsed(3700), "1h 01m")
+
+
+class CardTests(unittest.TestCase):
+    def test_sent_once_then_edited_with_a_stop_button(self):
+        tg = FakeTG()
+        card = progress.ProgressCard(tg, 1, "Claude · api", "r:stop:3", min_interval=1)
+        card.add("📄 Read · a.py")
+        card.update()
+        self.assertEqual(len(tg.sent), 1)
+        self.assertEqual(tg.sent[0][1]["inline_keyboard"][0][0]["callback_data"], "r:stop:3")
+        card.add(BASH)
+        card.update(force=True)
+        self.assertEqual(len(tg.edits), 1)
+        self.assertIn("<pre>", tg.edits[-1][1])
+
+    def test_edits_are_throttled_and_identical_text_is_not_resent(self):
+        tg = FakeTG()
+        card = progress.ProgressCard(tg, 1, "Codex · web", "r:stop:1", min_interval=60)
+        card.add("🔧 one")
+        card.update()
+        card.add("🔧 two")
+        card.update()                                   # within the interval: skipped
+        self.assertEqual(tg.edits, [])
+        card.update(force=True)
+        card.update(force=True)                         # same text: no second edit
+        self.assertEqual(len(tg.edits), 1)
+
+    def test_a_run_with_no_steps_leaves_no_empty_record(self):
+        tg = FakeTG()
+        progress.ProgressCard(tg, 1, "Cursor · x", "r:stop:1").finish("done")
+        self.assertEqual(tg.sent, [])
+        card = progress.ProgressCard(tg, 1, "Cursor · x", "r:stop:1")
+        card.update(force=True)                      # "starting…" was shown
+        shown = card.message_id
+        card.finish("done")
+        self.assertEqual(tg.deleted, [shown])
+
+    def test_a_stop_says_so_above_the_steps(self):
+        tg = FakeTG()
+        card = progress.ProgressCard(tg, 1, "Claude · api", "r:stop:1")
+        card.add("📄 Read · a.py")
+        card.update(force=True)
+        card.finish("stopped")
+        self.assertTrue(tg.edits[-1][1].startswith("🛑 <b>Stopped</b> after"))
+        self.assertIn("📄 Read · a.py", tg.edits[-1][1])
+
+    def test_a_full_card_is_closed_and_a_new_one_opens(self):
+        tg = FakeTG()
+        card = progress.ProgressCard(tg, 1, "Claude · api", "r:stop:1", min_interval=1)
+        for i in range(60):
+            card.add(f"🔧 Bash\n```sh\necho step {i} {'x' * 60}\n```")
+            card.update(force=True)
+        self.assertGreater(len(tg.sent), 1)
+        for text, _markup in tg.sent:
+            self.assertLessEqual(len(text), progress.MAX_CARD_CHARS + 200)
+        closed = [e for e in tg.edits if e[2] is None]
+        self.assertTrue(closed and not closed[0][1].startswith("⏳"))   # plain old message
+        self.assertIn("echo step 0 ", closed[0][1])                    # nothing lost
+
+    def test_one_huge_script_is_split_like_the_old_stream(self):
+        tg = FakeTG()
+        card = progress.ProgressCard(tg, 1, "Claude · api", "r:stop:1")
+        card.add("🔧 Bash\n```sh\n" + "\n".join(f"echo line {i}" for i in range(900)) + "\n```")
+        card.update(force=True)
+        self.assertTrue(tg.plain)                         # earlier parts as messages
+        self.assertLessEqual(len(tg.sent[-1][0]), progress.MAX_CARD_CHARS + 200)
+
+
+class SplitTests(unittest.TestCase):
+    def test_the_agent_speaking_closes_the_card_and_the_next_step_opens_a_new_one(self):
+        tg = FakeTG()
+        card = progress.ProgressCard(tg, 1, "Claude · api", "r:stop:1", min_interval=1)
+        card.add("📄 Read · a.py")
+        card.update(force=True)
+        first = card.message_id
+        card.split()
+        self.assertEqual(tg.edits[-1], (first, "📄 Read · a.py", None))   # the old message
+        card.update(force=True)                              # words not out yet: no card
+        self.assertEqual(len(tg.sent), 1)
+        card.resume()                                        # words out: time and Stop again
+        self.assertEqual(len(tg.sent), 2)
+        self.assertIn("working…", tg.sent[-1][0])
+
+    def test_an_empty_card_is_removed_when_the_agent_speaks_first(self):
+        tg = FakeTG()
+        card = progress.ProgressCard(tg, 1, "Cursor · x", "r:stop:1")
+        card.update(force=True)
+        shown = card.message_id
+        card.split()
+        self.assertEqual(tg.deleted, [shown])
+
+
+if __name__ == "__main__":
+    unittest.main()

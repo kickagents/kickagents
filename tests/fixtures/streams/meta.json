@@ -1,0 +1,62 @@
+{
+ "claude-answer": {
+  "cli": "2.1.337 (Claude Code)",
+  "flags": [
+   "--output-format",
+   "stream-json",
+   "--verbose",
+   "--model",
+   "haiku",
+   "--strict-mcp-config",
+   "--permission-mode",
+   "acceptEdits"
+  ],
+  "recorded": "2026-12-08"
+ },
+ "claude-permission": {
+  "cli": "2.1.337 (Claude Code)",
+  "flags": [
+   "--output-format",
+   "stream-json",
+   "--verbose",
+   "--model",
+   "haiku",
+   "--strict-mcp-config",
+   "--permission-mode",
+   "default"
+  ],
+  "recorded": "2026-12-08"
+ },
+ "claude-tool": {
+  "cli": "2.1.337 (Claude Code)",
+  "flags": [
+   "--output-format",
+   "stream-json",
+   "--verbose",
+   "--model",
+   "haiku",
+   "--strict-mcp-config",
+   "--permission-mode",
+   "acceptEdits"
+  ],
+  "recorded": "2026-12-08"
+ },
+ "cursor-answer": {
+  "cli": "2026.12.04-3564be9",
+  "flags": [
+   "--output-format",
+   "stream-json",
+   "--trust"
+  ],
+  "recorded": "2026-12-08"
+ },
+ "cursor-rejected": {
+  "cli": "2026.12.04-3564be9",
+  "flags": [
+   "--output-format",
+   "stream-json",
+   "--trust"
+  ],
+  "recorded": "2026-12-08"
+ }
+}

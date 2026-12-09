@@ -1,0 +1,201 @@
+"""Progress card: the agent's tool steps in one message, edited in place while it works.
+
+A run reads like the old message stream, in order:
+
+    [steps]  ->  agent text  ->  [steps]  ->  answer
+
+Steps are formatted exactly like any other message (`render.md_to_html`: a shell command
+is a highlighted code block, nothing is shortened). While the run is live the current
+steps message carries a header (agent, project, elapsed time) and a Stop button and is
+edited in place instead of new messages piling up; when the agent speaks, or the card is
+full, it is closed and is then the plain old step message. The agent's own words go out
+as normal formatted messages (`Runner.hold_text`); the last words are the answer, the one
+message that notifies.
+"""
+
+import re
+import threading
+import time
+
+from . import render
+
+MAX_CARD_CHARS = 3800          # under Telegram's 4096 after entities are parsed
+TOOL_ICONS = "🔧📄✏️🔍🌐🌀🔔⏳⚠️💭📝🧩↳⛔🧹"
+_FENCE = re.compile(r"```[a-zA-Z]*\n?(.*?)```", re.S)
+
+
+def fmt_elapsed(sec):
+    sec = int(sec)
+    if sec < 60:
+        return f"{sec}s"
+    if sec < 3600:
+        return f"{sec // 60}m {sec % 60:02d}s"
+    return f"{sec // 3600}h {sec % 3600 // 60:02d}m"
+
+
+def esc(s):
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def is_agent_text(line):
+    """True for the agent's own words (as opposed to a tool step or a status line)."""
+    stripped = (line or "").strip()
+    if not stripped or _FENCE.search(stripped):
+        return False
+    return stripped[0] not in TOOL_ICONS
+
+
+class ProgressCard:
+    """Tool steps as the old stream showed them (the same markdown -> Telegram HTML as any
+    message: a command is a highlighted code block, nothing is shortened), in one message
+    that is edited in place while the run is live, with a header (agent, project, elapsed
+    time) and a Stop button. A closed card is exactly the old step message: no header, no
+    button. A card that would pass Telegram's size limit is closed and a new one opens."""
+
+    def __init__(self, tg, chat_id, title, stop_data, min_interval=2.5):
+        self.tg, self.chat_id, self.title = tg, chat_id, title
+        self.stop_data = stop_data
+        self.min_interval = max(1.0, float(min_interval))
+        self.lines = []               # raw step lines of the current card message
+        self.total = 0                # steps of the whole run
+        self.closed = 0               # cards closed because the agent spoke or it got full
+        self.holding = False          # the agent's words are about to go out: no card now
+        self.message_id = None
+        self.t0 = time.monotonic()
+        self.last_edit = 0.0
+        self.last_text = ""
+        self.waiting = ""             # e.g. "waiting for your approval"
+        self.dirty = False            # steps added since the last send/edit
+        self.lock = threading.Lock()
+
+    @property
+    def steps(self):                  # kept for callers that count the current steps
+        return self.lines
+
+    @staticmethod
+    def body(lines, transforms=()):
+        """The steps as the old stream sent them: Pro text transforms (tables, JSON), then
+        markdown -> Telegram HTML."""
+        text = "\n".join(lines).strip("\n")
+        for transform in transforms:
+            try:
+                text = transform(text)
+            except Exception:  # noqa: BLE001 - never lose a step over formatting
+                pass
+        return render.md_to_html(text)
+
+    def _body(self, lines):
+        return self.body(lines, getattr(self.tg, "text_transforms", ()) or ())
+
+    def add(self, line):
+        if not line or not line.strip():
+            return
+        line = line.strip("\n")
+        with self.lock:
+            self.total += 1
+            self.dirty = True
+            if len(self._body([line])) > MAX_CARD_CHARS:        # one huge step (a long script)
+                chunks = render.split_md(line)
+                for chunk in chunks[:-1]:
+                    self._close_locked()
+                    self.tg.send(self.chat_id, chunk, silent=True)
+                line = chunks[-1]
+            if self.lines and len(self._body(self.lines + [line])) > MAX_CARD_CHARS:
+                self._close_locked()                           # full: a new card below
+            self.lines.append(line)
+
+    def _header(self, icon, note=""):
+        head = f"{icon} <b>{esc(self.title)}</b> · {fmt_elapsed(time.monotonic() - self.t0)}"
+        return head + (f"\n<i>{esc(note)}</i>" if note else "")
+
+    def _markup(self):
+        return {"inline_keyboard": [[{"text": "⏹ Stop", "callback_data": self.stop_data}]]}
+
+    def _send(self, text, markup):
+        try:
+            return self.tg.send_card(self.chat_id, text, markup, html=True)
+        except TypeError:                         # a transport without HTML cards
+            return self.tg.send_card(self.chat_id, text, markup)
+
+    def _edit(self, text, markup):
+        try:
+            return self.tg.edit_message(self.chat_id, self.message_id, text, markup, html=True)
+        except TypeError:
+            return self.tg.edit_message(self.chat_id, self.message_id, text, markup)
+
+    def update(self, force=False):
+        """Send the card the first time, then edit it at most every `min_interval`."""
+        with self.lock:
+            now = time.monotonic()
+            if self.message_id is None and not self.lines and self.holding and not self.waiting:
+                return                           # the agent's words go first, then the card
+            if not force and self.message_id and now - self.last_edit < self.min_interval:
+                return
+            backing_off = getattr(self.tg, "backing_off", None)
+            if self.message_id and callable(backing_off) and backing_off():
+                return                           # Telegram said 429: the dirty flag keeps it
+            icon = "⏸" if self.waiting else "⏳"
+            idle = "<i>working…</i>" if self.closed else "<i>starting…</i>"
+            body = self._body(self.lines) if self.lines else idle
+            text = self._header(icon, self.waiting) + "\n" + body
+            self.dirty = False
+            if text == self.last_text:
+                return
+            self.last_edit, self.last_text = now, text
+            if self.message_id is None:
+                self.message_id = self._send(text, self._markup())
+            else:
+                self._edit(text, self._markup())
+
+    def _close_locked(self):
+        """Leave the current card as the plain step message and start a new one."""
+        if self.message_id is not None:
+            if self.lines:
+                self._edit(self._body(self.lines), None)
+            else:
+                delete = getattr(self.tg, "delete_message", None)
+                if delete is not None:
+                    delete(self.chat_id, self.message_id)
+        elif self.lines:                          # steps that never reached the chat
+            self._send(self._body(self.lines), None)
+        self.closed += 1
+        self.lines, self.message_id, self.last_text = [], None, ""
+        self.dirty = False
+
+    def split(self):
+        """The agent is about to speak: close this card (or remove it if it shows nothing
+        yet). The next step opens a new card below the agent's text."""
+        with self.lock:
+            self._close_locked()
+            self.holding = True
+
+    def resume(self):
+        """The agent's words are out: show a fresh card (time, Stop) below them."""
+        with self.lock:
+            self.holding = False
+        self.update(force=True)
+
+    def finish(self, outcome):
+        """outcome: 'done' | 'stopped' | 'failed'. Leaves the steps without the button;
+        a stop or an error says so on top."""
+        with self.lock:
+            if outcome == "done":
+                if self.lines:
+                    if self.message_id is None:
+                        self.message_id = self._send(self._body(self.lines), None)
+                    else:
+                        self._edit(self._body(self.lines), None)
+                elif self.message_id is not None:          # a quick answer: no empty card
+                    delete = getattr(self.tg, "delete_message", None)
+                    if delete is not None:
+                        delete(self.chat_id, self.message_id)
+                        self.message_id = None
+                return
+            word = "🛑 <b>Stopped</b>" if outcome == "stopped" else "⚠️ <b>Ended with an error</b>"
+            text = f"{word} after {fmt_elapsed(time.monotonic() - self.t0)}"
+            if self.lines:
+                text += "\n" + self._body(self.lines)
+            if self.message_id is None:
+                self.message_id = self._send(text, None)
+            else:
+                self._edit(text, None)
