@@ -30,6 +30,7 @@ class Sink:
         self.rate_limits = {}
         self.err = None
         self.wrote_hint = False
+        self.blocked = []                # actions the agent was not allowed to take (Cursor/Codex)
 
     def hint(self, text):
         if not self.wrote_hint:

@@ -61,7 +61,6 @@ class ArgvTests(unittest.TestCase):
         st = ChatState(cwd="/repo")
         st.cursor_model = "auto"
         argv = backends.get("cursor").build_argv(cfg(), "hi", "/repo", None, st)
-        self.assertIn("--force", argv)
         self.assertNotIn("--model", argv)          # "auto" must not be passed
 
     def test_cursor_argv_applies_advertised_effort_variant(self):
@@ -76,18 +75,58 @@ class ArgvTests(unittest.TestCase):
         st = ChatState(cwd="/repo")
         st.codex_model = "gpt-5.2-codex"
         st.codex_effort = "xhigh"
-        argv = backends.get("codex").build_argv(cfg(), "task", "/repo", "SID", st)
+        import dataclasses
+        argv = backends.get("codex").build_argv(dataclasses.replace(cfg(), approvals=False),
+                                                "task", "/repo", "SID", st)
         self.assertEqual(argv[:3], ["codex", "exec", "resume"])
-        self.assertIn("--dangerously-bypass-approvals-and-sandbox", argv)
         self.assertIn("-m", argv)
-        self.assertEqual(argv[argv.index("-c") + 1], 'model_reasoning_effort="xhigh"')
+        self.assertIn('model_reasoning_effort="xhigh"', argv)
         self.assertEqual(argv[-1], "task")          # prompt is last
+
+    def test_approvals_restrict_cursor_and_codex_until_the_owner_allows_once(self):
+        import dataclasses
+        on, off = dataclasses.replace(cfg(), approvals=True), dataclasses.replace(cfg(), approvals=False)
+        st = ChatState(cwd="/repo")
+        cursor, codex = backends.get("cursor"), backends.get("codex")
+        self.assertNotIn("--force", cursor.build_argv(on, "t", "/repo", None, st))
+        self.assertIn("acp", cursor.build_argv(on, "t", "/repo", None, st))     # asks live
+        self.assertEqual(codex.build_argv(on, "t", "/repo", None, st)[-2:],
+                         ["codex", "app-server"])                             # asks live
+        self.assertNotIn("--dangerously-bypass-approvals-and-sandbox",
+                         codex.build_argv(on, "t", "/repo", None, st))
+        st.allow_all_once = True                     # "Allow and continue"
+        self.assertIn("--auto-allow", cursor.build_argv(on, "t", "/repo", None, st))
+        self.assertIn("--auto-allow", codex.build_argv(on, "t", "/repo", None, st))
+        st.allow_all_once = False                    # approvals off: the old full-auto mode
+        self.assertIn("--force", cursor.build_argv(off, "t", "/repo", None, st))
+        self.assertIn("--dangerously-bypass-approvals-and-sandbox",
+                      codex.build_argv(off, "t", "/repo", None, st))
+
+    def test_blocked_actions_are_collected_from_cursor_and_codex_streams(self):
+        from agentbot.backends import Sink
+        sink = Sink(lambda line: None)
+        backends.get("cursor").handle_event({"type": "tool_call", "subtype": "completed",
+            "tool_call": {"shellToolCall": {"args": {"command": "touch probe.txt"},
+                          "result": {"rejected": {"command": "touch probe.txt", "reason": ""}}}}}, sink)
+        backends.get("cursor").handle_event({"type": "tool_call", "subtype": "completed",
+            "tool_call": {"editToolCall": {"args": {"path": "/etc/hosts"},
+                          "result": {"permissionDenied": {"path": "/etc/hosts"}}}}}, sink)
+        backends.get("codex").handle_event({"type": "item.completed", "item": {
+            "type": "command_execution", "command": "curl x", "status": "declined",
+            "exit_code": -1, "aggregated_output": "rejected"}}, sink)
+        backends.get("codex").handle_event({"type": "item.completed", "item": {
+            "type": "command_execution", "command": "false", "status": "failed",
+            "exit_code": 1, "aggregated_output": ""}}, sink)          # a plain failure
+        self.assertEqual(sink.blocked, ["touch probe.txt", "/etc/hosts", "curl x"])
 
     def test_sandbox_setting_keeps_agents_in_their_sandbox(self):
         import dataclasses
         c = dataclasses.replace(cfg(), sandbox=True)
         st = ChatState(cwd="/repo")
-        codex = backends.get("codex").build_argv(c, "task", "/repo", "SID", st)
+        live = backends.get("codex").build_argv(c, "task", "/repo", "SID", st)
+        self.assertEqual(live[-2:], ["codex", "app-server"])     # the bridge keeps the sandbox
+        codex = backends.get("codex").build_argv(dataclasses.replace(c, approvals=False),
+                                                 "task", "/repo", "SID", st)
         self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", codex)
         self.assertIn('sandbox_mode="workspace-write"', codex)
         self.assertIn('approval_policy="never"', codex)

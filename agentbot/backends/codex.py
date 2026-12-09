@@ -4,11 +4,14 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from datetime import datetime
 
 from .base import Backend, _cmd_block, _note_paths, is_auth_error, _context_line
 
+BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
+    __file__)))), "bin", "codex_bridge.py")
 
 class CodexBackend(Backend):
     name = "codex"
@@ -31,11 +34,46 @@ class CodexBackend(Backend):
         out = ((r.stdout or "") + (r.stderr or "")).strip()
         return r.returncode == 0 and not is_auth_error(out), out[:300]
 
+    @staticmethod
+    def live_approvals(cfg):
+        """Ask the owner while Codex runs (bin/codex_bridge.py over `codex app-server`).
+        The bridge always starts the thread with sandbox `workspace-write` and approval
+        policy `on-request`, so the OS sandbox stays on with TG_AGENT_SANDBOX=1 too; only
+        what must leave the sandbox is asked about. App-server threads are normal Codex
+        sessions (same id, same rollout in ~/.codex/sessions, checked with codex-cli
+        0.175.0), so sessions from `codex exec` resume here and the other way round."""
+        return bool(getattr(cfg, "approvals", False))
+
+    @staticmethod
+    def approval_argv(argv, socket_path, key):
+        """Point the bridge at the bot's approvals socket (no-op for `exec` runs)."""
+        if BRIDGE not in argv or "--" not in argv:
+            return argv
+        i = argv.index("--")
+        return argv[:i] + ["--approval-socket", socket_path, "--approval-key", key] + argv[i:]
+
     def build_argv(self, cfg, prompt, cwd, session, st):
+        if self.live_approvals(cfg):
+            argv = [sys.executable, BRIDGE, "--cwd", cwd or ".", "--prompt", prompt]
+            if st.allow_all_once:
+                argv.append("--auto-allow")
+            if st.codex_model.strip():
+                argv += ["--model", st.codex_model.strip()]
+            if st.codex_effort.strip():
+                argv += ["--effort", st.codex_effort.strip()]
+            if session:
+                argv += ["--resume", session]
+            return argv + ["--", cfg.codex_bin, "app-server"]
         argv = [cfg.codex_bin, "exec"]
         if session:
             argv += ["resume", session]
-        if getattr(cfg, "sandbox", False):
+        if getattr(cfg, "approvals", False) and not st.allow_all_once and \
+                not getattr(cfg, "sandbox", False):
+            # writes inside the project; anything needing approval is declined by `exec`
+            # and reported to the owner, who can allow it for the next run
+            argv += ["--json", "-c", 'sandbox_mode="workspace-write"',
+                     "-c", 'approval_policy="on-request"']
+        elif getattr(cfg, "sandbox", False) and not st.allow_all_once:
             # Codex's own sandbox: writes only inside the project, no network; never
             # stop for approval (nobody is at the keyboard to answer)
             argv += ["--json", "-c", 'sandbox_mode="workspace-write"',
@@ -63,7 +101,20 @@ class CodexBackend(Backend):
         elif t == "item.completed":
             it = o.get("item", {})
             itype = it.get("type")
-            if itype == "agent_message":
+            status = str(it.get("status") or "")
+            out = str(it.get("aggregated_output") or "")
+            if itype == "command_execution" and status == "denied":
+                # the owner said no while it ran (bridge): nothing to offer afterwards
+                sink.emit(f"⚠️ denied by the owner: {str(it.get('command') or '')[:160]}")
+            elif itype == "command_execution" and (status == "declined" or (
+                    status == "failed" and "approval" in out.lower())):
+                what = str(it.get("command") or "command")
+                sink.blocked.append(what)
+                sink.emit(f"⛔ not allowed: {what[:160]}")
+            elif itype == "command_execution" and it.get("exit_code") not in (None, 0):
+                tail = out.strip().replace("\n", " ")[-200:]
+                sink.emit(f"  ↳ exit {it.get('exit_code')}" + (f": {tail}" if tail else ""))
+            elif itype == "agent_message":
                 txt = it.get("text", "")
                 if txt.strip():
                     sink.emit(txt)                # stream in place, like a terminal
@@ -71,10 +122,15 @@ class CodexBackend(Backend):
                     sink.answer = txt
             elif itype == "reasoning":
                 sink.hint("💭 thinking…")
+            elif itype == "file_change" and status == "denied":
+                paths = ", ".join(str(c.get("path", "")) for c in (it.get("changes") or [])
+                                  if isinstance(c, dict))
+                sink.emit("⚠️ denied by the owner: ✏️ " + paths[:120])
             elif itype == "file_change":
-                for ch in it.get("changes", []) or []:
+                changes = [c for c in (it.get("changes") or []) if isinstance(c, dict)]
+                for ch in changes:
                     _note_paths(sink, ch)
-                paths = ", ".join(c.get("path", "") for c in it.get("changes", []))
+                paths = ", ".join(c.get("path", "") for c in changes)
                 sink.emit("✏️ " + paths[:120])
             elif itype == "mcp_tool_call":
                 sink.emit(f"🔧 {it.get('server')}/{it.get('tool')}")
@@ -298,7 +354,7 @@ def _reset_epoch_suffix(epoch):
         return ""
     try:
         reset = datetime.fromtimestamp(float(epoch))
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, OverflowError):
         return ""
     rel = reset.timestamp() - time.time()
     if rel <= 0:

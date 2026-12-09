@@ -1,9 +1,16 @@
 """Cursor agent adapter."""
 
+import hashlib
 import json
+import os
 import subprocess
+import sys
 
 from .base import Backend, _cmd_block, _note_paths, _emit_tool, _short_input, is_auth_error, _usage_input_tokens, _context_line, _window_from_name, _split_model_effort
+
+
+BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
+    __file__)))), "bin", "acp_bridge.py")
 
 
 class CursorBackend(Backend):
@@ -17,20 +24,71 @@ class CursorBackend(Backend):
     def bin(self, cfg):
         return cfg.cursor_bin
 
-    def build_argv(self, cfg, prompt, cwd, session, st):
-        argv = [cfg.cursor_bin, "-p", prompt, "--output-format", "stream-json", "--force"]
-        if getattr(cfg, "sandbox", False):        # commands still auto-run, but sandboxed
-            argv += ["--sandbox", "enabled"]
+    @staticmethod
+    def live_approvals(cfg):
+        """Ask the owner while Cursor runs (ACP bridge). Not with the OS sandbox: `acp` does
+        not apply `--sandbox` (checked with cursor-agent 2026.12.04), so the sandboxed
+        setup keeps the `-p` path where the sandbox is enforced."""
+        return bool(getattr(cfg, "approvals", False)) and not getattr(cfg, "sandbox", False)
+
+    def _model_arg(self, st):
         model = st.cursor_model.strip()
         if model and st.cursor_effort:
             model = self._effort_variants.get(
                 (model, st.cursor_effort), f"{model}-{st.cursor_effort}"
             )
-        if model and model != "auto":
+        return model if model and model != "auto" else ""
+
+    @staticmethod
+    def session_store(session, cwd):
+        """Where Cursor keeps a session: 'acp' (made over ACP), 'chat' (made by `-p` or the
+        IDE), or '' if unknown. The two kinds cannot load each other's history, so a
+        session picked from /resume must continue the way it was made."""
+        if not session or "/" in session or session.startswith("."):
+            return ""
+        home = os.path.expanduser("~/.cursor")
+        if os.path.isdir(os.path.join(home, "acp-sessions", session)):
+            return "acp"
+        digest = hashlib.md5(os.path.realpath(cwd or ".").encode()).hexdigest()
+        if os.path.isdir(os.path.join(home, "chats", digest, session)):
+            return "chat"
+        return ""
+
+    def build_argv(self, cfg, prompt, cwd, session, st):
+        if self.live_approvals(cfg) and self.session_store(session, cwd) != "chat":
+            # one ACP session for every turn: "allow everything once" auto-answers the
+            # prompts instead of switching to `-p --force` (ACP and `-p` sessions do not
+            # share history)
+            argv = [sys.executable, BRIDGE, "--cwd", cwd or ".", "--prompt", prompt]
+            if st.allow_all_once:
+                argv.append("--auto-allow")
+            model = self._model_arg(st)
+            if model:
+                argv += ["--model", model]
+            if session:
+                argv += ["--resume", session]
+            return argv + ["--", cfg.cursor_bin, "acp"]
+        argv = [cfg.cursor_bin, "-p", prompt, "--output-format", "stream-json"]
+        if getattr(cfg, "approvals", False) and not st.allow_all_once:
+            argv += ["--trust"]       # not allowlisted -> rejected, the owner is asked after
+        else:
+            argv += ["--force"]
+        if getattr(cfg, "sandbox", False):        # commands still auto-run, but sandboxed
+            argv += ["--sandbox", "enabled"]
+        model = self._model_arg(st)
+        if model:
             argv += ["--model", model]
         if session:
             argv += ["--resume", session]
         return argv
+
+    @staticmethod
+    def approval_argv(argv, socket_path, key):
+        """Point the ACP bridge at the bot's approvals socket (no-op for `-p` runs)."""
+        if BRIDGE not in argv or "--" not in argv:
+            return argv
+        i = argv.index("--")
+        return argv[:i] + ["--approval-socket", socket_path, "--approval-key", key] + argv[i:]
 
     def handle_event(self, o, sink):
         self._capture_status(o, sink)
@@ -90,6 +148,13 @@ class CursorBackend(Backend):
                 sink.emit(f"🔧 {label} {_short_input(args)}".rstrip())
         elif sub == "completed":
             res = body.get("result") if isinstance(body.get("result"), dict) else {}
+            denied = res.get("rejected") or res.get("permissionDenied")
+            if isinstance(denied, dict):
+                what = str(denied.get("command") or denied.get("path") or args.get("command")
+                           or args.get("path") or kind)
+                sink.blocked.append(what)
+                sink.emit(f"⛔ not allowed: {what[:160]}")
+                return
             # a non-zero shell exit lands under result.failure (result.success is
             # the happy path); surface it so a failing command isn't silent.
             detail = res.get("failure") or res.get("success") or {}
