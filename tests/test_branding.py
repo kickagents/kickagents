@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import urllib.error
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -48,7 +49,15 @@ class BrandingTests(unittest.TestCase):
         self.assertEqual(api.methods(), ["setMyProfilePhoto", "setMyDescription",
                                          "setMyShortDescription", "setMyCommands", "setMyName"])
         self.assertTrue(all(ok for _, ok, _ in steps))
-        self.assertTrue(api.calls[0][1].startswith(branding.API + TOKEN + "/"))
+        self.assertTrue(api.calls[0][1].startswith(branding.api_prefix() + TOKEN + "/"))
+
+    def test_api_base_override_reaches_branding_calls(self):
+        api = FakeApi()
+        with mock.patch.dict(os.environ, {"TG_AGENT_API_BASE": "http://127.0.0.1:9/"}):
+            branding.apply(TOKEN, avatar_path=self.avatar, urlopen=api)
+        self.assertTrue(api.calls[0][1].startswith("http://127.0.0.1:9/bot" + TOKEN + "/"))
+        with mock.patch.dict(os.environ, {"TG_AGENT_API_BASE": ""}):
+            self.assertEqual(branding.api_prefix(), "https://api.telegram.org/bot")
 
     def test_renames_by_default(self):
         api = FakeApi()

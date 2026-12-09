@@ -60,6 +60,12 @@ start_menu_bar() {
   case "${TG_AGENT_MENU_BAR:-auto}" in
     0|false|False|no|No|off|Off) return 0 ;;
   esac
+  # the kickagents app (bin/build-macos-app.sh) replaces the bare icon: open it in the
+  # background; it follows the bot by itself, so it is not stopped with this process
+  local app="${KICKAGENTS_APP_PATH:-$HOME/Applications/kickagents.app}"
+  if [[ -d "$app" ]]; then
+    open -g -a "$app" --args --background >/dev/null 2>&1 && return 0
+  fi
   command -v swift >/dev/null 2>&1 || return 0
   local swift_cache="${TMPDIR:-/tmp}/telegram-agent-bot-swift-cache"
   mkdir -p "$swift_cache" 2>/dev/null || true

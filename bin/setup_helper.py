@@ -30,6 +30,7 @@ import urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from agentbot import branding, envfile  # noqa: E402
+from agentbot.config import api_url  # noqa: E402
 
 SECRETS = os.environ.get("TG_AGENT_SECRETS_FILE") or os.path.join(ROOT, "secrets.env")
 
@@ -52,7 +53,7 @@ def check_token(token):
     if not token or any(c.isspace() for c in token):
         return "rejected", ""
     try:
-        with urllib.request.urlopen(f"https://api.telegram.org/bot{token}/getMe",
+        with urllib.request.urlopen(f"{api_url(token)}getMe",
                                     timeout=15) as r:
             data = json.load(r)
     except urllib.error.HTTPError as e:

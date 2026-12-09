@@ -98,7 +98,7 @@ class InstallScriptTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_install(self, env_vars=None, codes=(), stdin="", uname="Linux", active=False,
-                    loaded=False, args=("--no-brand",)):
+                    loaded=False, args=("--no-brand",), app=False):
         with open(self.state, "w") as f:
             json.dump({"env": dict(env_vars or {}), "codes": list(codes), "checked": []}, f)
         if loaded:
@@ -107,7 +107,7 @@ class InstallScriptTests(unittest.TestCase):
         env.update(PATH=self.fakebin + os.pathsep + os.environ.get("PATH", ""),
                    HOME=self.home, STUB_STATE=self.state, FAKE_LOG=self.log,
                    FAKE_UNAME=uname, FAKE_ACTIVE="1" if active else "0",
-                   FAKE_LOADED=self.loaded)
+                   FAKE_LOADED=self.loaded, KICKAGENTS_APP="1" if app else "0")
         r = subprocess.run(["bash", os.path.join(self.app, "install.sh")] + list(args),
                            input=stdin, capture_output=True, text=True, env=env, timeout=60)
         with open(self.state) as f:
@@ -204,6 +204,38 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self._launchctl(calls), ["bootout", "bootstrap", "kickstart"])
         self.assertIn("Restarted with the current code", r.stdout)
+
+    def test_install_works_without_a_USER_variable(self):
+        # containers, cron and some service managers do not set USER
+        saved = os.environ.pop("USER", None)
+        try:
+            r, _, _ = self.run_install({"TG_BOT_TOKEN": TOKEN, "TG_ALLOWED_USER_IDS": "7"})
+        finally:
+            if saved is not None:
+                os.environ["USER"] = saved
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("enable-linger", r.stdout)
+
+    def test_macos_app_is_built_before_the_service_starts(self):
+        _exe(os.path.join(self.fakebin, "swiftc"), "#!/bin/sh\nexit 0\n")
+        built = os.path.join(self.home, "Applications", "kickagents.app")
+        _exe(os.path.join(self.app, "bin", "build-macos-app.sh"),
+             f'#!/bin/sh\necho "build" >> "$FAKE_LOG"\nmkdir -p "{built}"\necho "{built}"\n')
+        r, _, calls = self.run_install({"TG_BOT_TOKEN": TOKEN, "TG_ALLOWED_USER_IDS": "7"},
+                                       uname="Darwin", app=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"App: {built}", r.stdout)
+        self.assertLess(calls.index("build"), next(i for i, c in enumerate(calls)
+                                                   if c.startswith("bootstrap")))
+
+    def test_a_failed_app_build_never_fails_the_install(self):
+        _exe(os.path.join(self.fakebin, "swiftc"), "#!/bin/sh\nexit 0\n")
+        _exe(os.path.join(self.app, "bin", "build-macos-app.sh"), "#!/bin/sh\nexit 1\n")
+        r, _, _ = self.run_install({"TG_BOT_TOKEN": TOKEN, "TG_ALLOWED_USER_IDS": "7"},
+                                   uname="Darwin", app=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Could not build the kickagents app", r.stdout)
+        self.assertIn("Running in the background", r.stdout)
 
 
 if __name__ == "__main__":

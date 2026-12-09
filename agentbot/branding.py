@@ -15,7 +15,6 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AVATAR_PATH = os.path.join(ROOT, "assets", "bot-avatar.jpg")
-API = "https://api.telegram.org/bot"
 
 BOT_NAME = "kickagents"
 DESCRIPTION = (
@@ -48,6 +47,12 @@ def _multipart(fields, files):
     return b"".join(out), f"multipart/form-data; boundary={boundary}"
 
 
+def api_prefix():
+    """`<Bot API server>/bot`, honouring TG_AGENT_API_BASE like the bot itself."""
+    from .config import api_base
+    return api_base() + "/bot"
+
+
 class BrandingError(Exception):
     pass
 
@@ -55,7 +60,8 @@ class BrandingError(Exception):
 def call(token, method, fields=None, files=None, urlopen=urllib.request.urlopen):
     """One Bot API call. Raises BrandingError with a message that never contains the token."""
     body, ctype = _multipart(fields or {}, files or {})
-    req = urllib.request.Request(API + token + "/" + method, data=body,
+    from .config import api_url
+    req = urllib.request.Request(api_url(token) + method, data=body,
                                  headers={"Content-Type": ctype})
     try:
         with urlopen(req, timeout=30) as r:

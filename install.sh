@@ -174,6 +174,14 @@ if [[ "$start_bot" -eq 0 ]]; then
   warn "Not started (--no-start). Run ./start.sh when ready."
 elif [[ "$(uname -s)" == "Darwin" ]]; then
   printf '%s' "daemon" | helper set TG_AGENT_START_MODE
+  # the macOS app (status, logs, setup): built here, so it is not quarantined. Best effort.
+  if [[ "${KICKAGENTS_APP:-1}" != "0" ]] && command -v swiftc >/dev/null 2>&1; then
+    if app_path="$(bash bin/build-macos-app.sh 2>/dev/null | tail -n 1)" && [[ -d "$app_path" ]]; then
+      ok "App: $app_path (status, logs and settings; the bot runs without it too)"
+    else
+      warn "Could not build the kickagents app; the bot works without it."
+    fi
+  fi
   # The LaunchAgent script unloads a loaded agent first, so a re-install runs the new code.
   launchd_out="$(bash bin/install-macos-launchagent.sh)"
   if [[ "$launchd_out" == Restarted* ]]; then
@@ -211,7 +219,7 @@ UNIT
     systemctl --user enable --now kickagents.service
     ok "Running as a systemd user service (logs: journalctl --user -u kickagents -f)"
   fi
-  echo "    To keep it running after you log out: sudo loginctl enable-linger $USER"
+  echo "    To keep it running after you log out: sudo loginctl enable-linger ${USER:-$(id -un)}"
 else
   warn "No launchd or systemd found. Run ./start.sh terminal inside tmux or screen."
 fi
