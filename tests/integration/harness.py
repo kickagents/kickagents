@@ -68,6 +68,8 @@ class BotProcess:
             "PYTHONFAULTHANDLER": "1",           # SIGABRT on a failed test dumps every thread
             "LANG": os.environ.get("LANG", "C.UTF-8"),
         }
+        # coverage.py measures child processes through its env vars (dev-only, see .coveragerc)
+        self.env.update({k: v for k, v in os.environ.items() if k.startswith("COVERAGE_")})
         if agent_bins:
             # real CLIs need the user's login (Keychain looks up USER/LOGNAME etc.): inherit
             # the environment, minus variables of an enclosing agent session
@@ -154,8 +156,26 @@ class BotTestCase(unittest.TestCase):
 
     def setUp(self):
         self.uid = USERS[next(self._ids)]
+        self._violations0 = len(self.tg.violations)
+        self._callbacks0 = len(self.tg.pushed_callbacks)
+
+    def assert_bot_api_contract(self, settle=3.0):
+        """Every Bot API call fit the official spec, and every pressed button got exactly
+        one answerCallbackQuery (otherwise the user's button spins)."""
+        new = self.tg.violations[self._violations0:]
+        self.assertEqual(new, [], "Bot API contract violations")
+        pressed = self.tg.pushed_callbacks[self._callbacks0:]
+        deadline = time.monotonic() + settle
+        while time.monotonic() < deadline and any(self.tg.answered.get(q, 0) < 1 for q in pressed):
+            time.sleep(0.05)
+        counts = {q: self.tg.answered.get(q, 0) for q in pressed}
+        self.assertEqual([q for q, n in counts.items() if n != 1], [],
+                         f"callbacks not answered exactly once: {counts}")
 
     def tearDown(self):
+        if getattr(self._outcome, "success", True) and not any(
+                e is not None for _, e in getattr(self._outcome, "errors", []) or []):
+            self.assert_bot_api_contract()
         if any(e is not None for _, e in getattr(self._outcome, "errors", []) or []) or \
                 not getattr(self._outcome, "success", True):
             if os.environ.get("IT_DUMP_STACKS") and self.bot.proc.poll() is None:

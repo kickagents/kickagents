@@ -5,7 +5,19 @@
 The prompt picks a scenario with a marker like `[[scenario:tool]]` (default: echo).
 Every run is appended as one JSON line to $FAKE_AGENT_LOG: agent, argv, cwd, prompt.
 
-Scenarios: echo, tool, long, slow, limit, auth, secret, file, send, crash, noresult.
+Scenarios: echo, tool, long, slow, limit, auth, secret, file, send, crash, noresult, perm, permrm.
+`perm` (claude only) asks for permission like the real CLI: it starts the MCP server from
+--mcp-config and calls the --permission-prompt-tool, then reports the decision.
+
+`cursor-agent acp` (any name, argv `acp`) is an ACP server instead: JSON-RPC over stdio with
+session/new, session/load (replays the history first), session/set_model, session/prompt and
+`session/request_permission` for `perm`, `permrm` and `block`. Knobs for the bridge tests:
+FAKE_ACP_LOAD=fail (session/load errors), FAKE_ACP_AUTH=1 (session/new needs a login).
+
+`codex app-server` is the Codex app-server instead: initialize, thread/start, thread/resume,
+turn/start, then item/* notifications and `item/commandExecution/requestApproval` (perm,
+permrm, block) or `item/fileChange/requestApproval` (patch). Knobs: FAKE_CODEX_RESUME=fail,
+FAKE_CODEX_AUTH=1 (thread/start is unauthorized), FAKE_CODEX_STORE (history across runs).
 """
 
 import json
@@ -81,7 +93,370 @@ def finish(sid, text):
              "usage": {"input_tokens": 10, "output_tokens": 5}})
 
 
+def ask_permission(command):
+    """Talk to the --mcp-config server the way Claude Code does (JSON-RPC over stdio)."""
+    import subprocess
+    argv = sys.argv[1:]
+    if "--mcp-config" not in argv or "--permission-prompt-tool" not in argv:
+        return {"behavior": "deny", "message": "no permission tool configured"}
+    cfg = json.loads(argv[argv.index("--mcp-config") + 1])
+    tool = argv[argv.index("--permission-prompt-tool") + 1]       # mcp__<server>__<tool>
+    _, server_name, tool_name = tool.split("__", 2)
+    srv = cfg["mcpServers"][server_name]
+    env = dict(os.environ, **srv.get("env", {}))
+    p = subprocess.Popen([srv["command"]] + srv.get("args", []), stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, text=True, env=env)
+
+    def rpc(mid, method, params):
+        p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": mid, "method": method,
+                                  "params": params}) + "\n")
+        p.stdin.flush()
+        return json.loads(p.stdout.readline())
+
+    rpc(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                          "clientInfo": {"name": "fake-claude", "version": "1"}})
+    p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+    tools = rpc(2, "tools/list", {})["result"]["tools"]
+    assert any(t["name"] == tool_name for t in tools), tools
+    res = rpc(3, "tools/call", {"name": tool_name, "arguments": {
+        "tool_name": "Bash", "input": {"command": command}, "tool_use_id": "toolu_1"}})
+    p.stdin.close()
+    p.wait(5)
+    return json.loads(res["result"]["content"][0]["text"])
+
+
+# -- ACP server mode (cursor-agent acp) --
+class Acp:
+    def __init__(self):
+        self.next_id = 1000
+        self.sessions = {}                    # sid -> list of past prompts
+
+    def send(self, obj):
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+    def update(self, sid, upd):
+        self.send({"jsonrpc": "2.0", "method": "session/update",
+                   "params": {"sessionId": sid, "update": upd}})
+
+    def text(self, sid, text):
+        for i in range(0, len(text), 7):     # chunked like the real agent
+            self.update(sid, {"sessionUpdate": "agent_message_chunk",
+                              "content": {"type": "text", "text": text[i:i + 7]}})
+
+    def ask(self, sid, call_id, command):
+        """session/request_permission; returns the chosen optionId (or None)."""
+        self.next_id += 1
+        self.send({"jsonrpc": "2.0", "id": self.next_id, "method": "session/request_permission",
+                   "params": {"sessionId": sid, "toolCall": {
+                       "toolCallId": call_id, "title": f"`{command}`", "kind": "execute",
+                       "status": "pending", "rawInput": {"command": command}},
+                       "options": [{"optionId": "allow-once", "name": "Allow once",
+                                    "kind": "allow_once"},
+                                   {"optionId": "allow-always", "name": "Allow always",
+                                    "kind": "allow_always"},
+                                   {"optionId": "reject-once", "name": "Reject",
+                                    "kind": "reject_once"}]}})
+        while True:
+            line = sys.stdin.readline()
+            if not line:
+                return None
+            msg = json.loads(line)
+            if msg.get("id") == self.next_id and "method" not in msg:
+                return ((msg.get("result") or {}).get("outcome") or {}).get("optionId")
+
+    def shell(self, sid, call_id, command, ask=False, code=0):
+        self.update(sid, {"sessionUpdate": "tool_call", "toolCallId": call_id,
+                          "title": f"`{command}`", "kind": "execute", "status": "pending",
+                          "rawInput": {"command": command}})
+        if ask:
+            choice = self.ask(sid, call_id, command)
+            if choice not in ("allow-once", "allow-always"):
+                self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": call_id,
+                                  "status": "failed", "content": [{"type": "content", "content": {
+                                      "type": "text", "text": "Rejected by user"}}]})
+                return False
+        self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": call_id,
+                          "status": "completed", "rawOutput": {
+                              "exitCode": code, "stdout": "ok\n" if code == 0 else "",
+                              "stderr": "" if code == 0 else "boom"}})
+        return True
+
+    def prompt(self, sid, text):
+        m = re.search(r"\[\[scenario:([a-z]+)\]\]", text)
+        scenario = m.group(1) if m else "echo"
+        first = text.strip().splitlines()[0][:200]
+        if scenario == "crash":
+            print("Traceback: fake crash", file=sys.stderr, flush=True)
+            sys.exit(2)
+        if scenario == "tool":
+            self.text(sid, "Let me look.")
+            self.update(sid, {"sessionUpdate": "agent_thought_chunk",
+                              "content": {"type": "text", "text": "hmm"}})
+            self.update(sid, {"sessionUpdate": "tool_call", "toolCallId": "r1",
+                              "title": "Read example.py", "kind": "read", "status": "pending",
+                              "locations": [{"path": "/tmp/example.py"}]})
+            self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "r1",
+                              "status": "completed", "rawOutput": {"content": "x"}})
+            self.shell(sid, "s1", "make test", code=2)
+            self.text(sid, "**Done.** The file looks fine.")
+        elif scenario in ("perm", "permrm", "block"):
+            command = {"perm": "git push origin main", "permrm": "rm -rf build",
+                       "block": "touch probe.txt"}[scenario]
+            if self.shell(sid, "p1", command, ask=True):
+                self.text(sid, f"ran: {command}")
+            else:
+                self.text(sid, f"I could not run {command}")
+        elif scenario == "slow":
+            self.text(sid, "working on it…")
+            time.sleep(60)
+        elif scenario == "memory":
+            self.text(sid, "history: " + " | ".join(self.sessions.get(sid, [])))
+        else:
+            self.text(sid, f"echo: {first}")
+        self.sessions.setdefault(sid, []).append(first)
+
+    def serve(self):
+        store = os.environ.get("FAKE_ACP_STORE", "")
+        if store and os.path.exists(store):
+            with open(store, encoding="utf-8") as f:
+                self.sessions = json.load(f)
+        for line in sys.stdin:
+            msg = json.loads(line)
+            mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
+            if method is None:
+                continue
+            result, error = None, None
+            if method == "initialize":
+                result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+            elif method == "session/new":
+                if os.environ.get("FAKE_ACP_AUTH"):
+                    error = {"code": -32000, "message": "Authentication required"}
+                else:
+                    sid = f"cursor-sess-{os.getpid()}"
+                    self.sessions.setdefault(sid, [])
+                    result = {"sessionId": sid, "models": {
+                        "currentModelId": "fake-model[effort=high]",
+                        "availableModels": [{"modelId": "fake-model[effort=high]",
+                                             "name": "fake-model"},
+                                            {"modelId": "gpt-fake[effort=low]",
+                                             "name": "gpt-fake"}]}}
+            elif method == "session/load":
+                sid = params.get("sessionId")
+                if os.environ.get("FAKE_ACP_LOAD") == "fail" or sid not in self.sessions and \
+                        not str(sid).startswith("cursor-sess-"):
+                    error = {"code": -32602, "message": "Invalid params",
+                             "data": {"message": f"Session {sid} not found"}}
+                else:
+                    self.sessions.setdefault(sid, [])
+                    for old in self.sessions[sid]:       # history replay
+                        self.update(sid, {"sessionUpdate": "user_message_chunk",
+                                          "content": {"type": "text", "text": old}})
+                        self.text(sid, "OLD-REPLAY " + old)
+                        self.update(sid, {"sessionUpdate": "tool_call", "toolCallId": "old",
+                                          "title": "`ls`", "kind": "execute",
+                                          "status": "completed"})
+                    result = {"models": {"currentModelId": "fake-model[effort=high]"}}
+            elif method == "session/set_model":
+                if str(params.get("modelId", "")).startswith("gpt-fake["):
+                    result = {}
+                else:
+                    error = {"code": -32602, "message": "Invalid params"}
+            elif method == "session/prompt":
+                sid = params.get("sessionId")
+                if LOG:
+                    with open(LOG, "a", encoding="utf-8") as f:
+                        f.write(json.dumps({"agent": AGENT, "argv": sys.argv[1:],
+                                            "cwd": os.getcwd(), "acp": True,
+                                            "prompt": params["prompt"][0]["text"],
+                                            "session": sid, "pid": os.getpid(),
+                                            "sees_bot_token": "TG_BOT_TOKEN" in os.environ})
+                                + "\n")
+                self.prompt(sid, params["prompt"][0]["text"])
+                result = {"stopReason": "end_turn"}
+            else:
+                error = {"code": -32601, "message": "Method not found"}
+            if store:
+                with open(store, "w", encoding="utf-8") as f:
+                    json.dump(self.sessions, f)
+            if mid is not None:
+                self.send({"jsonrpc": "2.0", "id": mid,
+                           **({"error": error} if error else {"result": result})})
+        return 0
+
+
+# -- Codex app-server mode (codex app-server) --
+class AppServer:
+    def __init__(self):
+        self.next_id = 5000
+        self.threads = {}                     # thread id -> list of past prompts
+        self.n = 0
+
+    def send(self, obj):
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+    def note(self, method, params):
+        self.send({"jsonrpc": "2.0", "method": method, "params": params})
+
+    def item(self, tid, turn, phase, item):
+        self.note(f"item/{phase}", {"threadId": tid, "turnId": turn, "item": item})
+
+    def ask(self, method, params):
+        self.next_id += 1
+        self.send({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params})
+        while True:
+            line = sys.stdin.readline()
+            if not line:
+                return None
+            msg = json.loads(line)
+            if msg.get("id") == self.next_id and "method" not in msg:
+                return (msg.get("result") or {}).get("decision")
+
+    def say(self, tid, turn, text):
+        self.n += 1
+        self.item(tid, turn, "completed", {"type": "agentMessage", "id": f"m{self.n}",
+                                           "text": text})
+
+    def command(self, tid, turn, cid, command, ask=False, code=0):
+        item = {"type": "commandExecution", "id": cid, "command": command,
+                "status": "inProgress", "commandActions": []}
+        self.item(tid, turn, "started", item)
+        if ask:
+            decision = self.ask("item/commandExecution/requestApproval", {
+                "threadId": tid, "turnId": turn, "itemId": cid, "command": command,
+                "reason": "needs to leave the sandbox", "startedAtMs": 0})
+            if decision not in ("accept", "acceptForSession"):
+                self.item(tid, turn, "completed", dict(item, status="declined"))
+                return False
+        self.item(tid, turn, "completed", dict(
+            item, status="completed" if code == 0 else "failed", exitCode=code,
+            aggregatedOutput="ok" if code == 0 else "boom"))
+        return True
+
+    def run_turn(self, tid, turn, text):
+        m = re.search(r"\[\[scenario:([a-z]+)\]\]", text)
+        scenario = m.group(1) if m else "echo"
+        first = text.strip().splitlines()[0][:200]
+        if scenario == "crash":
+            print("Traceback: fake crash", file=sys.stderr, flush=True)
+            sys.exit(2)
+        status, error = "completed", None
+        if scenario == "tool":
+            self.say(tid, turn, "Let me look.")
+            self.item(tid, turn, "completed", {"type": "reasoning", "id": "r1", "summary": [],
+                                               "content": []})
+            self.command(tid, turn, "c1", "make test", code=2)
+            ch = {"type": "fileChange", "id": "f1", "status": "completed",
+                  "changes": [{"path": "/tmp/example.py", "kind": {"type": "update"},
+                               "diff": ""}]}
+            self.item(tid, turn, "started", dict(ch, status="inProgress"))
+            self.item(tid, turn, "completed", ch)
+            self.note("thread/tokenUsage/updated", {"threadId": tid, "turnId": turn,
+                      "tokenUsage": {"total": {"inputTokens": 10, "outputTokens": 5,
+                                               "cachedInputTokens": 0,
+                                               "reasoningOutputTokens": 0, "totalTokens": 15},
+                                     "last": {"inputTokens": 10, "outputTokens": 5,
+                                              "cachedInputTokens": 0,
+                                              "reasoningOutputTokens": 0, "totalTokens": 15},
+                                     "modelContextWindow": 272000}})
+            self.say(tid, turn, "**Done.** The file looks fine.")
+        elif scenario in ("perm", "permrm", "block"):
+            command = {"perm": "git push origin main", "permrm": "rm -rf build",
+                       "block": "touch probe.txt"}[scenario]
+            if self.command(tid, turn, "p1", command, ask=True):
+                self.say(tid, turn, f"ran: {command}")
+            else:
+                self.say(tid, turn, f"I could not run {command}")
+        elif scenario == "patch":
+            ch = {"type": "fileChange", "id": "f2", "status": "inProgress",
+                  "changes": [{"path": "/etc/hosts", "kind": {"type": "update"}, "diff": ""}]}
+            self.item(tid, turn, "started", ch)
+            decision = self.ask("item/fileChange/requestApproval", {
+                "threadId": tid, "turnId": turn, "itemId": "f2", "startedAtMs": 0})
+            ok = decision in ("accept", "acceptForSession")
+            self.item(tid, turn, "completed", dict(ch, status="completed" if ok else "declined"))
+            self.say(tid, turn, "patched" if ok else "patch skipped")
+        elif scenario == "slow":
+            self.say(tid, turn, "working on it…")
+            time.sleep(60)
+        elif scenario == "memory":
+            self.say(tid, turn, "history: " + " | ".join(self.threads.get(tid, [])))
+        elif scenario == "turnauth":
+            error = {"message": "Your access token could not be refreshed.",
+                     "codexErrorInfo": "unauthorized"}
+            self.note("error", {"threadId": tid, "turnId": turn, "willRetry": False,
+                                "error": error})
+            status = "failed"
+        else:
+            self.say(tid, turn, f"echo: {first}")
+        self.threads.setdefault(tid, []).append(first)
+        self.note("turn/completed", {"threadId": tid, "turn": {
+            "id": turn, "status": status, "error": error, "items": []}})
+
+    def serve(self):
+        store = os.environ.get("FAKE_CODEX_STORE", "")
+        if store and os.path.exists(store):
+            with open(store, encoding="utf-8") as f:
+                self.threads = json.load(f)
+        pending = None
+        for line in sys.stdin:
+            msg = json.loads(line)
+            mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
+            if method is None or mid is None:
+                continue
+            result, error = None, None
+            if method == "initialize":
+                result = {"userAgent": "fake-codex/1", "codexHome": "/tmp"}
+            elif method == "thread/start":
+                if os.environ.get("FAKE_CODEX_AUTH"):
+                    error = {"code": -32603, "message": "401 Unauthorized: please log in"}
+                else:
+                    tid = f"codex-sess-{os.getpid()}"
+                    self.threads.setdefault(tid, [])
+                    result = {"thread": {"id": tid}, "model": "gpt-fake",
+                              "reasoningEffort": "medium", "sandbox": params.get("sandbox"),
+                              "approvalPolicy": params.get("approvalPolicy")}
+            elif method == "thread/resume":
+                tid = params.get("threadId")
+                if os.environ.get("FAKE_CODEX_RESUME") == "fail" or (
+                        tid not in self.threads and not str(tid).startswith("codex-sess-")):
+                    error = {"code": -32600, "message": f"no rollout found for thread id {tid}"}
+                else:
+                    self.threads.setdefault(tid, [])
+                    result = {"thread": {"id": tid}, "model": "gpt-fake",
+                              "reasoningEffort": "medium"}
+            elif method == "turn/start":
+                tid = params.get("threadId")
+                text = params["input"][0]["text"]
+                if LOG:
+                    with open(LOG, "a", encoding="utf-8") as f:
+                        f.write(json.dumps({"agent": AGENT, "argv": sys.argv[1:],
+                                            "cwd": os.getcwd(), "appserver": True,
+                                            "prompt": text, "session": tid,
+                                            "pid": os.getpid(), "params": params,
+                                            "sees_bot_token": "TG_BOT_TOKEN" in os.environ})
+                                + "\n")
+                result = {"turn": {"id": f"turn-{os.getpid()}", "status": "inProgress"}}
+                pending = (tid, result["turn"]["id"], text)
+            else:
+                error = {"code": -32601, "message": "Method not found"}
+            self.send({"jsonrpc": "2.0", "id": mid,
+                       **({"error": error} if error else {"result": result})})
+            if pending:
+                self.run_turn(*pending)
+                pending = None
+            if store:
+                with open(store, "w", encoding="utf-8") as f:
+                    json.dump(self.threads, f)
+        return 0
+
+
 def main():
+    if sys.argv[1:2] == ["acp"]:
+        return Acp().serve()
+    if sys.argv[1:2] == ["app-server"]:
+        return AppServer().serve()
     prompt, session = parse(sys.argv[1:])
     if prompt is None:                       # --version, login status, models, ...
         print(f"{AGENT} fake 1.0 (logged in)")
@@ -121,6 +496,30 @@ def main():
     elif scenario == "crash":
         print("Traceback: fake crash", file=sys.stderr, flush=True)
         return 2
+    elif scenario in ("perm", "permrm"):
+        command = "git push origin main" if scenario == "perm" else "rm -rf build"
+        out({"type": "assistant", "session_id": sid, "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": command}}]}})
+        decision = ask_permission(command)
+        if decision.get("behavior") == "allow":
+            finish(sid, f"ran: {decision['updatedInput']['command']}")
+        else:
+            finish(sid, f"not allowed: {decision.get('message')}")
+    elif scenario == "block":               # cursor/codex: skip what is not allowed
+        argv = sys.argv[1:]
+        forced = "--force" in argv or "--dangerously-bypass-approvals-and-sandbox" in argv
+        if forced:
+            finish(sid, "ran: touch probe.txt")
+        else:
+            if AGENT == "codex":
+                out({"type": "item.completed", "item": {
+                    "type": "command_execution", "command": "touch probe.txt",
+                    "status": "declined", "exit_code": -1, "aggregated_output": "rejected"}})
+            else:
+                out({"type": "tool_call", "subtype": "completed", "session_id": sid,
+                     "tool_call": {"shellToolCall": {"args": {"command": "touch probe.txt"},
+                                   "result": {"rejected": {"command": "touch probe.txt"}}}}})
+            finish(sid, "I could not run touch probe.txt")
     elif scenario == "noresult":
         say(sid, "partial thoughts")
         return 0

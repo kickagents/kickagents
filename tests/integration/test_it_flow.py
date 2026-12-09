@@ -1,6 +1,7 @@
 """Integration: the real bot process end to end (Telegram update -> routing -> agent CLI ->
 streaming -> Telegram), with a fake Bot API and fake agent CLIs. No network, no tokens."""
 
+import json
 import os
 import time
 import unittest
@@ -12,14 +13,18 @@ class PromptFlow(BotTestCase):
     """Claude, the default first pick of the free edition."""
 
     def test_help_lists_agent_commands(self):
-        self.say("/start")
+        self.say("/help")
         self.expect("/claude")
+        self.say("/start")
+        self.expect("🏠 kickagents")                  # /start opens the button panel
         self.assertTrue(self.tg.calls_of("setMyCommands"), "command menu was not set")
 
-    def test_text_before_activation_gets_a_hint(self):
+    def test_text_before_choosing_an_agent_is_kept_and_runs_after_the_pick(self):
         self.say("do something")
-        self.expect("No agent active for the selected project")
-        self.assertFalse(self.calls("do something"), "agent must not run while inactive")
+        self.expect("Task saved")
+        self.assertFalse(self.calls("do something"), "agent must not run before the pick")
+        self.click("h:a:claude")
+        self.expect("echo: do something")
 
     def test_prompt_runs_agent_in_project_with_expected_flags(self):
         self.activate("claude")
@@ -58,6 +63,70 @@ class PromptFlow(BotTestCase):
         text = self.text()
         self.assertIn("example.py", text)                 # the tool call was shown
         self.assertNotIn("**Done.**", text)               # markdown was rendered, not raw
+
+    def test_progress_card_then_the_agents_words_then_the_answer_in_order(self):
+        self.activate("claude")
+        self.ask("[[scenario:tool]] check", "The file looks fine.")
+        msgs = [m for m in self.tg.chat_messages(self.uid) if not m.get("deleted")]
+        texts = [m["text"] for m in msgs]
+        card = next(i for i, t in enumerate(texts) if "example.py" in t)
+        words = next(i for i, t in enumerate(texts) if t == "reading the file…")
+        answer = next(i for i, t in enumerate(texts) if "The file looks fine." in t)
+        self.assertLess(card, words, texts)
+        self.assertLess(words, answer, texts)                # chronological, nothing merged
+        self.assertEqual(texts[card], "🔧 Read · example.py")      # the old step message
+        self.assertIsNone(msgs[card]["markup"] and msgs[card]["markup"].get("inline_keyboard")
+                          or None)                          # a closed record: no Stop button
+        self.assertEqual(texts[answer], "Done. The file looks fine.")   # bold parsed as HTML
+
+    def test_stop_button_on_the_card_stops_the_agent(self):
+        self.activate("claude")
+        self.say("[[scenario:slow]] wait")
+        self.tg.wait_for(lambda: self.calls("scenario:slow"), 10, "slow agent start")
+        self.click("r:stop:")
+        self.expect("🛑 Stopped after")
+        pid = self.calls("scenario:slow")[-1]["pid"]
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and _alive(pid):
+            time.sleep(0.1)
+        self.assertFalse(_alive(pid), "agent process survived Stop")
+        self.assertNotIn("slow finished", self.text())
+
+    def test_permission_request_is_allowed_from_telegram(self):
+        self.activate("claude")
+        self.say("[[scenario:perm]] push it")
+        self.expect("🔐 Claude wants to use Bash")
+        self.expect("git push origin main")
+        self.click("ap:", timeout=10)                    # the first button: Allow
+        self.expect("ran: git push origin main", timeout=15)
+        self.expect("✅ Allowed")
+
+    def test_permission_request_denied_and_always_rule(self):
+        self.activate("claude")
+        done0 = self.finished_prompts()
+        self.say("[[scenario:permrm]] clean")
+        self.expect("🔐 Claude wants to use Bash")
+        mid, data = self.tg.wait_for(lambda: self.tg.find_button(self.uid, "ap:"), 10, "buttons")
+        rid = data.split(":")[1]
+        self.tg.push_callback(self.uid, f"ap:{rid}:n", mid)
+        self.expect("not allowed: The owner denied this.", timeout=15)
+        self.expect("❌ Denied")
+        self.tg.wait_for(lambda: self.finished_prompts() > done0, 10, "first turn to end")
+        # "Always allow" stores a rule: the next identical request passes without a card
+        first_mid = mid
+        self.say("[[scenario:permrm]] clean again")
+        mid, data = self.tg.wait_for(
+            lambda: (lambda b: b if b and b[0] != first_mid else None)(
+                self.tg.find_button(self.uid, "ap:")), 10, lambda: "second card; chat:\n" + self.text())
+        rid = data.split(":")[1]
+        self.tg.push_callback(self.uid, f"ap:{rid}:a", mid)
+        self.expect("Allowed, and from now on: Bash: rm", timeout=15)
+        self.expect("ran: rm -rf build", timeout=15)
+        self.tg.wait_for(lambda: self.finished_prompts() > done0 + 1, 10, "second turn to end")
+        cards = len(self.tg.calls_of("sendMessage"))
+        self.ask("[[scenario:permrm]] and again", "ran: rm -rf build")
+        texts = [c["params"].get("text", "") for c in self.tg.calls_of("sendMessage")[cards:]]
+        self.assertFalse([t for t in texts if t.startswith("🔐")], "a rule must skip the card")
 
     def test_long_answer_is_split_under_telegram_limit(self):
         self.activate("claude")
@@ -150,9 +219,9 @@ class PromptFlow(BotTestCase):
         self.activate("claude")
         self.say("/stop")
         self.expect("deactivated")
-        self.say("p-after-stop")
-        self.expect("No agent active")
-        self.assertFalse(self.calls("p-after-stop"))
+        self.say("p-after-stop")                 # a new task simply starts a new session
+        self.expect("new session")
+        self.expect("echo: p-after-stop")
 
     def test_too_long_prompt_is_refused(self):
         self.activate("claude")
@@ -163,6 +232,9 @@ class PromptFlow(BotTestCase):
 
 
 class CodexFlow(BotTestCase):
+    """`codex exec` (approvals off): the plain stream path."""
+    EXTRA_ENV = {"TG_AGENT_APPROVALS": "0"}
+
     def test_codex_prompt_resume_and_tool(self):
         self.activate("codex")
         self.ask("p-cx1", "echo: p-cx1")
@@ -188,9 +260,96 @@ class CursorFlow(BotTestCase):
         self.ask("p-cu1", "echo: p-cu1")
         first = self.calls("p-cu1")[-1]
         self.assertEqual(first["agent"], "cursor")
-        self.assertIn("--force", first["argv"])
+        self.assertNotIn("--force", first["argv"])            # approvals: not full-auto
         self.ask("p-cu2", "echo: p-cu2")
         self.assertEqual(self.calls("p-cu2")[-1]["session"], f"cursor-sess-{first['pid']}")
+
+
+class BlockedActions(BotTestCase):
+    """Cursor with the OS sandbox on runs `-p` and cannot ask while it runs: the bot shows
+    what it skipped and "Allow and continue" resumes the same session with those actions
+    allowed once."""
+    EXTRA_ENV = {"TG_AGENT_SANDBOX": "1"}
+
+    def run_blocked(self, agent):
+        self.activate(agent)
+        self.ask("[[scenario:block]] make it", "I could not run touch probe.txt")
+        done = self.finished_prompts()
+        self.expect("was not allowed to")
+        self.expect("touch probe.txt")
+        first = self.calls("scenario:block")[-1]
+        self.click("ab:")
+        self.expect("✅ Allowed: continuing")
+        self.expect("echo: The owner approved the actions", timeout=15)
+        cont = self.calls("owner approved")[-1]
+        self.assertIn("touch probe.txt", cont["prompt"])
+        self.tg.wait_for(lambda: self.finished_prompts() > done, 10, "continuation to end")
+        self.assertEqual(cont["session"], f"{agent}-sess-{first['pid']}")   # same session
+        return first, cont
+
+    def test_cursor_allow_and_continue(self):
+        first, cont = self.run_blocked("cursor")
+        self.assertNotIn("--force", first["argv"])
+        self.assertIn("--force", cont["argv"])
+
+    def test_skip_keeps_restrictions(self):
+        self.activate("cursor")
+        self.ask("[[scenario:block]] make it", "I could not run touch probe.txt")
+        mid, data = self.tg.wait_for(lambda: self.tg.find_button(self.uid, "ab:"), 10, "buttons")
+        self.tg.push_callback(self.uid, data[:-1] + "n", mid)
+        self.expect("❌ Skipped")
+        self.ask("p-next", "echo: p-next")
+        self.assertNotIn("--force", self.calls("p-next")[-1]["argv"])
+
+
+class CodexLiveApprovals(BotTestCase):
+    """Codex runs over its app-server: it asks in the chat while it runs and Allow
+    continues the same turn (no restart, same session)."""
+
+    def test_codex_asks_in_the_chat_and_continues_the_same_run(self):
+        self.activate("codex")
+        self.ask("p-cx0", "echo: p-cx0")
+        first = self.calls("p-cx0")[-1]
+        self.assertTrue(first.get("appserver"))
+        self.say("[[scenario:block]] make it")
+        self.expect("🔐 Codex wants to use Bash", timeout=10)
+        self.expect("touch probe.txt", timeout=10)
+        self.click("ap:", timeout=10)
+        self.expect("ran: touch probe.txt", timeout=15)
+        call = self.calls("scenario:block")[-1]
+        self.assertTrue(call.get("appserver"))
+        self.assertEqual(call["session"], first["session"])
+        self.assertEqual(len(self.calls("scenario:block")), 1)   # one run, no restart
+        self.assertNotIn("was not allowed to", self.text())
+
+    def test_codex_denied_command_is_not_offered_again(self):
+        self.activate("codex")
+        done = self.finished_prompts()
+        self.say("[[scenario:permrm]] clean")
+        self.expect("rm -rf build", timeout=10)
+        mid, data = self.tg.wait_for(lambda: self.tg.find_button(self.uid, "ap:"), 10, "buttons")
+        self.tg.push_callback(self.uid, data[:-1] + "n", mid)
+        self.expect("I could not run rm -rf build", timeout=15)
+        self.tg.wait_for(lambda: self.finished_prompts() > done, 10, "run to end")
+        self.assertNotIn("was not allowed to", self.text())
+
+
+class CursorLiveApprovals(BotTestCase):
+    """Cursor runs over ACP: it asks in the chat while it runs and Allow continues the
+    same run (no restart, no second session)."""
+
+    def test_cursor_asks_in_the_chat_and_continues_the_same_run(self):
+        self.activate("cursor")
+        self.ask("p-cu0", "echo: p-cu0")
+        first = self.calls("p-cu0")[-1]
+        self.say("[[scenario:block]] make it")
+        self.expect("touch probe.txt", timeout=10)
+        self.click("ap:", timeout=10)
+        self.expect("ran: touch probe.txt", timeout=15)
+        call = self.calls("scenario:block")[-1]
+        self.assertTrue(call.get("acp"))
+        self.assertEqual(call["session"], first["session"])
+        self.assertNotIn("was not allowed to", self.text())
 
 
 class DefaultAgent(BotTestCase):
@@ -230,3 +389,50 @@ def _alive(pid):
         import subprocess
         st = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
         return bool(st.stdout.strip()) and not st.stdout.strip().startswith("Z")
+
+
+class SecretCanary(BotTestCase):
+    """The bot token is a canary: after real flows (tasks, tools, approvals, errors) it must
+    not appear in anything the bot writes or hands to others."""
+
+    def test_bot_token_never_leaks(self):
+        from .harness import TOKEN
+        self.activate("claude")
+        self.ask("[[scenario:tool]] look", "The file looks fine.")
+        self.ask("[[scenario:secret]] show", "keep it safe")
+        self.say("[[scenario:perm]] push")
+        self.click("ap:", timeout=10)
+        self.expect("ran: git push origin main", timeout=15)
+        self.say("/diag")
+        self.expect("Audit log", timeout=15)
+        texts = [str(c["params"].get("text", "")) + str(c["params"].get("caption", ""))
+                 for c in self.tg.calls]
+        self.assertFalse([t for t in texts if TOKEN in t], "token in a message to Telegram")
+        for call in self.bot.agent_calls():
+            self.assertNotIn(TOKEN, json.dumps(call["argv"]), "token in agent argv")
+            self.assertFalse(call["sees_bot_token"], "token in agent environment")
+        with open(self.bot.env["TG_AGENT_LOG"], encoding="utf-8") as f:
+            self.assertNotIn(TOKEN, f.read(), "token in the audit log")
+        self.assertNotIn(TOKEN, self.bot.output(), "token in the bot's own output")
+
+
+class QuickButtons(BotTestCase):
+    """The persistent keyboard under the text field: labels act as commands, typed text
+    never does."""
+
+    def test_buttons_are_shown_and_act_as_commands(self):
+        self.activate("claude")
+        self.say("/start")
+        self.tg.wait_for(lambda: any((m["markup"] or {}).get("keyboard")
+                                     for m in self.tg.chat_messages(self.uid)), 10, "keyboard")
+        board = next(m["markup"] for m in self.tg.chat_messages(self.uid)
+                     if (m["markup"] or {}).get("keyboard"))
+        self.assertTrue(board["is_persistent"])
+        self.say("[[scenario:slow]] wait")
+        self.tg.wait_for(lambda: self.calls("scenario:slow"), 10, "slow agent start")
+        self.say("⏹ Stop")
+        self.expect("Interrupted")
+        self.assertFalse(self.calls("⏹ Stop"))              # never sent to the agent
+        self.say("🆕 New session")
+        self.expect("New")
+        self.assertFalse(self.calls("🆕 New session"))

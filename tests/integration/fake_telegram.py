@@ -8,11 +8,53 @@ The real bot process talks to it over HTTP (TG_AGENT_API_BASE). Tests push user 
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
 
+SPEC_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                         "contract", "bot_api_spec.json")
+
+
+def load_spec():
+    try:
+        with open(SPEC_PATH, encoding="utf-8") as f:
+            return json.load(f)["methods"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+
+_HTML_TAGS = {"b", "strong", "i", "em", "u", "ins", "s", "strike", "del", "code", "pre", "a",
+              "blockquote", "tg-spoiler", "span", "tg-emoji"}
+_TAG = re.compile(r"<(/?)([a-zA-Z-]+)([^>]*)>")
+
+
+def parse_html(text):
+    """What Telegram does with parse_mode=HTML: check the tags (only the supported ones,
+    properly nested) and return the plain text the user sees, or None for a 400."""
+    out, stack, pos = [], [], 0
+    for m in _TAG.finditer(text):
+        out.append(text[pos:m.start()])
+        pos = m.end()
+        closing, name = m.group(1) == "/", m.group(2).lower()
+        if name not in _HTML_TAGS:
+            return None
+        if closing:
+            if not stack or stack[-1] != name:
+                return None
+            stack.pop()
+        else:
+            stack.append(name)
+    out.append(text[pos:])
+    if stack or "<" in "".join(out):
+        return None
+    plain = "".join(out)
+    return (plain.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
+            .replace("&amp;", "&"))
 
 class FakeTelegram:
     def __init__(self, token="123:TEST"):
@@ -25,6 +67,13 @@ class FakeTelegram:
         self.messages = {}             # message_id -> {"chat_id", "text", "markup", "edits"}
         self.files = {}                # file_id -> (file_path, bytes) for getFile + download
         self.fail_next = {}            # method -> [status codes] to return before succeeding
+        # Strict like the real API: every call is checked against the official Bot API
+        # snapshot (tests/contract/bot_api_spec.json); a mismatch is answered with an error
+        # and recorded here so a test fails with the reason.
+        self.spec = load_spec()
+        self.violations = []
+        self.pushed_callbacks = []     # callback_query ids the "user" pressed
+        self.answered = {}             # callback_query id -> number of answerCallbackQuery
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.server.daemon_threads = True
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -73,10 +122,20 @@ class FakeTelegram:
             extra["media_group_id"] = media_group_id
         self._push({"message": self._msg(user_id, **extra)})
 
-    def push_callback(self, user_id, data, message_id):
+    def push_callback(self, user_id, data, message_id, strict=True):
+        """Press a button. `strict`: only a button the bot actually sent on that message
+        (as a real client can only press what it shows); pass False to simulate a forged or
+        stale callback on purpose."""
         msg = self.messages.get(message_id, {})
+        if strict:
+            buttons = [b.get("callback_data") for row in
+                       ((msg.get("markup") or {}).get("inline_keyboard") or []) for b in row]
+            if data not in buttons:
+                raise AssertionError(f"no button {data!r} on message {message_id}: {buttons}")
+        cid = f"cbq-{self.next_update_id}"
+        self.pushed_callbacks.append(cid)
         self._push({"callback_query": {
-            "id": f"cbq-{self.next_update_id}", "data": data,
+            "id": cid, "data": data,
             "from": {"id": user_id, "is_bot": False, "first_name": "Test"},
             "message": {"message_id": message_id, "chat": {"id": msg.get("chat_id", user_id),
                                                             "type": "private"},
@@ -140,6 +199,12 @@ class FakeTelegram:
                             self.end_headers()
                             self.wfile.write(data)
                             return
+                api = f"/bot{fake.token}/"
+                if self.path.startswith(api):          # Bot API calls work over GET too (getMe)
+                    method, _, query = self.path[len(api):].partition("?")
+                    params = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
+                    self._reply(*fake._dispatch(method, params))
+                    return
                 self.send_error(404)
 
             def do_POST(self):
@@ -155,7 +220,15 @@ class FakeTelegram:
                     params = _parse_multipart(body, ctype)
                 else:
                     params = {k: v[0] for k, v in urllib.parse.parse_qs(body.decode()).items()}
-                status, payload = fake._dispatch(method, params)
+                self._reply(*fake._dispatch(method, params))
+
+            def _reply(self, status, payload):
+                try:
+                    self._send_json(status, payload)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass                         # the bot gave up on this request (cancel, stop)
+
+            def _send_json(self, status, payload):
                 raw = json.dumps(payload).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
@@ -165,7 +238,29 @@ class FakeTelegram:
 
         return H
 
+    def check_contract(self, method, params):
+        """None if the call fits the Bot API snapshot, else the error description."""
+        if self.spec is None:
+            return None
+        if method not in self.spec:
+            return f"Not Found: method {method} does not exist in Bot API"
+        known = self.spec[method]
+        unknown = sorted(set(params) - set(known))
+        if unknown:
+            return f"Bad Request: unknown parameter(s) {unknown} for {method}"
+        missing = sorted(k for k, required in known.items() if required and k not in params)
+        if missing:
+            return f"Bad Request: missing required parameter(s) {missing} for {method}"
+        return None
+
     def _dispatch(self, method, params):
+        problem = self.check_contract(method, params)
+        if problem:
+            with self.cond:
+                self.calls.append({"method": method, "params": params, "t": time.monotonic()})
+                self.violations.append(problem)
+            code = 404 if problem.startswith("Not Found") else 400
+            return code, {"ok": False, "error_code": code, "description": problem}
         with self.cond:
             self.calls.append({"method": method, "params": params, "t": time.monotonic()})
             self.cond.notify_all()
@@ -180,7 +275,8 @@ class FakeTelegram:
             return 200, {"ok": True, "result": self._take_updates(params)}
         with self.cond:
             try:
-                return 200, self._apply(method, params)
+                body = self._apply(method, params)
+                return (200 if body.get("ok") else body.get("error_code", 400)), body
             finally:
                 self.cond.notify_all()
 
@@ -200,6 +296,11 @@ class FakeTelegram:
             chat_id = int(params.get("chat_id"))
             markup = params.get("reply_markup")
             text = params.get("text") or params.get("caption") or ""
+            if params.get("parse_mode") == "HTML":
+                text = parse_html(text)
+                if text is None:
+                    return {"ok": False, "error_code": 400,
+                            "description": "Bad Request: can't parse entities"}
             if method != "sendMessage":
                 doc = params.get("document") or params.get("photo") or {}
                 text = f"[document {doc.get('filename', '?')}] {text}".strip()
@@ -209,10 +310,30 @@ class FakeTelegram:
                                   "document": params.get("document")}
             return {"ok": True, "result": {"message_id": mid, "chat": {"id": chat_id},
                                            "date": int(time.time()), "text": text}}
+        if method == "answerCallbackQuery":
+            qid = params.get("callback_query_id")
+            self.answered[qid] = self.answered.get(qid, 0) + 1
+            if self.answered[qid] > 1:            # the real API refuses a second answer
+                return {"ok": False, "error_code": 400,
+                        "description": "Bad Request: query is too old and response timeout "
+                                       "expired or query ID is invalid"}
+            return {"ok": True, "result": True}
         if method == "editMessageText":
             m = self.messages.get(int(params.get("message_id") or 0))
             if not m:
                 return {"ok": False, "error_code": 400, "description": "message not found"}
+            new_markup = json.loads(params["reply_markup"]) if params.get("reply_markup") else None
+            if params.get("parse_mode") == "HTML":
+                params = dict(params, text=parse_html(params.get("text", "")))
+                if params["text"] is None:
+                    return {"ok": False, "error_code": 400,
+                            "description": "Bad Request: can't parse entities"}
+            if m["text"] == params.get("text", "") and \
+                    (m["markup"] or {"inline_keyboard": []}) == (new_markup or {"inline_keyboard": []}):
+                return {"ok": False, "error_code": 400, "description":
+                        "Bad Request: message is not modified: specified new message content "
+                        "and reply markup are exactly the same as a current content and reply "
+                        "markup of the message"}
             m["text"] = params.get("text", "")
             m["edits"] += 1
             if "reply_markup" in params:

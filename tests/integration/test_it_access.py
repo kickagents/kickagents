@@ -15,7 +15,7 @@ class Access(BotTestCase):
     def test_strangers_and_groups_get_no_reply(self):
         self.say("hello", uid=STRANGER)
         self.tg.push_text(self.uid, "/start", chat_type="group")
-        self.tg.push_callback(STRANGER, "bck:codex", 1)
+        self.tg.push_callback(STRANGER, "bck:codex", 1, strict=False)
         self.say("/whoami")                         # a later message proves the bot is alive
         self.expect("chat_id")
         self.assertEqual(self.text(STRANGER), "")

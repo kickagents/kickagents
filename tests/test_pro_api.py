@@ -22,7 +22,8 @@ class ProApiTests(unittest.TestCase):
                 self.assertTrue(callable(getattr(app.App, name, None)), name)
 
     def test_app_attributes_are_set_by_init(self):
-        src = open(app.__file__, encoding="utf-8").read()
+        with open(app.__file__, encoding="utf-8") as f:
+            src = f.read()
         for name in pro_api.APP_ATTRIBUTES:
             with self.subTest(name=name):
                 self.assertIn(f"self.{name} = ", src)

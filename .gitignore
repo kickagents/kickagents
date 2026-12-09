@@ -9,3 +9,5 @@ __pycache__/
 *.state.json
 .DS_Store
 pro/
+.coverage
+.coverage.*
