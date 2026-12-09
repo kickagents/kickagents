@@ -18,6 +18,18 @@ def _env_any(names, default=""):
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+
+def api_base():
+    """Bot API server root without a trailing slash (TG_AGENT_API_BASE: self-hosted / tests)."""
+    return (_env("TG_AGENT_API_BASE").strip() or "https://api.telegram.org").rstrip("/")
+
+
+def api_url(token):
+    """`<base>/bot<token>/`, or `<base>/bot<token>/test/` for a bot of Telegram's test
+    environment (TG_AGENT_API_TEST=1, used by the real-Telegram E2E tests)."""
+    test = "test/" if _env_bool("TG_AGENT_API_TEST", False) else ""
+    return f"{api_base()}/bot{token}/{test}"
+
 # Bot secrets that no child process needs. Removed from the bot's own environment right
 # after the config is read, so agent CLIs (and every command an agent runs) never see them.
 SECRET_ENV = ("TG_BOT_TOKEN", "TG_AGENT_SETUP_CODE")
@@ -63,6 +75,10 @@ class Config:
     menu_commands: tuple = field(default_factory=tuple)
     send_generated_files: bool = True
     redact_secrets: bool = True
+    approvals: bool = True          # Claude asks the owner in Telegram before gated tools
+    approval_timeout_sec: int = 600
+    progress: str = "card"          # "card" (one edited message per run) | "messages"
+    keyboard: bool = True           # quick buttons under the text field (TG_AGENT_KEYBOARD=0: off)
     sandbox: bool = False           # run Cursor/Codex inside their own OS sandbox
     license_file: str = ""          # where /license stores a Pro key (read by Pro)
     license_server: str = "https://license.kickagents.com"  # Pro download; "" = off
@@ -114,6 +130,11 @@ class Config:
             send_generated_files=_env_bool("TG_AGENT_SEND_FILES", True),
             redact_secrets=_env_bool("TG_AGENT_REDACT_SECRETS", True),
             sandbox=_env_bool("TG_AGENT_SANDBOX", False),
+            approvals=_env_bool("TG_AGENT_APPROVALS", True),
+            keyboard=_env_bool("TG_AGENT_KEYBOARD", True),
+            approval_timeout_sec=int(_env("TG_AGENT_APPROVAL_TIMEOUT_SEC") or 600),
+            progress=("messages" if _env("TG_AGENT_PROGRESS").strip().lower() == "messages"
+                      else "card"),
             license_server=(os.environ["KICKAGENTS_LICENSE_SERVER"].strip()
                             if "KICKAGENTS_LICENSE_SERVER" in os.environ
                             else "https://license.kickagents.com"),
@@ -123,8 +144,8 @@ class Config:
             secrets_path=os.path.expanduser(_env("TG_AGENT_SECRETS_FILE") or DEFAULT_SECRETS),
             setup_code=_env("TG_AGENT_SETUP_CODE").strip(),
         )
-        cfg.api_base = (_env("TG_AGENT_API_BASE").strip() or "https://api.telegram.org").rstrip("/")
-        cfg.api = f"{cfg.api_base}/bot{token}/"
+        cfg.api_base = api_base()
+        cfg.api = api_url(token)
         return cfg
 
 
@@ -189,7 +210,7 @@ def _parse_menu_commands(raw):
     allowed = {
         "project", "cd", "pwd", "ls", "cat", "new", "resume", "model",
         "claude", "cursor", "codex", "cancel", "bg", "login", "stop", "limits", "whoami", "help",
-        "setup", "diag",
+        "setup", "diag", "menu", "license",
     }
     commands = []
     for item in raw.replace(",", " ").replace(";", " ").split():

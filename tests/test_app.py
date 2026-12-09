@@ -29,7 +29,7 @@ class FakeTG:
     def send(self, chat_id, text):
         self.sent.append((chat_id, text))
 
-    def send_markup(self, chat_id, text, markup):
+    def send_markup(self, chat_id, text, markup, html=False):
         self.markup.append((chat_id, text, markup))
 
     def answer_cbq(self, cbq_id, text=None):
@@ -38,7 +38,7 @@ class FakeTG:
     def set_menu(self, chat_id, commands):
         self.menus.append((chat_id, commands))
 
-    def edit_message(self, chat_id, message_id, text, markup=None):
+    def edit_message(self, chat_id, message_id, text, markup=None, html=False):
         self.edits.append((chat_id, message_id, text, markup))
         return True
 
@@ -149,22 +149,44 @@ class ProjectActionTests(unittest.TestCase):
         self.assertFalse(bot.tg.deleted)
         self.assertTrue(any("Codex activated" in text for _cid, text in bot.tg.sent))
 
-    def test_inactive_message_in_selected_project_shows_actions(self):
+    def test_inactive_message_in_selected_project_starts_a_session_and_runs(self):
         with tempfile.TemporaryDirectory() as d:
             repo = os.path.join(d, "repo")
             os.mkdir(repo)
             c = cfg((Project("repo", os.path.realpath(repo)),), default_backend="codex")
             bot = fake_app(c)
+            ran = []
+            bot._deliver = lambda chat_id, st, uid, text, metas: ran.append(text)
 
             bot.handle_message({"chat": {"id": 1, "type": "private"},
                                 "from": {"id": 1},
                                 "text": "do the task"})
 
-            _chat_id, text, markup = bot.tg.markup[-1]
-            labels = [button["text"] for button in markup["inline_keyboard"][0]]
-            self.assertEqual(labels, ["new"])          # resume (history) is Pro
-            self.assertIn("selected project", text)
-            self.assertNotIn("pick a project", text)
+            self.assertEqual(ran, ["do the task"])               # no "tap new and resend"
+            self.assertTrue(bot.store.get(1).active)
+            self.assertIn("new session", bot.tg.sent[-1][1])
+
+    def test_inactive_message_without_agent_is_kept_until_the_agent_is_picked(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = os.path.join(d, "repo")
+            os.mkdir(repo)
+            bot = fake_app(cfg((Project("repo", os.path.realpath(repo)),)))
+            ran = []
+            bot._deliver = lambda chat_id, st, uid, text, metas: ran.append(text)
+            bot.handle_message({"chat": {"id": 1, "type": "private"}, "from": {"id": 1},
+                                "text": "fix the tests"})
+            self.assertEqual(ran, [])
+            text, markup = bot.tg.markup[-1][1], bot.tg.markup[-1][2]
+            self.assertIn("Task saved", text)
+            data = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
+            self.assertIn("h:a:claude", data)
+            bot.handle_callback({"id": "q", "from": {"id": 1}, "data": "h:a:claude",
+                                 "message": {"message_id": 5, "chat": {"id": 1}}})
+            for t in list(threading.enumerate()):
+                if t.name != "MainThread" and t.daemon:
+                    t.join(1)
+            self.assertEqual(ran, ["fix the tests"])
+            self.assertIsNone(bot.store.get(1).pending_prompt)
 
     def test_agent_command_in_project_mode_shows_project_actions(self):
         with tempfile.TemporaryDirectory() as d:
@@ -212,10 +234,7 @@ class MenuTests(unittest.TestCase):
             bot.set_menu_for(1, st)
 
             commands = [item["command"] for _chat_id, menu in bot.tg.menus for item in menu]
-            self.assertEqual(commands, [
-                "project", "new", "cancel", "stop", "whoami", "help", "setup", "diag",
-                "claude", "cursor", "codex",
-            ])
+            self.assertEqual(commands, ["menu", "new", "cancel", "project", "diag", "license", "help"])
 
     def test_project_mode_active_menu_displays_all_help_commands(self):
         with tempfile.TemporaryDirectory() as d:
@@ -230,10 +249,7 @@ class MenuTests(unittest.TestCase):
             bot.set_menu_for(1, st)
 
             commands = [item["command"] for _chat_id, menu in bot.tg.menus for item in menu]
-            self.assertEqual(commands, [
-                "project", "new", "cancel", "stop", "whoami", "help", "setup", "diag",
-                "claude", "cursor", "codex",
-            ])
+            self.assertEqual(commands, ["menu", "new", "cancel", "project", "diag", "license", "help"])
 
     def test_empty_menu_commands_displays_complete_default_menu(self):
         c = cfg(menu_commands=())
@@ -243,10 +259,7 @@ class MenuTests(unittest.TestCase):
         bot.set_menu_for(1, st)
 
         commands = [item["command"] for _chat_id, menu in bot.tg.menus for item in menu]
-        self.assertEqual(commands, [
-            "project", "new", "cancel", "stop", "whoami", "help", "setup", "diag",
-            "claude", "cursor", "codex",
-        ])
+        self.assertEqual(commands, ["menu", "new", "cancel", "project", "diag", "license", "help"])
 
     def test_menu_commands_config_controls_display_order(self):
         c = cfg(menu_commands=("project", "ls", "cat", "help"))
@@ -527,7 +540,7 @@ class EditionLimitTests(unittest.TestCase):
 class FreeEditionRecoveryTests(unittest.TestCase):
     """Without Pro the bot explains what to do; it never offers Pro-only buttons."""
 
-    def test_limit_notice_names_the_reset_and_mentions_pro(self):
+    def test_limit_notice_names_the_reset_without_upselling(self):
         bot = fake_app(cfg())
         st = bot.store.get(1)
         st.limit_reset_epoch = time.time() + 3600
@@ -535,7 +548,7 @@ class FreeEditionRecoveryTests(unittest.TestCase):
         text = bot.tg.sent[-1][1]
         self.assertIn("Usage limit reached", text)
         self.assertIn("resets in", text)
-        self.assertIn("Pro continues automatically", text)
+        self.assertNotIn("Pro", text)                # no upsell inside an error
         self.assertEqual(bot.tg.markup, [])
 
     def test_login_notice_tells_the_cli_command(self):

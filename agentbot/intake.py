@@ -5,9 +5,9 @@ import os
 import threading
 import time
 
-from . import backends, diag
+from . import backends, diag, keyboard, navigation, ui
 from .agent import run_stream
-from .telegram import Telegram
+from .telegram import Telegram, send_quiet
 
 
 UPLOAD_KEEP_DAYS = 14       # files you sent the bot are deleted after this many days
@@ -73,6 +73,11 @@ class IntakeMixin:
             wiz.remind(chat_id)                      # setup mode: no agent runs yet
             return
 
+        if att_meta is None and keyboard.command_for(self, text):
+            text = keyboard.command_for(self, text)  # a quick button under the text field
+        elif att_meta is None and text and not text.startswith("/"):
+            keyboard.ensure(self, chat_id, st)       # first task: show the quick buttons
+
         # plain-text-only paths (commands / resume picker) don't apply to attachments
         st.incoming_message_id = msg.get("message_id") or 0
         if att_meta is None and text and not text.startswith("/") and \
@@ -93,11 +98,11 @@ class IntakeMixin:
         if att_meta and msg.get("media_group_id"):   # part of an album -> batch it
             self._buffer_album(chat_id, user_id, msg["media_group_id"], att_meta, text)
             return
-        if not st.active:
-            self._send_inactive_hint(chat_id, st)
-            return
         if not text and att_meta is None:
             self.tg.send(chat_id, "Send text, or a file/photo, to the agent.")
+            return
+        if not st.active and not self._start_or_hold(chat_id, st, user_id, text,
+                                                     [att_meta] if att_meta else []):
             return
         if not self._claim(chat_id, st):
             return
@@ -151,8 +156,7 @@ class IntakeMixin:
         if len(text) > self.cfg.max_prompt_len:
             self.tg.send(chat_id, f"⛔ Message too long (>{self.cfg.max_prompt_len}).")
             return
-        if not st.active:
-            self._send_inactive_hint(chat_id, st)
+        if not st.active and not self._start_or_hold(chat_id, st, burst["user_id"], text, []):
             return
         if not self._claim(chat_id, st):
             return
@@ -168,12 +172,58 @@ class IntakeMixin:
             return
         chat_id = key[0]
         st = self.store.get(chat_id)
-        if not st.active:
-            self._send_inactive_hint(chat_id, st)
+        if not st.active and not self._start_or_hold(chat_id, st, alb["user_id"], alb["text"],
+                                                     alb["metas"]):
             return
         if not self._claim(chat_id, st):
             return
         self._deliver(chat_id, st, alb["user_id"], alb["text"], alb["metas"])
+
+    # -- a task sent while no agent is active: start one, or keep the task until the
+    #    missing choice (project / agent) is made, then run it without retyping
+    def _ready_to_start(self, chat_id, st):
+        """'' if a new session can start right now, else 'prj' or 'agt' (what is missing)."""
+        self._apply_default_backend(st)
+        if self.cfg.restrict_to_project and not navigation.project_for_path(self.cfg, st.cwd):
+            return "prj"
+        if not st.backend_chosen or not self._agent_allowed(0, st, st.backend, quiet=True):
+            return "agt"
+        return ""
+
+    def _start_quietly(self, chat_id, st):
+        st.active, st.session, st.pending_action = True, None, ""
+        st.gen += 1
+        self.set_menu_for(chat_id, st)
+        self.persist.save_chat(chat_id, st)
+        project = navigation.project_for_path(self.cfg, st.cwd)
+        where = project.name if project else st.cwd
+        send_quiet(self.tg, chat_id, f"▶️ {ui.AGENT_LABELS.get(st.backend, st.backend)} · "
+                                     f"{where} · new session")
+
+    def _start_or_hold(self, chat_id, st, user_id, text, metas):
+        """True if the agent is now active and the task can run; otherwise the task is kept
+        in `st.pending_prompt` and the missing picker is shown."""
+        missing = self._ready_to_start(chat_id, st)
+        if not missing:
+            self._start_quietly(chat_id, st)
+            return True
+        st.pending_prompt = {"user_id": user_id, "text": text, "metas": list(metas)}
+        what = "a project" if missing == "prj" else "the agent"
+        ui.send(self, chat_id, st, missing, f"📝 Task saved. Pick {what} and it runs right away.")
+        return False
+
+    def run_pending_prompt(self, chat_id, st):
+        """Run a task kept by `_start_or_hold` once the missing choice is made."""
+        pending = st.pending_prompt
+        if not pending or self._ready_to_start(chat_id, st):
+            return False
+        st.pending_prompt = None
+        self._start_quietly(chat_id, st)
+        if not self._claim(chat_id, st):
+            return True
+        args = (chat_id, st, pending["user_id"], pending["text"], pending["metas"])
+        threading.Thread(target=self._deliver, args=args, daemon=True).start()
+        return True
 
     def _claim(self, chat_id, st):
         """Mark the chat busy in one step, before slow work (downloads). The poll loop and the
@@ -256,7 +306,8 @@ class IntakeMixin:
                 st.cancelled = False
             st.running = True
         self.persist.inflight_set(chat_id, text)
-        self.tg.send(chat_id, f"🤔 thinking… ({st.backend}; streaming; /cancel to stop)")
+        if getattr(self.cfg, "progress", "card") != "card":      # the card says it instead
+            self.tg.send(chat_id, f"🤔 thinking… ({st.backend}; streaming; /cancel to stop)")
         threading.Thread(target=self._work,
                          args=(chat_id, st, user_id, prompt, text, backend, cwd, session, gen),
                          daemon=True).start()

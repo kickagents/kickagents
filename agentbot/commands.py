@@ -2,8 +2,11 @@
 
 import os
 import threading
+import time
 
-from . import backends, diag, hooks, navigation, pro_download, wizard
+DOUBLE_TAP_SEC = 1.5
+
+from . import approvals, backends, diag, hooks, keyboard, navigation, pro_download, ui, wizard
 from .menus import HELP
 
 
@@ -14,6 +17,8 @@ class CommandsMixin:
         def work():
             try:
                 self.tg.send(chat_id, diag.report(self))
+                self.tg.send_markup(chat_id, "Anything else?",
+                                    {"inline_keyboard": [[ui._btn("🏠 Menu", "h:home")]]})
             except Exception as e:  # noqa: BLE001
                 self.tg.send(chat_id, f"⚠️ /diag failed: {e}")
         threading.Thread(target=work, daemon=True, name="diag").start()
@@ -113,20 +118,6 @@ class CommandsMixin:
             agent = "choose once when needed"
         return f"{action}\n📁 {title}\n{st.cwd}\nAgent: {agent}"
 
-    def _send_inactive_hint(self, chat_id, st):
-        if self.cfg.projects:
-            if navigation.project_for_path(self.cfg, st.cwd):
-                self._send_project_actions(
-                    chat_id, st,
-                    "ℹ️ No agent active for the selected project. "
-                    "Tap new or resume, then send the task again.",
-                )
-            else:
-                self.tg.send(chat_id, "ℹ️ No agent active. Use /project and pick a project.")
-        else:
-            self.tg.send(chat_id, "ℹ️ No agent active. Use /claude, /cursor or /codex "
-                                  "to start in the current directory.")
-
     def _ensure_backend_choice(self, chat_id, st, pending_action):
         self._apply_default_backend(st)
         if st.backend_chosen:
@@ -188,11 +179,16 @@ class CommandsMixin:
             self._send_diag(chat_id)
         elif cmd == "/license":                      # Pro inactive (Pro has its own)
             self._license_command(chat_id, arg)
-        elif cmd in ("/start", "/help"):
+        elif cmd in ("/start", "/menu"):
             self.set_menu_for(chat_id, st)
-            self.tg.send(chat_id, self._help_text())
+            keyboard.ensure(self, chat_id, st, force=cmd == "/start")
+            ui.send(self, chat_id, st, "home")
+        elif cmd == "/help":
+            self.set_menu_for(chat_id, st)
+            self.tg.send_markup(chat_id, self._help_text(),
+                                {"inline_keyboard": [[ui._btn("🏠 Menu", "h:home")]]})
         elif cmd in ("/project", "/projects"):
-            navigation.send_projects(self.tg, self.cfg, st, chat_id)
+            ui.send(self, chat_id, st, "prj")
         elif cmd in ("/claude", "/cursor", "/codex"):
             if not self._agent_allowed(chat_id, st, cmd[1:]):
                 return True
@@ -248,8 +244,35 @@ class CommandsMixin:
             return
         st = self.store.get(chat_id)
         self._ensure_allowed_state(chat_id, st)
+        message_id = (cbq.get("message") or {}).get("message_id")
+        now = time.monotonic()
+        last = st.last_tap
+        st.last_tap = (message_id, data, now)
+        if last and last[:2] == (message_id, data) and now - last[2] < DOUBLE_TAP_SEC:
+            self.tg.answer_cbq(cbq_id)                        # a double tap: act once
+            return
         if data.startswith("wz:"):                            # setup wizard
             self.wiz().on_callback(cbq, chat_id, data)
+            return
+        if data.startswith(ui.PREFIX):                        # home panel
+            ui.on_callback(self, cbq, chat_id, st, data)
+            return
+        if data.startswith("ap:"):                            # Allow / Deny a tool call
+            if approvals.BROKER is not None:
+                approvals.BROKER.on_callback(cbq, chat_id, data)
+            else:
+                self.tg.answer_cbq(cbq_id, "This request has already been answered")
+            return
+        if data.startswith("ab:"):                            # Cursor/Codex: allow + continue
+            self._allow_blocked(cbq, chat_id, st, data)
+            return
+        if data.startswith("r:stop:"):                        # Stop on a progress card
+            if st.running and data == f"r:stop:{st.gen}":
+                self._cancel_running(st)
+                self.hooks.emit("cancel", self, chat_id, st)
+                self.tg.answer_cbq(cbq_id, "Stopping…")
+            else:
+                self.tg.answer_cbq(cbq_id, "This task has already ended")
             return
         for prefix, fn in self.hooks.callbacks.items():      # Pro buttons
             if data.startswith(prefix):
@@ -267,8 +290,9 @@ class CommandsMixin:
                 text, markup = self._project_actions_payload(st)
                 if not self._edit_callback_message(cbq, text, markup):
                     self._send_project_actions(chat_id, st)
-            else:
-                self.tg.answer_cbq(cbq_id, "Project is not available")
+            else:                                 # a button from before a restart
+                self.tg.answer_cbq(cbq_id, "This menu is outdated")
+                ui.show(self, cbq, chat_id, st, "prj")
         elif data.startswith("act:"):
             action = data[4:]
             self.tg.answer_cbq(cbq_id)
@@ -295,15 +319,48 @@ class CommandsMixin:
             self.persist.save_chat(chat_id, st)
             self.tg.answer_cbq(cbq_id, f"Agent: {backend_name.capitalize()}")
             self._edit_callback_message(cbq, f"Agent: {backend_name.capitalize()}")
-            self._continue_pending_action(chat_id, st)
+            if not self.run_pending_prompt(chat_id, st):
+                self._continue_pending_action(chat_id, st)
         else:
             self.tg.answer_cbq(cbq_id)
 
-    def _edit_callback_message(self, cbq, text, markup=None):
+    def _allow_blocked(self, cbq, chat_id, st, data):
+        cbq_id = cbq.get("id")
+        _, gen, choice = (data.split(":") + ["", ""])[:3]
+        actions = list(st.blocked_actions)
+        msg_text = (cbq.get("message") or {}).get("text") or "🔐"
+        if gen != str(st.gen) or not actions:
+            self.tg.answer_cbq(cbq_id, "This request has expired")
+            self._edit_callback_message(cbq, msg_text + "\n\n(expired)")
+            return
+        if choice != "y":
+            st.blocked_actions = []
+            self.tg.answer_cbq(cbq_id, "Skipped")
+            self._edit_callback_message(cbq, msg_text.split("\n\nAllow and continue")[0]
+                                        + "\n\n❌ Skipped")
+            return
+        if not self._claim(chat_id, st):
+            self.tg.answer_cbq(cbq_id, "A task is running: try again when it ends")
+            return
+        st.blocked_actions = []
+        st.allow_all_once = True
+        self.tg.answer_cbq(cbq_id, "Allowed: continuing")
+        self._edit_callback_message(cbq, msg_text.split("\n\nAllow and continue")[0]
+                                    + "\n\n✅ Allowed: continuing")
+        prompt = ("The owner approved the actions that were not allowed before:\n"
+                  + "\n".join(f"- {a}" for a in actions)
+                  + "\nRun them now and continue the task.")
+        user_id = (cbq.get("from") or {}).get("id")
+        threading.Thread(target=self._deliver, args=(chat_id, st, user_id, prompt, []),
+                         daemon=True).start()
+
+    def _edit_callback_message(self, cbq, text, markup=None, html=False):
         msg = cbq.get("message") or {}
         chat_id = msg.get("chat", {}).get("id")
         message_id = msg.get("message_id")
         if chat_id and message_id:
+            if html:
+                return self.tg.edit_message(chat_id, message_id, text, markup, html=True)
             return self.tg.edit_message(chat_id, message_id, text, markup)
         return False
 
@@ -313,12 +370,14 @@ class CommandsMixin:
                           "login from the phone, all agents, model picker, session history."
         return HELP + "\n\n**Pro**\n" + "\n".join(self.hooks.help_lines)
 
-    def _agent_allowed(self, chat_id, st, name):
+    def _agent_allowed(self, chat_id, st, name, quiet=False):
         """Free edition: one agent per chat, the configured default or the first one
-        picked. Switching to another agent is Pro."""
+        picked. Switching to another agent is Pro. `quiet`: only answer, send nothing."""
         current = self.cfg.default_backend or (st.backend if st.backend_chosen else "")
         if not current or name == current or self.hooks.allows("agents", 2):
             return True
+        if quiet:
+            return False
         self.tg.send(chat_id, f"🔒 The free edition uses one agent: {current.capitalize()}. "
                               "Switching agents is Pro. To use another agent for good, set "
                               f"TG_AGENT_DEFAULT_AGENT={name} and restart the bot.")

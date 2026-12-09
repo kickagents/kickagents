@@ -1,0 +1,347 @@
+"""Button-driven home panel: one message the bot edits in place (projects, agent, session,
+settings, diagnostics, help, Pro). Typed commands keep working as shortcuts.
+
+Every screen is a pure function of the app state that returns (text, markup), so it can be
+redrawn at any time: after a restart, after a stale tap, in tests. Callback data uses the
+`h:` namespace and stays well under Telegram's 64-byte limit; projects are referred to by
+their index in the configured allowlist plus a short fingerprint of the path, never by the
+path itself, so the buttons survive restarts and a changed list is detected.
+"""
+
+import dataclasses
+import os
+import zlib
+
+from . import backends, envfile, navigation, wizard
+
+PREFIX = "h:"
+MAX_CALLBACK_BYTES = 64
+AGENT_LABELS = {name: label for name, label, _ in wizard.AGENTS}
+# Pro commands the panel may open (each one sends its own message)
+PAGE_SIZE = 8                     # projects per page (Telegram guidance: short menus)
+PRO_SHORTCUTS = (("model", "🧠 Model"), ("limits", "📊 Limits"), ("bg", "🌙 Background task"),
+                 ("cd", "📂 Folders"), ("ls", "🗂 Files"))
+
+
+def fingerprint(path):
+    return format(zlib.crc32(path.encode("utf-8")) & 0xFFFF, "04x")
+
+
+def _btn(text, data):
+    assert len(data.encode("utf-8")) <= MAX_CALLBACK_BYTES, data
+    return {"text": text, "callback_data": data}
+
+
+def _project_title(app, st):
+    project = navigation.project_for_path(app.cfg, st.cwd)
+    if project:
+        return project.name
+    return os.path.basename(st.cwd.rstrip("/")) or st.cwd
+
+
+def _agent_name(app, st):
+    if app.cfg.default_backend or st.backend_chosen:
+        return AGENT_LABELS.get(st.backend, st.backend.capitalize())
+    return ""
+
+
+def home(app, st, note=""):
+    """The home panel: where am I, what runs, and one tap to everything else."""
+    agent = _agent_name(app, st)
+    if st.running:
+        status = "⏳ working on a task"
+    elif st.active:
+        status = "🟢 ready: send a task" + (" (continues the session)" if st.session else "")
+    else:
+        status = "⚪ idle: send a task to start"
+    lines = ["🏠 kickagents"]
+    if note:
+        lines = [note, ""] + lines
+    lines += [f"📁 {_project_title(app, st)}", f"🤖 {agent or 'agent not chosen yet'}", status]
+    rows = []
+    if st.running:
+        rows.append([_btn("⏹ Stop the task", "h:cancel")])
+    rows.append([_btn(f"📁 {_project_title(app, st)}", "h:prj"),
+                 _btn(f"🤖 {agent or 'Agent'}", "h:agt")])
+    if "/cd" in app.hooks.commands:
+        rows.append([_btn("📂 Folders", "h:cmd:cd"), _btn("🗂 Files", "h:cmd:ls")])
+    else:
+        rows.append([_btn("📂 Folders 🔒", "h:pro")])
+    resume = ("↩️ Resume", "h:res") if "/resume" in app.hooks.commands else ("↩️ Resume 🔒", "h:pro")
+    rows.append([_btn("🆕 New session", "h:new"), _btn(*resume)])
+    rows.append([_btn("⚙️ Settings", "h:set"), _btn("🩺 Diagnostics", "h:diag")])
+    rows.append([_btn("❓ Help", "h:help")])
+    return "\n".join(lines), {"inline_keyboard": rows}
+
+
+def back_row():
+    return [_btn("⬅️ Back", "h:home")]
+
+
+def projects(app, st, note=""):
+    current = navigation.project_for_path(app.cfg, st.cwd)
+    items = list(enumerate(app.cfg.projects))
+    pages = max(1, (len(items) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = getattr(st, "ui_page", None)
+    if page is None:                              # open on the page of the current project
+        idx = next((i for i, p in items if current and p.path == current.path), 0)
+        page = idx // PAGE_SIZE
+    page = min(max(int(page), 0), pages - 1)
+    rows = []
+    for i, p in items[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]:
+        mark = "✅ " if current and current.path == p.path else ""
+        rows.append([_btn(mark + p.name, f"h:p:{i}:{fingerprint(p.path)}")])
+    if pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(_btn("◀️", f"h:pg:{page - 1}"))
+        nav.append(_btn(f"{page + 1} / {pages}", "h:prj"))
+        if page < pages - 1:
+            nav.append(_btn("▶️", f"h:pg:{page + 1}"))
+        rows.append(nav)
+    if getattr(app, "_project_notice", "") and app.hooks.edition == "free":
+        rows.append([_btn("🔒 More projects with Pro", "h:pro")])
+    if "/cd" in app.hooks.commands:
+        rows.append([_btn("📂 Browse folders", "h:cmd:cd")])
+    rows.append([_btn("➕ Add or remove projects", "h:setup")])
+    rows.append(back_row())
+    text = "📁 Choose a project" if app.cfg.projects else "📁 No projects yet."
+    if not app.cfg.restrict_to_project:
+        text += "\n🧭 All folders are open: 📂 Browse folders goes anywhere."
+    if note:
+        text = f"{note}\n\n{text}"
+    return text, {"inline_keyboard": rows}
+
+
+def agents(app, st, note=""):
+    found = {name for name, _, _ in wizard.find_agents(app.cfg)}
+    current = st.backend if (app.cfg.default_backend or st.backend_chosen) else ""
+    rows = []
+    for name, label, _ in wizard.AGENTS:
+        mark = "✅ " if name == current else ""
+        tail = "" if name in found else " (not installed)"
+        rows.append([_btn(f"{mark}{label}{tail}", f"h:a:{name}")])
+    rows.append(back_row())
+    text = "🤖 Choose the agent"
+    if app.hooks.edition == "free":
+        text += "\nThe free edition uses one agent; Pro switches between all of them."
+    if note:
+        text = f"{note}\n\n{text}"
+    return text, {"inline_keyboard": rows}
+
+
+def settings(app, st):
+    rows = [[_btn("📁 Projects", "h:prj"), _btn("🤖 Agent", "h:agt")]]
+    pro = [_btn(label, f"h:cmd:{cmd}") for cmd, label in PRO_SHORTCUTS[:3]
+           if "/" + cmd in app.hooks.commands]
+    for i in range(0, len(pro), 2):
+        rows.append(pro[i:i + 2])
+    free = not app.cfg.restrict_to_project
+    rows.append([_btn(f"🧭 All folders: {'on' if free else 'off'}", "h:nav")])
+    rows.append([_btn("🔁 Run setup again", "h:setup")])
+    rows.append([_btn("🔑 License" if app.hooks.edition == "pro" else "⭐ Pro", "h:pro")])
+    rows.append(back_row())
+    return f"⚙️ Settings\nEdition: {app.hooks.edition}", {"inline_keyboard": rows}
+
+
+def navigation_screen(app, st, note=""):
+    """Projects only (safe default) or every folder (free navigation, Pro)."""
+    free = not app.cfg.restrict_to_project
+    names = ", ".join(p.name for p in app.cfg.projects) or "none yet"
+    text = ("🧭 Where the agent may work\n\n"
+            f"Now: {'every folder on this computer' if free else 'only your projects'}.\n"
+            f"Projects: {names}\n\n"
+            "• Projects only: the bot starts agents only in the folders you picked.\n"
+            "• All folders: 📂 Folders and /cd go anywhere your user can, including "
+            "/cd .. to go up. An agent started there can read and change files there.")
+    if note:
+        text = f"{note}\n\n{text}"
+    if not app.hooks.allows("free_navigation", 1):
+        rows = [[_btn("🧭 All folders 🔒 Pro", "h:pro")], back_row()]
+    elif free:
+        rows = [[_btn("📁 Projects only", "h:nav:off")], back_row()]
+    else:
+        rows = [[_btn("🧭 Open all folders", "h:nav:on")], back_row()]
+    return text, {"inline_keyboard": rows}
+
+
+def set_free_navigation(app, on):
+    """Turn whole-disk navigation on or off now and save it to secrets.env."""
+    path = app.cfg.secrets_path
+    saved = False
+    if path:
+        try:
+            envfile.set_vars(path, {"TG_AGENT_FREE_NAVIGATION": "1" if on else None,
+                                    "TG_AGENT_RESTRICT_TO_PROJECT": None})
+            saved = True
+        except OSError as e:
+            print(f"[warn] free navigation: cannot write {path}: {e}", flush=True)
+    app.cfg = dataclasses.replace(app.cfg, restrict_to_project=not on)
+    for chat_id, st in app.store.items():
+        if not on and not navigation.is_allowed_path(app.cfg, st.cwd):
+            app._cancel_running(st)
+            navigation.enter_dir(st, app.cfg.start_dir)     # back inside a project
+            app.persist.save_chat(chat_id, st)
+    app.audit(event="free_navigation", on=bool(on))
+    return saved
+
+
+def help_screen(app, st):
+    text = ("❓ How it works\n\n"
+            "Pick a project and an agent here, then just type the task as a message. "
+            "The agent runs on your computer in that project and reports back in this chat.\n\n"
+            "• Every message continues the current session; 🆕 New session starts fresh.\n"
+            "• Send files or photos: the agent gets them with your message.\n"
+            "• 📂 Folders (Pro) browses any folder you allow; ⚙️ Settings → 🧭 opens all "
+            "folders.\n"
+            "• Shortcuts: /menu, /new, /cancel, /project, /cd, /diag, /help.")
+    return text, {"inline_keyboard": [back_row()]}
+
+
+def pro_screen(app, st):
+    if app.hooks.edition == "pro":
+        status = getattr(app, "pro_status", "") or "Pro is on."
+        return f"🔑 {status}", {"inline_keyboard": [back_row()]}
+    text = ("⭐ Pro adds: all agents with switching, session history (resume), model choice, "
+            "background tasks, auto-continue after usage limits, login from the phone, "
+            "unlimited projects and file browsing.\n\n"
+            f"Get a key from @{wizard.STORE_BOT}, then send it here as /license <key>.")
+    rows = list(wizard.pro_offer_markup()["inline_keyboard"]) + [back_row()]
+    return text, {"inline_keyboard": rows}
+
+
+SCREENS = {"home": home, "prj": projects, "agt": agents, "set": settings,
+           "help": help_screen, "pro": pro_screen, "nav": navigation_screen}
+
+
+def render(app, st, screen, note=""):
+    fn = SCREENS[screen]
+    return fn(app, st, note) if note and fn in (home, projects, agents, navigation_screen) \
+        else fn(app, st)
+
+
+def send(app, chat_id, st, screen="home", note=""):
+    text, markup = render(app, st, screen, note)
+    app.tg.send_markup(chat_id, text, markup)
+
+
+def show(app, cbq, chat_id, st, screen="home", note=""):
+    """Redraw the tapped message as `screen`; send a new one if it cannot be edited."""
+    text, markup = render(app, st, screen, note)
+    if not app._edit_callback_message(cbq, text, markup):
+        app.tg.send_markup(chat_id, text, markup)
+
+
+def project_from_callback(app, data):
+    """`h:p:<index>:<fingerprint>` -> Project, or None if the list changed since."""
+    try:
+        _, _, idx, fp = data.split(":", 3)
+        project = app.cfg.projects[int(idx)]
+    except (ValueError, IndexError):
+        return None
+    if fingerprint(project.path) != fp or not os.path.isdir(project.path):
+        return None
+    return project
+
+
+def on_callback(app, cbq, chat_id, st, data):
+    """Handle an `h:` button. Always answers the callback query exactly once."""
+    cbq_id = cbq.get("id")
+    action = data[len(PREFIX):]
+    toast = None
+    try:
+        if action in SCREENS:
+            if action == "prj":
+                st.ui_page = None                 # back to the current project's page
+            show(app, cbq, chat_id, st, action)
+        elif action.startswith("pg:"):
+            try:
+                st.ui_page = int(action[3:])
+            except ValueError:
+                st.ui_page = None
+            show(app, cbq, chat_id, st, "prj")
+        elif action.startswith("p:"):
+            project = project_from_callback(app, data)
+            if project is None:
+                toast = "The project list changed"
+                show(app, cbq, chat_id, st, "prj")
+                return
+            if os.path.realpath(st.cwd) != project.path:
+                app._cancel_running(st)
+                navigation.enter_dir(st, project.path)
+                app.set_menu_for(chat_id, st)
+                app.persist.save_chat(chat_id, st)
+            toast = project.name
+            if app.run_pending_prompt(chat_id, st):
+                show(app, cbq, chat_id, st, "home")
+                return
+            show(app, cbq, chat_id, st, "home")
+        elif action.startswith("a:"):
+            name = action[2:]
+            if name not in AGENT_LABELS:
+                toast = "Unknown agent"
+                return
+            if not app._agent_allowed(chat_id, st, name, quiet=True):
+                toast = "Switching agents is Pro"
+                show(app, cbq, chat_id, st, "pro")
+                return
+            if name != st.backend or not st.backend_chosen:
+                app._cancel_running(st)
+                st.backend, st.backend_chosen = name, True
+                st.active, st.session = False, None
+                st.gen += 1
+                app.set_menu_for(chat_id, st)
+                app.persist.save_chat(chat_id, st)
+            toast = AGENT_LABELS[name]
+            app.run_pending_prompt(chat_id, st)
+            show(app, cbq, chat_id, st, "home")
+        elif action == "new":
+            if not app._ensure_backend_choice(chat_id, st, "new"):
+                return
+            app._cancel_running(st)
+            st.active, st.session = True, None
+            st.gen += 1
+            app.set_menu_for(chat_id, st)
+            app.persist.save_chat(chat_id, st)
+            toast = "New session"
+            show(app, cbq, chat_id, st, "home", "🆕 New session: send the task.")
+        elif action == "res":
+            toast = "Session history"
+            app._start_resume_action(chat_id, st)
+        elif action == "cancel":
+            if st.running:
+                app._cancel_running(st)
+                toast = "Stopping the task"
+            else:
+                toast = "Nothing is running"
+            show(app, cbq, chat_id, st, "home")
+        elif action == "diag":
+            toast = "Collecting the report..."
+            app._send_diag(chat_id)
+        elif action == "setup":
+            app._cancel_running(st)
+            st.active = False
+            app.wiz().start(chat_id)
+        elif action in ("nav:on", "nav:off"):
+            on = action == "nav:on"
+            if on and not app.hooks.allows("free_navigation", 1):
+                toast = "This is a Pro feature"
+                show(app, cbq, chat_id, st, "pro")
+                return
+            saved = set_free_navigation(app, on)
+            app.set_menu_for(chat_id, st)
+            toast = "All folders are open" if on else "Projects only"
+            note = "" if saved else "⚠️ Not saved to secrets.env: lasts until a restart."
+            show(app, cbq, chat_id, st, "nav", note)
+        elif action.startswith("cmd:"):
+            cmd = app.hooks.commands.get("/" + action[4:])
+            if cmd is None or action[4:] not in dict(PRO_SHORTCUTS):
+                toast = "This is a Pro feature"
+                show(app, cbq, chat_id, st, "pro")
+                return
+            cmd(app, chat_id, st, "")
+        else:                                     # a button from a newer or older version
+            toast = "This menu is outdated"
+            show(app, cbq, chat_id, st, "home")
+    finally:
+        app.tg.answer_cbq(cbq_id, toast)

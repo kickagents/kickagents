@@ -9,7 +9,9 @@ from .telegram import Telegram
 
 HELP = (
     "🤖 **Coding agents over Telegram**\n\n"
-    "Choose a project, then start a new request or resume a session.\n\n"
+    "Open /menu to pick a project and agent with buttons, then just type the task.\n\n"
+    "**Home**\n"
+    "/menu - project, agent, session, settings\n\n"
     "**Navigation**\n"
     "/project - choose project\n\n"
     "**Agent**\n"
@@ -25,13 +27,17 @@ HELP = (
 )
 
 
+# The menu stays short: everything else is a button on the /menu panel. Hidden commands
+# (/stop, /whoami, /setup, /claude, /cd ...) still work when typed, or via TG_AGENT_MENU.
 DEFAULT_MENU_ORDER = (
-    "project", "new", "resume", "cancel", "bg", "login", "stop", "model", "limits", "whoami",
-    "help", "setup", "diag", "cd", "pwd", "ls", "cat", "claude", "cursor", "codex",
+    "menu", "new", "cancel", "project", "cd", "ls", "resume", "model", "limits", "bg",
+    "login", "diag", "license", "help",
 )
 
 
 MENU_DESCRIPTIONS = {
+    "menu": "Home: project, agent, settings",
+    "license": "Pro key: show or set",
     "project": "Choose a project",
     "new": "Start a new conversation",
     "resume": "Resume a past session",
@@ -45,7 +51,7 @@ MENU_DESCRIPTIONS = {
     "help": "Help",
     "setup": "Pick agent and folders",
     "diag": "Setup report",
-    "cd": "Change project/folder",
+    "cd": "Folders: go anywhere allowed",
     "pwd": "Where am I now",
     "ls": "Browse files and folders",
     "cat": "Show file contents",

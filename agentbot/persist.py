@@ -12,7 +12,9 @@ import threading
 _FIELDS = ("cwd", "backend", "session", "active",
            "claude_model", "cursor_model", "codex_model",
            "claude_effort", "cursor_effort", "codex_effort",
-           "pending_continue")             # armed auto-continue survives a restart
+           "pending_continue",             # armed auto-continue survives a restart
+           "setup_prompted",              # no repeated setup prompt after each restart
+           "keyboard")                    # the quick-button layout already sent
 
 
 class Persist:
@@ -24,7 +26,10 @@ class Persist:
             with open(self.path, encoding="utf-8") as f:
                 loaded = json.load(f)
             if isinstance(loaded, dict):
-                self.data.update(loaded)
+                # keep only well-formed sections: a damaged file must never stop the bot
+                for key in ("chats", "inflight"):
+                    if isinstance(loaded.get(key), dict):
+                        self.data[key] = loaded[key]
         except (OSError, json.JSONDecodeError, ValueError, TypeError):
             pass
 
@@ -49,7 +54,9 @@ class Persist:
         for cid, info in self.data.get("chats", {}).items():
             try:
                 st = store.get(int(cid))
-            except ValueError:
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(info, dict):
                 continue
             for k in _FIELDS:
                 if k in info:
@@ -76,4 +83,10 @@ class Persist:
             if pending:
                 self.data["inflight"] = {}
                 self._write()
-        return [(int(c), p) for c, p in pending]
+        out = []
+        for c, p in pending:
+            try:
+                out.append((int(c), str(p)))
+            except (ValueError, TypeError):
+                continue                          # a damaged journal entry: drop it
+        return out

@@ -21,7 +21,7 @@ import hmac
 import os
 import shutil
 
-from . import envfile, hooks
+from . import envfile, hooks, keyboard
 from .config import Project
 
 STORE_BOT = "kickagents_bot"     # official store bot: trials, purchases, your license key
@@ -90,12 +90,20 @@ def find_repos(root, max_depth=3, limit=MAX_CANDIDATES, budget=4000):
             except OSError:
                 continue
 
-    def mtime(p):
+    return sorted(repos, key=last_activity, reverse=True)[:limit]
+
+
+def last_activity(repo):
+    """When the repository was last worked in: a commit, checkout, fetch or `git add`
+    touches one of these files. The `.git` folder's own time barely moves, so sorting by
+    it put old repositories on top."""
+    newest = 0.0
+    for name in ("index", "HEAD", "FETCH_HEAD", "ORIG_HEAD", os.path.join("logs", "HEAD")):
         try:
-            return os.stat(os.path.join(p, ".git")).st_mtime
+            newest = max(newest, os.stat(os.path.join(repo, ".git", name)).st_mtime)
         except OSError:
-            return 0
-    return sorted(repos, key=mtime, reverse=True)[:limit]
+            continue
+    return newest
 
 
 def projects_value(paths):
@@ -196,13 +204,16 @@ class Wizard:
         w = self.chats[chat_id]
         if not w["cands"]:
             w["cands"] = find_repos(self.cfg.home_dir or os.path.expanduser("~"))
-        rows = [[{"text": ("☑️ " if i in w["sel"] else "⬜ ") + self._short(p),
+        rows = [[{"text": ("☑️ " if i in w["sel"] else "⬜ ") + self._label(p),
                   "callback_data": f"wz:prj:{i}"}] for i, p in enumerate(w["cands"])]
         rows.append([{"text": "✅ Done", "callback_data": "wz:done"}])
         cap = hooks.FREE_LIMITS["projects"]
         note = "" if self.app.hooks.allows("projects", cap + 1) else \
             f" The free edition uses up to {cap}."
-        text = ("2/2 · Which folders may the agent work in? The bot starts agents only there. "
+        found = ("Your git projects, most recently worked on first. " if w["cands"] else
+                 "No git projects found in your home folder. ")
+        text = (f"2/2 · Which folders may the agent work in? {found}"
+                "The bot starts agents only there. "
                 "This is not a sandbox: an agent's own commands can still reach other files. "
                 "For an OS sandbox (Cursor/Codex) set TG_AGENT_SANDBOX=1."
                 f"{note}\nTap to select, or send a full path like /Users/me/work/api.")
@@ -210,6 +221,13 @@ class Wizard:
                                                                      {"inline_keyboard": rows}):
             return
         self.app.tg.send_markup(chat_id, text, {"inline_keyboard": rows})
+
+    def _label(self, path):
+        """'api · ~/work' : the project's name first, then where it lives."""
+        parent = self._short(os.path.dirname(path)) or "/"
+        if parent == (self.cfg.home_dir or os.path.expanduser("~")):
+            parent = "~"
+        return f"{os.path.basename(path) or path} · {parent}"
 
     def _short(self, path):
         home = self.cfg.home_dir or os.path.expanduser("~")
@@ -279,7 +297,9 @@ class Wizard:
                             "TG_AGENT_DEFAULT_AGENT": w["agent"] or None})
         app = self.app
         projects = tuple(Project(name=n, path=p) for n, p in named)
-        app.cfg = dataclasses.replace(app.cfg, projects=projects, restrict_to_project=True,
+        # free navigation (an explicit opt-in, Pro) stays as it was: picking projects only
+        # sets the shortcuts and the start folder
+        app.cfg = dataclasses.replace(app.cfg, projects=projects,
                                       start_dir=projects[0].path,
                                       default_backend=w["agent"] or app.cfg.default_backend)
         app._limit_projects()
@@ -288,7 +308,9 @@ class Wizard:
         st = app.store.get(chat_id)
         st.cwd, st.active, st.session = app.cfg.start_dir, False, None
         if w["agent"]:
-            st.backend, st.backend_chosen = w["agent"], True
+            # a fresh setup has nothing to resume: the owner's next message is the first task
+            st.backend, st.backend_chosen, st.active = w["agent"], True, True
+            st.gen += 1
         app.persist.save_chat(chat_id, st)
         app.audit(event="setup_done", projects=[p for _, p in named], agent=w["agent"])
         lines = ["🎉 Setup done.", f"Agent: {w['agent'].capitalize()}",
@@ -297,12 +319,17 @@ class Wizard:
             lines.append(app._project_notice)
         if not saved:
             lines.append("⚠️ Could not save to secrets.env: settings last until restart.")
+        if st.active:
+            lines += ["", f"📁 {st.cwd}", "Send your first task now, for example: "
+                      "\"what does this project do?\""]
         if cbq is not None:
             app._edit_callback_message(cbq, "\n".join(lines))
         else:
             app.tg.send(chat_id, "\n".join(lines))
         app.set_menu_for(chat_id, st)
-        app._send_project_actions(chat_id, st)
+        keyboard.ensure(app, chat_id, st)
+        if not st.active:
+            app._send_project_actions(chat_id, st)
         if app.hooks.edition == "free":
             send_pro_offer(app, chat_id, "⭐ Optional: Pro adds all agents with switching, "
                            "background tasks, auto-continue after usage limits, login from "

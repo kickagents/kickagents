@@ -43,6 +43,16 @@ class ChatState:
     # pending /resume selection
     resume_files: list | None = None
     resume_kind: str = "claude"
+    # a task sent while no agent was active, kept until the project/agent is picked
+    pending_prompt: dict | None = None
+    # the owner allowed the blocked actions: the next run of Cursor/Codex runs unrestricted
+    allow_all_once: bool = False
+    ui_page: int | None = None              # project list page in the home panel (transient)
+    keyboard: str = ""                      # the quick-button layout this chat has
+    setup_prompted: float = 0.0             # when startup last sent the setup wizard (epoch)
+    blocked_actions: list = field(default_factory=list)     # shown with Allow and continue
+    # last tapped (message_id, callback data, monotonic time): ignores double taps
+    last_tap: tuple = ()
     # bumped whenever the conversation context changes (/cd, /reset, backend switch);
     # a worker only writes its session back if the generation is unchanged since spawn.
     gen: int = 0

@@ -124,6 +124,11 @@ class WizardFlowTests(unittest.TestCase):
             self.assertIn("notes=", saved["TG_AGENT_PROJECTS"])
             st = bot.store.get(7)
             self.assertEqual(st.cwd, bot.cfg.projects[0].path)
+            # the chat is live right away: the next message runs the agent, no extra "new" tap
+            self.assertTrue(st.active)
+            self.assertEqual(st.backend, "codex")
+            done = [e[2] for e in bot.tg.edits if "Setup done" in e[2]]
+            self.assertIn("Send your first task now", done[-1])
             self.assertFalse(bot.wiz().setup_pending())
             # free edition: the last step offers Pro through the store bot (URL buttons only)
             text, markup = bot.tg.markup[-1][1], bot.tg.markup[-1][2]
@@ -279,6 +284,10 @@ class InstallerHelperTests(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", return_value=Resp(body.encode())) as op:
             self.assertEqual(self.h.bot_username("123:AAok\n"), "my_bot")
         self.assertIn("/bot123:AAok/getMe", op.call_args[0][0])
+        with mock.patch.dict(os.environ, {"TG_AGENT_API_BASE": "http://127.0.0.1:9"}), \
+                mock.patch("urllib.request.urlopen", return_value=Resp(body.encode())) as op:
+            self.h.bot_username("123:AAok")
+        self.assertEqual(op.call_args[0][0], "http://127.0.0.1:9/bot123:AAok/getMe")
         self.assertIsNone(self.h.bot_username("has space"))
         with mock.patch("urllib.request.urlopen", side_effect=OSError("401")):
             self.assertIsNone(self.h.bot_username("123:AAbad"))

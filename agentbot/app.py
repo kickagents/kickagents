@@ -11,7 +11,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import backends, hooks, navigation, wizard
+from . import approvals, backends, hooks, navigation, wizard
 from .config import FREE_NAVIGATION_WARNING, Config, scrub_secret_env
 from .persist import Persist
 from .state import Store
@@ -22,6 +22,9 @@ from .intake import IntakeMixin
 from .menus import HELP, _command_menu, _fmt_eta  # noqa: F401  (HELP: kept importable here)
 # kept importable from agentbot.app for older callers
 from .intake import ALBUM_WINDOW_SEC, SPLIT_MIN_LEN, SPLIT_WINDOW_SEC, _attachment_meta  # noqa: F401
+
+
+SETUP_REPROMPT_SEC = 12 * 3600       # a restart re-sends the setup wizard at most this often
 
 
 class App(CommandsMixin, IntakeMixin):
@@ -128,15 +131,14 @@ class App(CommandsMixin, IntakeMixin):
         """Free edition: say when to come back. Auto-continue at reset is Pro."""
         reset = st.limit_reset_epoch or 0.0
         when = f" It resets {_fmt_eta(reset)}." if reset and reset > time.time() else ""
-        self.tg.send(chat_id, f"🛑 Usage limit reached.{when} Resend your request then.\n"
-                              "(Pro continues automatically when the limit resets.)")
+        self.tg.send(chat_id, f"🛑 Usage limit reached.{when} Resend your request then.")
 
     def _login_notice(self, chat_id, st):
         """Free edition: log in on the computer. Logging in from the phone is Pro."""
         argv = backends.get(st.backend).login_argv(self.cfg)
         how = f": run `{' '.join(argv)}`" if argv else ""
         self.tg.send(chat_id, f"🔑 {st.backend.capitalize()} is not logged in. Log in on the "
-                              f"computer{how}, then resend.\n(Pro lets you log in from the phone.)")
+                              f"computer{how}, then resend.")
 
     def _startup_notices(self):
         for cid in self.cfg.allowed_ids:
@@ -160,6 +162,11 @@ class App(CommandsMixin, IntakeMixin):
             return
         if self.wiz().setup_pending():
             for cid in self.cfg.allowed_ids:
+                st = self.store.get(cid)
+                if time.time() - (st.setup_prompted or 0) < SETUP_REPROMPT_SEC:
+                    continue                  # already asked: the earlier message still works
+                st.setup_prompted = time.time()
+                self.persist.save_chat(cid, st)
                 self.wiz().start(cid)
 
     # -- edition limits (soft: answered by Pro via hooks.allows) --
@@ -187,12 +194,51 @@ class App(CommandsMixin, IntakeMixin):
                                 "All projects come with Pro.")
         print(f"[info] {self._project_notice}", flush=True)
 
+    # -- polling problems --
+    def _poll_error(self, err):
+        """Explain a getUpdates failure once and return how long to wait.
+
+        409 means Telegram will not hand us updates: either a webhook is set on this bot
+        (getUpdates and webhooks exclude each other: remove it) or another copy of the bot
+        is polling the same token (say so to the owner, once an hour)."""
+        if getattr(err, "code", None) != 409:
+            print(f"[warn] getUpdates: {err}", file=sys.stderr)
+            return 3
+        desc = _error_description(err).lower()
+        if "webhook" in desc:
+            try:
+                self.tg.call("deleteWebhook", {}, timeout=15)
+                print("[info] This bot had a webhook set; removed it so polling works.",
+                      flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"[warn] deleteWebhook: {e}", file=sys.stderr)
+            return 1
+        now = time.time()
+        if now - getattr(self, "_conflict_noticed", 0.0) >= CONFLICT_NOTICE_SEC:
+            self._conflict_noticed = now
+            msg = ("⚠️ Another copy of this bot is running with the same token, so Telegram "
+                   "gives the messages to only one of them. Stop the other copy "
+                   "(another computer, an old install, a terminal window).")
+            print(f"[error] {msg}", file=sys.stderr, flush=True)
+            for cid in self.cfg.allowed_ids:
+                try:
+                    self.tg.send(cid, msg)
+                except Exception:  # noqa: BLE001
+                    pass
+        return 10
+
     # -- main loop --
     def run(self):
         for cid in self.cfg.allowed_ids:
             st = self.store.get(cid)
             self._ensure_allowed_state(cid, st)
             self.set_menu_for(cid, st)
+        if getattr(self.cfg, "approvals", False) and approvals.BROKER is None:
+            try:
+                approvals.BROKER = approvals.ApprovalBroker(
+                    self.tg, self.cfg.approval_timeout_sec).start()
+            except OSError as e:                             # no Unix sockets: old behaviour
+                print(f"[warn] approvals off: {e}", file=sys.stderr)
         self.hooks.emit("startup", self)                     # Pro: re-arm auto-continue
         for chat_id, prompt in self.persist.pop_pending():   # restarted mid-request
             self.tg.send(chat_id, "⚠️ The bot restarted while your request was running "
@@ -207,8 +253,7 @@ class App(CommandsMixin, IntakeMixin):
             try:
                 resp = self.tg.get_updates(offset)
             except Exception as e:  # noqa: BLE001
-                print(f"[warn] getUpdates: {e}", file=sys.stderr)
-                time.sleep(3)
+                time.sleep(self._poll_error(e))
                 continue
             if not resp.get("ok"):
                 time.sleep(3)
@@ -222,6 +267,16 @@ class App(CommandsMixin, IntakeMixin):
                         self.handle_message(upd["message"])
                 except Exception as e:  # noqa: BLE001
                     print(f"[error] update: {e}", file=sys.stderr)
+
+
+CONFLICT_NOTICE_SEC = 3600
+
+
+def _error_description(err):
+    try:
+        return str(json.load(err).get("description", "")) if hasattr(err, "read") else ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def main():
