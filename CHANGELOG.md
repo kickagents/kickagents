@@ -14,6 +14,72 @@ All notable changes to the open core are listed here. Versions follow
   one-line installer at kickagents.com/install checks SHA256SUMS and asks for Apple's
   Command Line Tools before touching python3.
 - Menu bar icon: the kickagents mark instead of a paper plane.
+- Button panel (`/menu`, also `/start`): project, agent, new session, settings, diagnostics,
+  help and Pro, edited in place. The command menu shows 7 entries instead of 20; the other
+  commands still work when typed.
+- A task sent while no agent is active is no longer lost: the bot starts a new session, or
+  keeps the task and asks for the missing project or agent, then runs it. Right after setup
+  the chat is active, so the first message is the first task.
+- Buttons survive restarts and stale taps: project buttons carry an index plus a path
+  fingerprint, outdated buttons redraw the current menu, double taps act once.
+- The installer's token check and bot branding honour `TG_AGENT_API_BASE` like the bot.
+- Progress card: one message per task, edited in place (agent, project, elapsed time, the
+  latest steps) with a Stop button; the answer comes as its own message (it notifies), the
+  card stays as a short record. `TG_AGENT_PROGRESS=messages` brings back the old stream.
+- Approve / Deny from the phone. Claude asks while it runs (Allow, Deny, "Always allow
+  `git push` here"), with a reminder and a 10-minute timeout that denies. Cursor and Codex
+  cannot ask headless: they now run restricted, and the bot lists what they skipped with
+  "Allow and continue" (resumes the session with those actions allowed for one run).
+  `TG_AGENT_APPROVALS=0` restores the old full-auto mode.
+- macOS app (`~/Applications/kickagents.app`, built by the installer on the Mac, no Apple
+  account needed): menu bar status with Start / Stop / Restart, setup with a token check and
+  a QR code for pairing, logs with tokens masked, open at login.
+- Usage-limit and login messages no longer advertise Pro.
+- Quieter phone: the progress card, the footer and "new session" lines arrive without a
+  sound; answers, permission requests and errors still notify.
+- Telegram 429 on progress edits: the card waits as long as Telegram asks.
+- getUpdates 409: a webhook left on the bot is removed; another copy polling the same token
+  is explained to the owner (once an hour) instead of silent errors.
+- Long project lists are paged (8 per page) and open on the current project.
+- macOS app: dimmed icon and a notification when the bot stops without being asked to.
+- A restart no longer sends the setup wizard again (at most every 12 hours).
+- Formatting and history: the stream looks as it did before the progress card. Steps are
+  rendered like any message (a command is a highlighted code block, nothing shortened)
+  and the agent's own words come as normal formatted messages, in order. The live steps
+  message carries the agent, project, elapsed time and Stop and is edited in place; when
+  the agent speaks it becomes the plain step message. The last words are the answer and
+  the only message that notifies.
+- Cursor asks in the chat while it runs (over ACP, `bin/acp_bridge.py`): Allow continues the
+  same run instead of starting a new one. The first Cursor turn after this update starts a
+  new session (old `-p` sessions cannot be loaded over ACP). With `TG_AGENT_SANDBOX=1` Cursor
+  keeps the old restricted mode.
+- Quick buttons under the text field, like @BotFather: 🏠 Menu, 🆕 New session, 📂 Folders
+  (📁 Projects in the free edition), ⏹ Stop. Only the exact labels act as buttons.
+  `TG_AGENT_KEYBOARD=0` turns them off.
+- Folders: `/cd` and `/ls` are in the command menu with Pro, the panel has 📂 Folders and
+  🗂 Files, and ⚙️ Settings → 🧭 All folders turns whole-disk navigation on or off (saved,
+  no restart). With all folders open, ⬆️ Up goes above the project root. Setup keeps free
+  navigation on instead of switching it off.
+- Cursor sessions picked in /resume continue the way they were made: older chats keep the
+  `-p` mode, new ones use ACP (the two cannot load each other's history).
+- /resume (Pro): readable names instead of session ids (the agent's own title for Claude,
+  new Cursor sessions and Codex threads, else the start of the first message), grouped by
+  Today / Yesterday / Earlier with the time and first message in italics, short numbered
+  buttons, and ◀️ ▶️ paging through the whole history (8 per page; a typed number works on
+  any page).
+  Claude sessions of projects with dots, underscores or spaces in the path are found.
+- Setup lists git projects by when they were last worked on (commit, checkout, fetch),
+  labelled "name · ~/parent".
+- Fixed: a damaged state file (`chats: null`, a bad journal key) stopped the bot at startup;
+  Codex `file_change` with `changes: null` and a huge `resets_at` crashed the turn; the Linux
+  installer failed at the end when `USER` was not set.
+- Tests: ShellCheck over the shell scripts, a bot-token canary across real flows, CI runs
+  `tests/run.sh`; the suite passes on Python 3.8 (Linux) and 3.9 (macOS).
+- Tests: the fake Bot API checks every call against the official Bot API spec snapshot
+  (`tests/contract/`), refuses identical edits and double answers like Telegram, and lets
+  tests press only buttons the bot sent; replays of real Claude and Cursor streams
+  (`tests/fixtures/`); opt-in real-Telegram E2E in Telegram's test environment
+  (`tests/e2e/`); `tests/run.sh` runs the suite with leaks as errors; `.coveragerc`.
 
 ## [0.1.0] - 2026-12-03
 

@@ -104,11 +104,36 @@ Prefer manual setup? Copy `templates/secrets.env.example` to `secrets.env`, fill
 Prefer to have it set up for you (Mac or a VPS that runs 24/7)? A done-for-you setup is
 available; see the contacts below.
 
+## The macOS app
+
+The installer also builds `~/Applications/kickagents.app` on your Mac (no download, so
+macOS opens it without warnings). It lives in the menu bar: the bot's status, Start, Stop and
+Restart, first-time setup with a QR code for your phone, the logs (tokens masked) and "Open
+at login". The bot runs in the background with or without it; you work with the agents in
+Telegram. Rebuild it any time with `bin/build-macos-app.sh`.
+
+## Approvals
+
+Claude asks you in Telegram before a tool call its permission rules would block: Allow,
+Deny, or "Always allow" that kind of call in this project. Cursor asks the same way while it
+runs (the bot talks to it over the Agent Client Protocol), so Allow continues the same run.
+Codex cannot ask while it runs, so it runs restricted and the bot shows what it skipped,
+with "Allow and continue". Set `TG_AGENT_APPROVALS=0` to let every agent run everything
+without asking.
+
 ## Chat commands
+
+You rarely need to type them. Four quick buttons sit under the text field (🏠 Menu,
+🆕 New session, 📂 Folders or 📁 Projects, ⏹ Stop; `TG_AGENT_KEYBOARD=0` hides them), and
+`/menu` (or `/start`) opens a panel with buttons for the project, the agent, folders, a new
+session, settings, diagnostics and help. After that just type the
+task; if no agent is active yet, the bot starts a new session (or asks for the missing
+project or agent with buttons and then runs the task, no retyping). The commands below stay
+as shortcuts.
 
 Free:
 
-- `/project` choose a project, then `new`
+- `/menu` the button panel · `/project` choose a project
 - `/claude` `/cursor` `/codex` pick the agent
 - `/new` new conversation · `/cancel` stop the running request · `/stop` deactivate the agent
 - `/setup` agent and folders · `/diag` setup report · `/license` Pro key · `/whoami` status · `/help`
