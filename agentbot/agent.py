@@ -18,13 +18,63 @@ import sys
 import threading
 import time
 
-from . import approvals, navigation, outputs, progress
+from . import approvals, config, navigation, outputs, progress
 from .telegram import send_quiet
-from .backends import Sink, is_auth_error, is_limit_text
+from .backends import Sink, is_auth_error, is_limit_answer, is_limit_text
 
 IDLE_WARN_SEC = 120        # first heartbeat after this much silence (then backs off)
 HELD_TEXT_SEC = 3          # card mode: the agent spoke, then went quiet: show its words
 CLI_LAUNCH_RETRY_SEC = 1.5  # a self-updating CLI can vanish for a moment mid-swap
+
+
+def _descendants(pid):
+    """Every process started under `pid` (children, grandchildren...), from `ps`."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True,
+                             text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    children = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
+    found, stack = [], [pid]
+    while stack:
+        for child in children.get(stack.pop(), ()):
+            if child not in found:
+                found.append(child)
+                stack.append(child)
+    return found
+
+
+def kill_tree(pid, sig=signal.SIGKILL):
+    """Stop an agent and everything it started. The agent runs in its own process group,
+    but an agent may put a background command in a group of its own (Claude's
+    `run_in_background` does), which a plain killpg missed: `sleep 60` kept running after
+    Stop. The tree is read before anything is killed, while the parent links still exist.
+    The bot's own group is never signalled."""
+    tree = _descendants(pid)
+    own = os.getpgid(0)
+    groups = set()
+    for p in [pid] + tree:
+        try:
+            g = os.getpgid(p)
+        except (ProcessLookupError, PermissionError, OSError):
+            continue
+        if g != own:
+            groups.add(g)
+    for g in groups:
+        try:
+            os.killpg(g, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    for p in tree:                       # a child that shares the bot's group, just in case
+        try:
+            if os.getpgid(p) == own:
+                os.kill(p, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
 
 
 def _reap(p, term, kill):
@@ -76,7 +126,7 @@ def _send_new_files(tg, cfg, chat_id, cwd, before, touched, since, requested=())
             files.append(path)
         else:
             tg.send(chat_id, f"❌ Can't send {path}: not a file or not allowed.")
-    exclude = (os.path.expanduser("~/.telegram-agent-bot-files"),   # user uploads
+    exclude = (config.upload_dir(),                                  # user uploads
                cfg.log_path, cfg.log_path + ".state.json")
     try:
         files += [p for p in outputs.new_files(cwd, before, touched, since, exclude)
@@ -193,10 +243,8 @@ class Runner:
 
     # -- process helpers --
     def killpg(self, sig=signal.SIGKILL):
-        try:
-            os.killpg(os.getpgid(self.p.pid), sig)
-        except (ProcessLookupError, PermissionError):
-            pass
+        if self.p is not None:
+            kill_tree(self.p.pid, sig)
 
     def term(self):
         self.killpg(signal.SIGTERM)
@@ -447,6 +495,10 @@ class Runner:
                         tg.send(chat_id, outputs.strip_send_markers(salvage))
                     tg.send(chat_id, "⚠️ (turn may be incomplete)")
                     outcome = (sink.session, None)
+                elif sink.err and is_auth_error(sink.err):
+                    # the "not logged in" notice (with Log in in Pro) follows: the raw
+                    # HTTP 401 text in front of it was noise
+                    outcome = (sink.session, None)
                 elif sink.err:
                     outcome = (sink.session, f"⚠️ {backend.name} error: {sink.err}")
                 else:
@@ -500,9 +552,15 @@ class Runner:
             _send_new_files(tg, cfg, chat_id, cwd, before, sink.touched, started_at, requested)
 
         # Flag a usage/rate-limit block so the app can react (Pro: auto-continue at reset).
+        # The agent's answer only counts when the turn failed: a normal answer about
+        # HTTP 401 or rate limiting once gave a false "not logged in" (live E2E). The
+        # error channels (stderr, the CLI's error) count always.
+        result = sink.result if isinstance(sink.result, dict) else {}
+        failed = not sink.result or bool(result.get("is_error"))
         blocked_text = " ".join(filter(None, [
-            sink.answer, sink.err, outcome[1], "".join(err_lines)[-1500:]]))
-        if is_limit_text(blocked_text):
+            sink.answer if failed else "", sink.err, outcome[1],
+            "".join(err_lines)[-1500:]]))
+        if is_limit_text(blocked_text) or is_limit_answer(sink.answer):
             st.limit_hit = True
             st.limit_reset_epoch = backend.limit_reset_epoch(cfg)
         else:

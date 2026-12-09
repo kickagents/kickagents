@@ -204,10 +204,11 @@ class BotTestCase(unittest.TestCase):
         self.tg.push_callback(uid, data, mid)
 
     def activate(self, agent="claude"):
-        """/claude (etc.) -> project card -> 'new' -> agent active in the project."""
+        """/claude (etc.) -> the home panel -> 🆕 New session -> agent active."""
         self.say(f"/{agent}")
-        self.click("act:new")
-        self.expect("activated in")
+        self.expect("🤖 Agent:")
+        self.click("h:new")
+        self.expect("New session")
 
     def ask(self, prompt, done, timeout=15.0):
         """Send a prompt, wait until the bot has finished the request (its audit line is

@@ -5,6 +5,7 @@ import os
 import subprocess
 import time
 
+from .. import config as _config
 from .base import Backend, _emit_tool, _usage_input_tokens, _context_line
 
 
@@ -33,6 +34,9 @@ class ClaudeBackend(Backend):
             argv += ["--append-system-prompt", cfg.tg_style]
         if session:
             argv += ["--resume", session]
+        uploads = _config.upload_dir()
+        if os.path.isdir(uploads):        # files the owner sent: read without asking
+            argv += ["--add-dir", uploads]
         if cfg.allowed_tools.strip():
             argv += ["--allowedTools"] + cfg.allowed_tools.split()
         if cfg.disallowed_tools.strip():
@@ -46,6 +50,12 @@ class ClaudeBackend(Backend):
             sink.session = o["session_id"]
         t = o.get("type")
         if t == "assistant":
+            # the context right now is what the LAST API call read; the result's usage is
+            # a sum over every call of the turn (it showed 1031.7k of a 1000k window)
+            used = _usage_input_tokens(o.get("message", {}).get("usage"))
+            if used:
+                sink.last_usage = {"input_tokens": used}
+                sink.call_usage = True
             for c in o.get("message", {}).get("content", []):
                 if c.get("type") == "tool_use":
                     _emit_tool(sink, c.get("name"), c.get("input", {}))
@@ -66,6 +76,13 @@ class ClaudeBackend(Backend):
                 sink.usage[info["rateLimitType"]] = info
                 self.rate_limit_info[info["rateLimitType"]] = dict(info, seen_at=time.time())
         elif t == "result":
+            if sink.stale_turns:
+                # Claude's own turn for a notice from an earlier run (a background task
+                # that a Stop ended): the user's turn follows in the same stream. Ending
+                # here lost the user's task and killed Claude while it answered.
+                sink.stale_turns -= 1
+                sink.session = o.get("session_id") or sink.session
+                return
             sink.result = o
             sink.answer = (o.get("result") or "").strip()
             sink.session = o.get("session_id") or sink.session
@@ -77,7 +94,7 @@ class ClaudeBackend(Backend):
         if usage:
             sink.usage.update(usage)
             used = _usage_input_tokens(usage)
-            if used is not None:
+            if used is not None and not sink.call_usage:
                 sink.last_usage = {"input_tokens": used}
         model_usage = result.get("modelUsage") or result.get("model_usage") or {}
         candidates = []
@@ -93,7 +110,7 @@ class ClaudeBackend(Backend):
             if window:
                 sink.context_window = window
             used = _usage_input_tokens(data)
-            if used is not None:
+            if used is not None and not sink.call_usage:
                 sink.last_usage = {"input_tokens": used}
         sink.effort = result.get("effort") or sink.effort
 
@@ -102,6 +119,12 @@ class ClaudeBackend(Backend):
         """Claude's control channel: API retries and the native background-task
         protocol (start -> notification callback -> the agent's follow-up turn)."""
         sub = o.get("subtype")
+        if sub == "init":
+            sink.inits += 1
+        elif sub == "task_notification" and not sink.inits:
+            # before our turn even started: a notice about a task of an earlier run.
+            # Claude answers it in a turn of its own first (one extra result).
+            sink.stale_turns += 1
         if sub == "api_retry":
             if not sink.retried:                  # once per turn; retries repeat a lot
                 sink.retried = True

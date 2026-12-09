@@ -42,6 +42,12 @@ def scrub_secret_env(environ=None):
 DEFAULT_SECRETS = os.path.join(ROOT, "secrets.env")
 
 
+def upload_dir():
+    """Where files the owner sends the bot are saved (outside every project, private 0700).
+    Claude may read it without asking: they are the owner's own files."""
+    return os.path.expanduser("~/.telegram-agent-bot-files")
+
+
 @dataclass(frozen=True)
 class Project:
     name: str

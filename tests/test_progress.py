@@ -49,6 +49,10 @@ class FormatTests(unittest.TestCase):
 
     def test_agent_text_is_told_apart_from_steps(self):
         self.assertTrue(progress.is_agent_text("Let me look at the tests."))
+        # an answer with a code snippet is still the answer, not a step (it was sent twice:
+        # inside the card and as the answer)
+        self.assertTrue(progress.is_agent_text(
+            "Fixed it:\n\n```python\ndef add(a, b):\n    return a + b\n```"))
         for line in (BASH, "📄 Read · a.py", "  ↳ exit 1", "", "💭 thinking…"):
             self.assertFalse(progress.is_agent_text(line), line)
 

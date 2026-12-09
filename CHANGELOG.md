@@ -6,6 +6,19 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+- Fixes from the live E2E: Stop also ends the agent's background commands; a task sent
+  after such a Stop is no longer lost; an answer that mentions "401" or rate limits no
+  longer reads as "not logged in" or a usage limit; the context line shows the real
+  context, not a sum over the turn; a logged-out Codex shows only the login notice; the
+  LaunchAgent starts the bot again after a crash (not after Quit or stop).
+- /claude, /cursor and /codex show the home panel; Settings lists the current choices
+  (its buttons were cut); a typed folder in setup updates the list in place; Pro shows
+  files with the right code language.
+- "Always allow" works like Claude Code: a chained command needs a rule for every part, so
+  "Always" on `ls && python3 x` no longer lets `ls && rm -rf y` through. An agent answer
+  that contains a code block is no longer sent twice.
+- "Always allow" for file tools covers one folder (`Read in ~/proj`), not every file on
+  the Mac. Claude reads the files you send the bot without asking (`--add-dir`).
 - Setup has two more steps: permissions ("Ask me" with Allow / Deny buttons, or "Allow
   everything" for all agents) and folders (only your projects, or any folder with Pro).
   Both can be changed later in ⚙️ Settings.

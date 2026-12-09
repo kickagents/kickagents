@@ -115,7 +115,13 @@ Telegram. Rebuild it any time with `bin/build-macos-app.sh`.
 ## Approvals
 
 Claude asks you in Telegram before a tool call its permission rules would block: Allow,
-Deny, or "Always allow" that kind of call in this project. Cursor asks the same way while it
+Deny, or "Always allow" that kind of call in this project. Like Claude Code, a rule covers
+one program: "Always" on `ls -la && python3 t.py` allows `ls` and `python3`, and a later
+`ls && rm -rf x` still asks, because `rm` was never allowed. Commands with `$(...)`,
+backticks or file redirections are asked every time. File tools are allowed per folder:
+"Always" on reading `~/proj/a.py` allows reading in `~/proj` and its subfolders, not
+anywhere on the Mac. Files you send the bot are saved to `~/.telegram-agent-bot-files`,
+and Claude reads them without asking. Cursor asks the same way while it
 runs (the bot talks to it over the Agent Client Protocol), so Allow continues the same run.
 Codex asks the same way too (over `codex app-server`). Cursor chats started before this
 mode keep the old way: what was skipped is listed after the run, with "Allow and continue".
@@ -199,8 +205,9 @@ machine. The essentials (details in **[SECURITY.md](SECURITY.md)**):
 ```
 
 Set `TG_AGENT_START_MODE="terminal"` or `"daemon"` in `secrets.env` to skip the question.
-By default the LaunchAgent starts at login and does not restart after you quit it; set
-`TG_AGENT_LAUNCHD_KEEPALIVE="1"` to restart it after crashes. On Linux use a
+The LaunchAgent starts at login and starts the bot again after a crash or a requested
+restart (a Pro update), but not after you quit it. `TG_AGENT_LAUNCHD_KEEPALIVE="1"`
+restarts it after quits too, `"0"` never. On Linux use a
 `systemd --user` service or `tmux`.
 
 **macOS menu bar indicator.** When `swift` is available, `start.sh` also starts a small

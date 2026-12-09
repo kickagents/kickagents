@@ -143,7 +143,16 @@ def settings(app, st):
     rows.append([_btn("🔁 Run setup again", "h:setup")])
     rows.append([_btn("🔑 License" if app.hooks.edition == "pro" else "⭐ Pro", "h:pro")])
     rows.append(back_row())
-    return f"⚙️ Settings\nEdition: {app.hooks.edition}", {"inline_keyboard": rows}
+    # Telegram sizes the buttons to the message: a two-line text made them so narrow that
+    # "Permissions: ask me" was cut. The summary of the current choices widens it.
+    names = ", ".join(p.name for p in app.cfg.projects) or "none yet"
+    text = ("⚙️ Settings\n\n"
+            f"📁 Projects: {names}\n"
+            f"🤖 Agent: {_agent_name(app, st) or 'not chosen yet'}\n"
+            f"🛡 Permissions: {'allow everything' if not app.cfg.approvals else 'ask me'}\n"
+            f"🧭 Folders: {'every folder' if free else 'only your projects'}\n"
+            f"⭐ Edition: {app.hooks.edition}")
+    return text, {"inline_keyboard": rows}
 
 
 def navigation_screen(app, st, note=""):

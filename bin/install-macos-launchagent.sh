@@ -24,17 +24,20 @@ plist_dir="$HOME/Library/LaunchAgents"
 plist="$plist_dir/$label.plist"
 domain="gui/$(id -u)"
 launchd_path="${TG_AGENT_LAUNCHD_PATH:-$PATH}"
-keep_alive="${TG_AGENT_LAUNCHD_KEEPALIVE:-0}"
+# auto (default): start again after a crash or a requested restart (exit 75 after a Pro
+# update), not after a clean stop. 1: always keep running. 0: never restart.
+keep_alive="${TG_AGENT_LAUNCHD_KEEPALIVE:-auto}"
 
 xml_escape() {
   printf '%s' "$1" \
     | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'
 }
 
-plist_bool() {
+keep_alive_xml() {
   case "$1" in
     1|true|True|yes|Yes|on|On) echo "<true/>" ;;
-    *) echo "<false/>" ;;
+    0|false|False|no|No|off|Off) echo "<false/>" ;;
+    *) printf '<dict>\n        <key>SuccessfulExit</key>\n        <false/>\n    </dict>\n' ;;
   esac
 }
 
@@ -80,7 +83,7 @@ cat > "$plist" <<PLIST
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
-    $(plist_bool "$keep_alive")
+    $(keep_alive_xml "$keep_alive")
     <key>ThrottleInterval</key>
     <integer>10</integer>
 

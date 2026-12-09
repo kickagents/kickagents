@@ -469,6 +469,21 @@ def main():
     if scenario == "auth":                   # refuses before any stream starts
         print("Error: Not logged in. Please log in.", file=sys.stderr, flush=True)
         return 1
+    if scenario == "stale" and AGENT == "claude":
+        # recorded from Claude Code 2.1: after a Stop ended a background task, the next
+        # run first reports that task in a turn of its own (an empty result), then runs
+        # the user's turn in the same stream
+        out({"type": "system", "subtype": "task_notification", "task_id": "bg1",
+             "status": "stopped", "summary": "Background command was stopped"})
+        sid = start(session)
+        finish(sid, "")
+        sid = start(sid)
+        say(sid, "PINEAPPLE")
+        out({"type": "assistant", "session_id": sid, "message": {
+            "content": [], "usage": {"input_tokens": 3, "cache_read_input_tokens": 20000}}})
+        out({"type": "result", "subtype": "success", "result": "PINEAPPLE", "session_id": sid,
+             "usage": {"input_tokens": 9, "cache_read_input_tokens": 900000}})
+        return 0
     sid = start(session)
     if scenario == "echo":
         finish(sid, f"echo: {first}")
@@ -485,6 +500,14 @@ def main():
         finish(sid, "slow finished")
     elif scenario == "limit":
         finish(sid, "Claude usage limit reached. Your limit will reset at 7pm.")
+    elif scenario == "unauth" and AGENT == "codex":   # seen live: logged-out Codex
+        msg = ("unexpected status 401 Unauthorized: Missing bearer or basic authentication "
+               "in header, url: https://api.example/v1/responses")
+        out({"type": "error", "message": msg})
+        out({"type": "turn.failed", "error": {"message": msg}})
+    elif scenario == "talk":                 # an answer ABOUT errors and limits, not one
+        finish(sid, "Your server answers 401 Unauthorized, and its rate limit quota "
+                    "resets at noon. Not logged in users see an error page.")
     elif scenario == "secret":
         finish(sid, f"your key is {FAKE_SECRET} keep it safe")
     elif scenario == "file":

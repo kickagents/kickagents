@@ -5,7 +5,7 @@ import os
 import threading
 import time
 
-from . import backends, diag, keyboard, navigation, ui
+from . import backends, config, diag, keyboard, navigation, ui
 from .agent import run_stream
 from .telegram import Telegram, send_quiet
 
@@ -278,7 +278,7 @@ class IntakeMixin:
 
     def _save_attachment(self, meta):
         file_id, filename = meta
-        d = os.path.expanduser("~/.telegram-agent-bot-files")
+        d = config.upload_dir()
         try:
             os.makedirs(d, mode=0o700, exist_ok=True)
             os.chmod(d, 0o700)

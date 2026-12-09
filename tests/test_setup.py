@@ -180,6 +180,27 @@ class WizardFlowTests(unittest.TestCase):
                 bot.handle_message(msg("rm -rf everything"))
             deliver.assert_not_called()
 
+    def test_a_typed_path_updates_the_list_instead_of_sending_it_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "work", "api", ".git"))
+            typed = os.path.join(d, "notes")
+            os.makedirs(typed)
+            bot = setup_app(d, code="", allowed={7})
+            cards = []
+            bot.tg.send_card = lambda chat_id, text, markup=None, html=False, silent=True: \
+                cards.append(text) or 99
+            with mock.patch.object(wizard, "find_agents",
+                                   return_value=[("claude", "Claude Code", "/bin/claude")]):
+                bot.wiz().start(7)
+                bot.handle_callback(cbq("wz:agent:claude"))
+                self.assertEqual(len(cards), 1)                  # the list, sent once
+                edits = len(bot.tg.edits)
+                bot.handle_message(msg(typed))
+            self.assertEqual(len(cards), 1)                      # not sent again
+            self.assertEqual(bot.tg.edits[-1][1], 99)            # the same message, edited
+            self.assertGreater(len(bot.tg.edits), edits)
+            self.assertIn("notes", str(bot.tg.edits[-1][3]))
+
     def test_done_needs_a_folder(self):
         with tempfile.TemporaryDirectory() as d:
             bot = setup_app(d, code="", allowed={7})

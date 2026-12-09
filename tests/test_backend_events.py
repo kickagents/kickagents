@@ -106,6 +106,15 @@ class BaseHelperTests(unittest.TestCase):
         self.assertTrue(base.is_limit_text("Too Many Requests"))
         self.assertFalse(base.is_limit_text())
 
+    def test_talk_about_errors_is_not_an_error(self):
+        self.assertFalse(base.is_auth_error("numbers: 399 400 401 402"))
+        self.assertTrue(base.is_auth_error("unexpected status 401 Unauthorized: Missing bearer"))
+        self.assertTrue(base.is_limit_answer("Claude AI usage limit reached|1765300000"))
+        self.assertTrue(base.is_limit_answer("5-hour limit reached ∙ resets 7pm"))
+        self.assertTrue(base.is_limit_answer("You've hit your usage limit"))
+        self.assertFalse(base.is_limit_answer("The API has a rate limit; the quota resets at 9."))
+        self.assertFalse(base.is_limit_answer("limit reached " + "x" * 300))
+
     def test_usage_input_tokens_across_schemas(self):
         self.assertIsNone(base._usage_input_tokens(None))
         self.assertIsNone(base._usage_input_tokens({"output_tokens": 4}))
@@ -163,6 +172,47 @@ class BaseHelperTests(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 # Claude
 # --------------------------------------------------------------------------- #
+
+class ClaudeTurnTests(unittest.TestCase):
+    def feed(self, events):
+        b, sk = ClaudeBackend(), sink()[0]
+        for o in events:
+            b.handle_event(o, sk)
+        return sk
+
+    def test_turn_for_an_old_notice_is_skipped(self):
+        sk = self.feed([
+            {"type": "system", "subtype": "task_notification", "task_id": "t", "status": "stopped"},
+            {"type": "system", "subtype": "init", "session_id": "s"},
+            {"type": "result", "subtype": "success", "result": "", "session_id": "s"}])
+        self.assertIsNone(sk.result)                    # not the end: the user's turn follows
+        b = ClaudeBackend()
+        b.handle_event({"type": "system", "subtype": "init", "session_id": "s"}, sk)
+        b.handle_event({"type": "result", "subtype": "success", "result": "hi",
+                        "session_id": "s"}, sk)
+        self.assertEqual(sk.answer, "hi")
+
+    def test_a_notice_inside_the_turn_is_a_normal_callback(self):
+        sk = self.feed([
+            {"type": "system", "subtype": "init", "session_id": "s"},
+            {"type": "system", "subtype": "task_notification", "task_id": "t", "status": "done"},
+            {"type": "result", "subtype": "success", "result": "done", "session_id": "s"}])
+        self.assertEqual(sk.answer, "done")
+
+    def test_context_is_the_last_call_not_the_sum_of_the_turn(self):
+        sk = self.feed([
+            {"type": "system", "subtype": "init", "session_id": "s"},
+            {"type": "assistant", "message": {"content": [], "usage": {
+                "input_tokens": 5, "cache_read_input_tokens": 70000}}},
+            {"type": "assistant", "message": {"content": [], "usage": {
+                "input_tokens": 3, "cache_read_input_tokens": 71000}}},
+            {"type": "result", "subtype": "success", "result": "x", "session_id": "s",
+             "usage": {"input_tokens": 8, "cache_read_input_tokens": 141000},
+             "modelUsage": {"m": {"inputTokens": 8, "cacheReadInputTokens": 141000,
+                                  "contextWindow": 200000}}}])
+        self.assertEqual(sk.last_usage, {"input_tokens": 71003})
+        self.assertEqual(sk.context_window, 200000)
+
 
 class ClaudeArgvTests(unittest.TestCase):
     def test_full_argv(self):

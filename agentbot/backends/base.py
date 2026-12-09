@@ -31,6 +31,9 @@ class Sink:
         self.err = None
         self.wrote_hint = False
         self.blocked = []                # actions the agent was not allowed to take (Cursor/Codex)
+        self.inits = 0                   # Claude: turns started in this stream (system init)
+        self.stale_turns = 0             # Claude: turns for notices left from an earlier run
+        self.call_usage = False          # last_usage came from one API call, not a sum
 
     def hint(self, text):
         if not self.wrote_hint:
@@ -88,6 +91,20 @@ _LIMIT_MARKERS = (
 )
 
 
+# Claude prints the block as the whole answer of a successful-looking turn:
+# "Claude AI usage limit reached|1765300000", "5-hour limit reached ∙ resets 7pm"
+_LIMIT_ANSWER = re.compile(
+    r"\s*(claude( ai)? )?(usage )?limit reached|\s*you('ve| have) hit your (usage )?limit"
+    r"|\s*(5-hour|weekly|session|opus) limit reached", re.I)
+
+
+def is_limit_answer(answer):
+    """True if an agent's whole (short) answer is the usage-limit notice itself. An answer
+    that merely talks about limits, quotas or HTTP 401 is not a block."""
+    answer = (answer or "").strip()
+    return 0 < len(answer) <= 200 and bool(_LIMIT_ANSWER.match(answer))
+
+
 def is_limit_text(*parts):
     """True if any text fragment looks like a usage/rate-limit block message."""
     text = " ".join(p for p in parts if p).lower()
@@ -97,7 +114,7 @@ def is_limit_text(*parts):
 _AUTH_MARKERS = (
     "authentication required", "not logged in", "not authenticated",
     "agent login", "cursor_api_key", "unauthorized", "invalid api key",
-    "please log in", "please login", "401",
+    "please log in", "please login", "401 unauthorized", "status 401",
 )
 
 

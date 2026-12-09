@@ -5,13 +5,12 @@ import dataclasses
 import json
 import os
 import re
-import signal
 import sys
 import threading
 import time
 from datetime import datetime, timezone
 
-from . import approvals, backends, hooks, navigation, wizard
+from . import agent, approvals, backends, hooks, navigation, wizard
 from .config import FREE_NAVIGATION_WARNING, Config, scrub_secret_env
 from .persist import Persist
 from .state import Store
@@ -92,10 +91,7 @@ class App(CommandsMixin, IntakeMixin):
             st.cancelled = True
             p = st.proc
             if p and p.poll() is None:
-                try:
-                    os.killpg(os.getpgid(p.pid), signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
+                agent.kill_tree(p.pid)           # the agent and its background commands
 
     def _normalize_restored_state(self):
         for chat_id, st in self.store.items():

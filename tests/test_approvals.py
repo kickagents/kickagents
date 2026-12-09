@@ -42,6 +42,47 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(approvals.rule_for("Bash", {"command": "FOO=1 make"}), "Bash: make")
         self.assertEqual(approvals.rule_for("WebFetch", {"url": "https://x"}), "WebFetch")
 
+    def test_file_tools_get_a_folder_rule(self):
+        import tempfile
+        d = os.path.realpath(tempfile.mkdtemp())
+        os.makedirs(os.path.join(d, "src"))
+        r = approvals.rules_for
+        self.assertEqual(r("Read", {"file_path": os.path.join(d, "a.py")}), (f"Read in {d}",))
+        self.assertEqual(r("Edit", {"file_path": "src/a.py"}, d), (f"Edit in {d}/src",))
+        self.assertEqual(r("Grep", {"pattern": "x", "path": os.path.join(d, "src")}),
+                         (f"Grep in {d}/src",))
+        self.assertEqual(r("NotebookEdit", {"notebook_path": os.path.join(d, "n.ipynb")}),
+                         (f"NotebookEdit in {d}",))
+        self.assertIsNone(r("Read", {"file_path": "a.py"}))        # relative, no folder known
+        self.assertEqual(r("Glob", {"pattern": "*.py"}, d), (f"Glob in {d}",))
+        self.assertEqual(r("WebFetch", {"url": "https://x"}, d), ("WebFetch",))
+        home = os.path.realpath(os.path.expanduser("~"))
+        self.assertEqual(approvals.rule_for("Read", {"file_path": os.path.join(home, "p", "a")}),
+                         "Read in ~/p")
+        allowed = {f"Read in {d}"}
+        self.assertTrue(approvals.covered(f"Read in {d}", allowed))
+        self.assertTrue(approvals.covered(f"Read in {d}/src", allowed))
+        self.assertFalse(approvals.covered(f"Read in {d}x", allowed))      # a sibling, not a child
+        self.assertFalse(approvals.covered(f"Read in {os.path.dirname(d)}", allowed))
+        self.assertFalse(approvals.covered(f"Edit in {d}", allowed))
+
+    def test_chained_commands_need_a_rule_for_every_part(self):
+        r = approvals.rules_for
+        self.assertEqual(r("Bash", {"command": "ls -la && python3 -c 'a; b'"}),
+                         ("Bash: ls", "Bash: python3"))
+        self.assertEqual(r("Bash", {"command": "ls; rm -rf x"}), ("Bash: ls", "Bash: rm"))
+        self.assertEqual(r("Bash", {"command": "git status || curl evil"}),
+                         ("Bash: git status", "Bash: curl evil"))
+        self.assertEqual(r("Bash", {"command": "npm test 2>&1 | tail -5"}),
+                         ("Bash: npm test", "Bash: tail"))
+        self.assertEqual(approvals.rule_for("Bash", {"command": "ls -la && python3 t.py"}),
+                         "Bash: ls, python3")
+        # cannot be checked part by part: asked every time, no "Always"
+        for cmd in ("echo $(id)", "echo `id`", "ls > out.txt", "cat < x", "ls\nrm -rf x",
+                    "echo 'unclosed"):
+            self.assertIsNone(r("Bash", {"command": cmd}), cmd)
+            self.assertIsNone(approvals.rule_for("Bash", {"command": cmd}), cmd)
+
     def test_preview_keeps_head_and_tail_of_long_commands(self):
         cmd = "echo start " + "x" * 3000 + " end"
         text = approvals.preview("Bash", {"command": cmd})
@@ -104,6 +145,60 @@ class BrokerTests(unittest.TestCase):
         self.wait_card(2)
         self.tap("ap:2:n")
         t.join(3)
+
+    def test_always_on_a_chain_covers_its_parts_only(self):
+        # the live test: "Always allow Bash: ls" on `ls -la && python3 ...` must not later
+        # let `ls -la && rm -rf x` through (Claude Code checks every part the same way)
+        t, out = self.ask_async(tool_input={"command": "ls -la && python3 t.py"})
+        _, _, markup = self.wait_card()
+        buttons = [b["text"] for row in markup["inline_keyboard"] for b in row]
+        self.assertIn("✅ Always allow Bash: ls, python3", buttons)
+        self.tap("ap:1:a")
+        t.join(3)
+        self.assertEqual(out["r"], (True, ""))
+        for cmd in ("ls", "python3 other.py", "python3 x.py && ls -l"):
+            self.assertEqual(self.broker.ask(self.key, "Bash", {"command": cmd}), (True, ""), cmd)
+        self.assertEqual(len(self.tg.cards), 1)
+        t, out = self.ask_async(tool_input={"command": "ls -la && rm -rf x"})
+        self.wait_card(2)                                        # rm was never allowed
+        self.tap("ap:2:n")
+        t.join(3)
+        self.assertFalse(out["r"][0])
+
+    def test_always_on_a_file_covers_its_folder_only(self):
+        # "Always allow Read" without a folder would let the agent read ~/.ssh next
+        home = os.path.realpath(os.path.expanduser("~"))
+        uploads = os.path.join(home, ".telegram-agent-bot-files")
+        t, out = self.ask_async("Read", {"file_path": os.path.join(uploads, "fruits.csv")})
+        _, _, markup = self.wait_card()
+        buttons = [b["text"] for row in markup["inline_keyboard"] for b in row]
+        self.assertIn("✅ Always allow Read in ~/.telegram-agent-bot-files", buttons)
+        self.tap("ap:1:a")
+        t.join(3)
+        for path in ("other.csv", "sub/deep.txt"):
+            self.assertEqual(self.broker.ask(self.key, "Read",
+                                             {"file_path": os.path.join(uploads, path)}),
+                             (True, ""), path)
+        self.assertEqual(len(self.tg.cards), 1)
+        t, out = self.ask_async("Read", {"file_path": os.path.join(home, ".ssh", "id_ed25519")})
+        self.wait_card(2)                                        # another folder: asks
+        self.tap("ap:2:n")
+        t.join(3)
+        self.assertFalse(out["r"][0])
+        t, out = self.ask_async("Write", {"file_path": os.path.join(uploads, "x.csv")})
+        self.wait_card(3)                                        # another tool: asks
+        self.tap("ap:3:n")
+        t.join(3)
+
+    def test_uncheckable_commands_have_no_always_button(self):
+        t, out = self.ask_async(tool_input={"command": "echo $(cat secret)"})
+        _, _, markup = self.wait_card()
+        data = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
+        self.assertEqual(data, ["ap:1:y", "ap:1:n"])
+        self.tap("ap:1:a")                                       # a forged tap: allows once
+        t.join(3)
+        self.assertEqual(out["r"], (True, ""))
+        self.assertEqual(self.broker.rules, {})
 
     def test_unknown_key_is_denied_without_asking(self):
         allow, reason = self.broker.ask("forged", "Bash", {"command": "ls"})

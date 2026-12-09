@@ -4,7 +4,7 @@ Claude Code asks through `bin/approval_mcp.py` (its `--permission-prompt-tool`),
 connects to the broker's Unix socket with the run's random key. The broker sends the owner
 a card ("🔐 Claude wants to run: ...") with Allow / Deny / Always buttons, marks the progress
 card as waiting, reminds once, and denies on timeout. "Always" stores a rule for this chat
-and project for the bot's lifetime (e.g. `Bash: git push`), so the same kind of call passes
+and project for the bot's lifetime (e.g. `Bash: git push`, `Read in ~/proj`), so the same kind of call passes
 without asking again.
 
 The socket lives in a private 0700 temp directory and every request must carry the key of a
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -29,20 +30,142 @@ REMIND_AFTER_SEC = 120
 PREVIEW_CHARS = 700
 
 
-def rule_for(tool, tool_input):
-    """The 'always allow' rule a decision applies to: the command's program and subcommand
-    for shell tools (`Bash: git push`), the tool name for everything else."""
-    cmd = tool_input.get("command") if isinstance(tool_input, dict) else None
-    if isinstance(cmd, str) and cmd.strip():
-        try:
-            words = shlex.split(cmd)
-        except ValueError:
-            words = cmd.split()
-        head = [w for w in words[:2] if w and w[0] not in "-|&;<>$(\"'" and "=" not in w]
-        if len(head) == 2 and not head[1].replace("-", "").replace("_", "").isalnum():
-            head = head[:1]
-        return f"{tool}: {' '.join(head) or cmd.split()[0]}"
-    return tool
+# Like Claude Code: a rule names one program (`Bash: git push`), and a chained command
+# (`ls -la && python3 t.py`) is allowed by rules only when every part is. So "Always" on
+# that call stores `Bash: ls` and `Bash: python3`, and `ls && rm -rf x` still asks: `rm`
+# was never allowed. Parts the bot cannot check safely get no rule at all and are asked
+# every time: command substitution (`$(...)`, backticks, quotes included), redirections
+# (`>`, `<`) and line breaks.
+_UNCHECKABLE = re.compile(r"`|\$\(|[<>\n\r]")
+_OPERATORS = {"&&", "||", ";", "|", "&", ";;", "|&"}
+# harmless redirections that are not file writes: `2>&1`, `>/dev/null`, `2>/dev/null`
+_HARMLESS = re.compile(r"(?<!\S)\d?>&\d(?!\S)|(?<!\S)\d?>\s*/dev/null(?!\S)")
+
+
+def _head(words, raw):
+    """`git push` from `git push origin main`, `make` from `FOO=1 make`."""
+    words = [w for w in words if "=" not in w or w.startswith("-")]
+    head = [w for w in words[:2] if w and w[0] not in "-|&;<>$(\"'"]
+    if len(head) == 2 and not head[1].replace("-", "").replace("_", "").isalnum():
+        head = head[:1]
+    return " ".join(head) or raw.split()[0]
+
+
+def command_parts(cmd):
+    """The simple commands of a shell line, split at && || ; | &. None when a part cannot
+    be checked safely (see _UNCHECKABLE) or the quoting does not parse."""
+    cmd = _HARMLESS.sub(" ", cmd)
+    if _UNCHECKABLE.search(cmd):
+        return None
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|")
+        lex.whitespace_split = True
+        tokens = list(lex)
+    except ValueError:
+        return None
+    parts, cur = [], []
+    for tok in tokens:
+        if tok in _OPERATORS:
+            if cur:
+                parts.append(cur)
+            cur = []
+        elif set(tok) <= set(";&|"):
+            return None                               # an operator we do not know
+        else:
+            cur.append(tok)
+    if cur:
+        parts.append(cur)
+    return parts or None
+
+
+# File tools are allowed per folder, like Claude Code's "allow reading from this folder":
+# "Always" on `Read ~/proj/a.py` stores `Read in ~/proj`, which covers that folder and its
+# subfolders only. A bare `Read` rule would let the agent read any file, ~/.ssh included.
+_PATH_KEYS = ("file_path", "notebook_path", "path")
+_SEARCH_TOOLS = ("Glob", "Grep", "LS")
+_FOLDER_RULE = re.compile(r"^(\S+) in (/.*)$")
+
+
+def _folder(tool_input, cwd):
+    """The folder a file tool works in: the file's folder, or the searched folder itself."""
+    for key in _PATH_KEYS:
+        v = tool_input.get(key)
+        if isinstance(v, str) and v.strip():
+            p = os.path.expanduser(v.strip())
+            if not os.path.isabs(p):
+                if not cwd:
+                    return None
+                p = os.path.join(cwd, p)
+            p = os.path.realpath(p)
+            if key == "path" and os.path.isdir(p):
+                return p
+            return os.path.dirname(p)
+    return None
+
+
+def _short(path):
+    home = os.path.realpath(os.path.expanduser("~"))
+    if path == home:
+        return "~"
+    if path.startswith(home + os.sep):
+        return "~" + path[len(home):]
+    return path
+
+
+def rules_for(tool, tool_input, cwd=None):
+    """The 'always allow' rules a call needs: one per program for shell tools
+    (`Bash: git push`), the folder for file tools (`Read in /Users/me/proj`), the tool name
+    for everything else. None when the call can never be allowed by a rule (see
+    command_parts): it is asked every time."""
+    if not isinstance(tool_input, dict):
+        return (tool,)
+    cmd = tool_input.get("command")
+    if not (isinstance(cmd, str) and cmd.strip()):
+        if any(isinstance(tool_input.get(k), str) and tool_input[k].strip()
+               for k in _PATH_KEYS):
+            folder = _folder(tool_input, cwd)
+            return (f"{tool} in {folder}",) if folder else None
+        if tool in _SEARCH_TOOLS and cwd:             # no path: it searches the project
+            return (f"{tool} in {os.path.realpath(cwd)}",)
+        return (tool,)
+    parts = command_parts(cmd)
+    if parts is None:
+        return None
+    rules = []
+    for words in parts:
+        rule = f"{tool}: {_head(words, ' '.join(words))}"
+        if rule not in rules:
+            rules.append(rule)
+    return tuple(rules)
+
+
+def covered(rule, allowed):
+    """True when a stored rule allows `rule`: the same rule, or for a folder rule the same
+    tool in a parent folder."""
+    if rule in allowed:
+        return True
+    m = _FOLDER_RULE.match(rule)
+    if not m:
+        return False
+    tool, folder = m.groups()
+    for other in allowed:
+        o = _FOLDER_RULE.match(other)
+        if o and o.group(1) == tool:
+            parent = o.group(2)
+            if folder == parent or folder.startswith(parent.rstrip(os.sep) + os.sep):
+                return True
+    return False
+
+
+def rule_for(tool, tool_input, cwd=None):
+    """One label for the rules of a call (`Bash: ls, python3`, `Read in ~/proj`), or None."""
+    rules = rules_for(tool, tool_input, cwd)
+    if not rules:
+        return None
+    if len(rules) == 1:
+        m = _FOLDER_RULE.match(rules[0])
+        return f"{m.group(1)} in {_short(m.group(2))}" if m else rules[0]
+    return f"{tool}: " + ", ".join(r.split(": ", 1)[1] for r in rules)
 
 
 def preview(tool, tool_input):
@@ -66,7 +189,9 @@ def preview(tool, tool_input):
 class Request:
     def __init__(self, rid, run, tool, tool_input):
         self.id, self.run, self.tool, self.input = rid, run, tool, tool_input
-        self.rule = rule_for(tool, tool_input)
+        cwd = getattr(run, "cwd", None)
+        self.rules = rules_for(tool, tool_input, cwd)
+        self.rule = rule_for(tool, tool_input, cwd)
         self.done = threading.Event()
         self.allow = False
         self.reason = ""
@@ -173,7 +298,7 @@ class ApprovalBroker:
                 return False, "This request does not belong to a running task."
             rules = self.rules.get((run.chat_id, run.cwd), set())
             req = Request(None, run, tool, tool_input)
-            if req.rule in rules:
+            if req.rules and all(covered(r, rules) for r in req.rules):
                 return True, ""
             self.counter += 1
             req.id = str(self.counter)
@@ -200,8 +325,10 @@ class ApprovalBroker:
         text = (f"🔐 {run.agent} wants to use {req.tool}:\n\n{preview(req.tool, req.input)}\n\n"
                 f"📁 {os.path.basename(run.cwd) or run.cwd}")
         rows = [[{"text": "✅ Allow", "callback_data": f"ap:{req.id}:y"},
-                 {"text": "❌ Deny", "callback_data": f"ap:{req.id}:n"}],
-                [{"text": f"✅ Always allow {req.rule}"[:60], "callback_data": f"ap:{req.id}:a"}]]
+                 {"text": "❌ Deny", "callback_data": f"ap:{req.id}:n"}]]
+        if req.rules:                             # not for calls no rule can cover
+            rows.append([{"text": f"✅ Always allow {req.rule}"[:100],
+                          "callback_data": f"ap:{req.id}:a"}])
         markup = {"inline_keyboard": rows}
         send_card = getattr(self.tg, "send_card", None)
         if send_card is not None:
@@ -252,12 +379,12 @@ class ApprovalBroker:
                                      (msg.get("text") or "🔐 Request") + "\n\n(already answered)",
                                      None)
             return
-        if choice == "a":
+        if choice == "a" and req.rules:
             with self.lock:
-                self.rules.setdefault((chat_id, req.run.cwd), set()).add(req.rule)
+                self.rules.setdefault((chat_id, req.run.cwd), set()).update(req.rules)
             done = self._resolve(req, True, "", f"✅ Allowed, and from now on: {req.rule}")
             self.tg.answer_cbq(cbq_id, "Always allowed" if done else None)
-        elif choice == "y":
+        elif choice in ("y", "a"):
             done = self._resolve(req, True, "", "✅ Allowed")
             self.tg.answer_cbq(cbq_id, "Allowed" if done else None)
         else:

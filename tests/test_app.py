@@ -202,10 +202,13 @@ class ProjectActionTests(unittest.TestCase):
             self.assertTrue(handled)
             self.assertFalse(st.active)
             self.assertEqual(st.backend, "codex")
+            # the home panel, not the old message with small new/resume buttons
             _chat_id, text, markup = bot.tg.markup[-1]
-            labels = [button["text"] for button in markup["inline_keyboard"][0]]
-            self.assertEqual(labels, ["new"])          # resume (history) is Pro
-            self.assertIn("Agent: Codex", text)
+            self.assertIn("🏠 kickagents", text)
+            self.assertIn("🤖 Agent: Codex", text)
+            data = [b.get("callback_data") for row in markup["inline_keyboard"] for b in row]
+            self.assertIn("h:new", data)
+            self.assertNotIn("act:new", data)
             self.assertFalse(any("activated" in text for _cid, text in bot.tg.sent))
 
     def test_agent_command_in_free_mode_still_activates(self):

@@ -57,6 +57,16 @@ class ArgvTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--model") + 1], "opus")
         self.assertEqual(argv[argv.index("--effort") + 1], "high")
 
+    def test_claude_may_read_the_uploads_folder(self):
+        st = ChatState(cwd="/repo")
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch("agentbot.config.upload_dir", return_value=d):
+                argv = backends.get("claude").build_argv(cfg(), "hi", "/repo", None, st)
+                self.assertEqual(argv[argv.index("--add-dir") + 1], d)
+            with mock.patch("agentbot.config.upload_dir", return_value=d + "/missing"):
+                argv = backends.get("claude").build_argv(cfg(), "hi", "/repo", None, st)
+                self.assertNotIn("--add-dir", argv)        # nothing sent yet: no folder
+
     def test_cursor_argv_skips_auto_model(self):
         st = ChatState(cwd="/repo")
         st.cursor_model = "auto"

@@ -13,7 +13,6 @@ as normal formatted messages (`Runner.hold_text`); the last words are the answer
 message that notifies.
 """
 
-import re
 import threading
 import time
 
@@ -21,7 +20,6 @@ from . import render
 
 MAX_CARD_CHARS = 3800          # under Telegram's 4096 after entities are parsed
 TOOL_ICONS = "🔧📄✏️🔍🌐🌀🔔⏳⚠️💭📝🧩↳⛔🧹"
-_FENCE = re.compile(r"```[a-zA-Z]*\n?(.*?)```", re.S)
 
 
 def fmt_elapsed(sec):
@@ -38,11 +36,11 @@ def esc(s):
 
 
 def is_agent_text(line):
-    """True for the agent's own words (as opposed to a tool step or a status line)."""
+    """True for the agent's own words (as opposed to a tool step or a status line). Every
+    step starts with its icon (a command is "🔧 Bash" + a code block), so the words may hold
+    code blocks of their own: an answer with a snippet is still the answer."""
     stripped = (line or "").strip()
-    if not stripped or _FENCE.search(stripped):
-        return False
-    return stripped[0] not in TOOL_ICONS
+    return bool(stripped) and stripped[0] not in TOOL_ICONS
 
 
 class ProgressCard:

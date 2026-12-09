@@ -110,9 +110,10 @@ so resending the message usually works.
 - `./start.sh status` shows whether the LaunchAgent is loaded; read `launchd.err` in the
   kickagents folder for the reason.
 - `./start.sh restart` reinstalls and restarts it.
-- `Quit kickagents` in the menu bar stops the bot until the next login. Set
-  `TG_AGENT_LAUNCHD_KEEPALIVE="1"` in `secrets.env` and run `./start.sh restart` if you
-  want launchd to restart it after crashes and quits.
+- `Quit kickagents` in the menu bar stops the bot until the next login. After a crash
+  launchd starts it again by itself (10 seconds later). Set
+  `TG_AGENT_LAUNCHD_KEEPALIVE="1"` in `secrets.env` and run `./start.sh restart` to
+  restart it after quits too, `"0"` to never restart it.
 - Moved or renamed the kickagents folder? The LaunchAgent still points to the old path.
   Run `./install.sh` again from the new folder.
 - A project in Desktop, Documents or Downloads may be blocked for background processes

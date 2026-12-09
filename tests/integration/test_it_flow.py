@@ -64,6 +64,24 @@ class PromptFlow(BotTestCase):
         self.assertIn("example.py", text)                 # the tool call was shown
         self.assertNotIn("**Done.**", text)               # markdown was rendered, not raw
 
+    def test_a_notice_from_a_stopped_background_task_does_not_eat_the_task(self):
+        # live E2E: after Stop ended a background `sleep`, the next task got no answer:
+        # the bot ended at Claude's empty turn for the notice and killed Claude mid-answer
+        self.activate("claude")
+        self.ask("[[scenario:stale]] say the word", "PINEAPPLE")
+        text = self.text()
+        self.assertNotIn("🧹", text)
+        self.assertNotIn("incomplete", text)
+
+    def test_an_answer_about_401_and_rate_limits_is_not_a_block(self):
+        # live E2E: numbers 1..1200 contained "401" and the bot said "not logged in"
+        self.activate("claude")
+        self.ask("[[scenario:talk]] explain", "rate limit quota")
+        time.sleep(0.5)
+        text = self.text()
+        self.assertNotIn("🔑", text)                      # the "not logged in" notice
+        self.assertNotIn("🛑 Usage limit", text)
+
     def test_progress_card_then_the_agents_words_then_the_answer_in_order(self):
         self.activate("claude")
         self.ask("[[scenario:tool]] check", "The file looks fine.")
@@ -247,6 +265,13 @@ class CodexFlow(BotTestCase):
         self.assertEqual(second["argv"][:3], ["exec", "resume", f"codex-sess-{first['pid']}"])
         self.ask("[[scenario:tool]] p-cx3", "The file looks fine.")
         self.assertIn("cat /tmp/example.py", self.text())
+
+    def test_codex_logged_out_shows_only_the_login_notice(self):
+        # live E2E: the raw "codex error: unexpected status 401 ..." came first
+        self.activate("codex")
+        self.say("[[scenario:unauth]] hi")
+        self.expect("🔑")
+        self.assertNotIn("401", self.text())
 
     def test_codex_status_shows_model(self):
         self.activate("codex")

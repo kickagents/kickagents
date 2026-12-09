@@ -221,10 +221,21 @@ class Wizard:
                 "This is not a sandbox: an agent's own commands can still reach other files. "
                 "For an OS sandbox (Cursor/Codex) set TG_AGENT_SANDBOX=1."
                 f"{note}\nTap to select, or send a full path like /Users/me/work/api.")
-        if edit_cbq is not None and self.app._edit_callback_message(edit_cbq, text,
-                                                                     {"inline_keyboard": rows}):
+        markup = {"inline_keyboard": rows}
+        if edit_cbq is not None and self.app._edit_callback_message(edit_cbq, text, markup):
             return
-        self.app.tg.send_markup(chat_id, text, {"inline_keyboard": rows})
+        # a typed path updates the list already in the chat instead of sending it again
+        tg = self.app.tg
+        if w.get("list_mid") and tg.edit_message(chat_id, w["list_mid"], text, markup):
+            return
+        send_card = getattr(tg, "send_card", None)
+        if send_card is None:
+            tg.send_markup(chat_id, text, markup)
+            return
+        try:
+            w["list_mid"] = send_card(chat_id, text, markup, silent=False)
+        except TypeError:
+            w["list_mid"] = send_card(chat_id, text, markup)
 
     # -- 4. permissions --
     def _ask_permissions(self, chat_id, cbq=None):

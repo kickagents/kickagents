@@ -77,7 +77,7 @@ class CommandsMixin:
                               f"{st.cwd}\n\nType a task.{extra}\n"
                               "/new - new conversation · /cancel - interrupt")
 
-    def _select_backend_for_project(self, chat_id, st, backend_name):
+    def _select_backend_for_project(self, chat_id, st, backend_name, quiet=False):
         self._cancel_running(st)
         st.active = False
         st.backend = backend_name
@@ -87,7 +87,8 @@ class CommandsMixin:
         st.gen += 1
         self.set_menu_for(chat_id, st)
         self.persist.save_chat(chat_id, st)
-        self._send_project_actions(chat_id, st)
+        if not quiet:
+            self._send_project_actions(chat_id, st)
 
     def _project_actions_payload(self, st, intro=""):
         project = navigation.project_for_path(self.cfg, st.cwd)
@@ -193,7 +194,11 @@ class CommandsMixin:
             if not self._agent_allowed(chat_id, st, cmd[1:]):
                 return True
             if self.cfg.projects:
-                self._select_backend_for_project(chat_id, st, cmd[1:])
+                # same as the 🤖 button on the panel: switch, then show the panel (the old
+                # message with small new/resume buttons looked like another product)
+                self._select_backend_for_project(chat_id, st, cmd[1:], quiet=True)
+                ui.send(self, chat_id, st, "home",
+                        f"🤖 Agent: {ui.AGENT_LABELS.get(cmd[1:], cmd[1:].capitalize())}")
             else:
                 self._activate(chat_id, st, cmd[1:])
         elif cmd == "/stop":

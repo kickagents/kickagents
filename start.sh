@@ -98,6 +98,11 @@ run_foreground() {
   start_menu_bar
   wait "$bot_pid" || status=$?
   bot_pid=""
+  # stopped on purpose (menu bar "Quit kickagents" sends SIGTERM): a clean exit, so
+  # launchd does not start it again; a crash or a requested restart (75) is not clean
+  if [[ "$status" -eq 143 ]]; then
+    status=0
+  fi
   exit "$status"
 }
 
