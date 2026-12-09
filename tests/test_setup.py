@@ -116,6 +116,15 @@ class WizardFlowTests(unittest.TestCase):
                 bot.handle_callback(cbq("wz:prj:0"))
                 bot.handle_message(msg(typed))                     # a typed path
                 bot.handle_callback(cbq("wz:done"))
+                self.assertIn("3/4", bot.tg.edits[-1][2])
+                self.assertFalse(bot.cfg.projects)                 # not saved before the end
+                bot.handle_callback(cbq("wz:perm:ask"))
+                self.assertIn("4/4", bot.tg.edits[-1][2])
+                bot.handle_callback(cbq("wz:nav:on"))              # free edition: locked
+                self.assertIn(("q", "Every folder is a Pro feature"), bot.tg.cbq)
+                bot.handle_callback(cbq("wz:nav:off"))
+            self.assertTrue(bot.cfg.approvals)
+            self.assertTrue(bot.cfg.restrict_to_project)
             self.assertEqual(bot.cfg.default_backend, "codex")
             self.assertEqual([p.path for p in bot.cfg.projects],
                              [os.path.realpath(cands[0]), os.path.realpath(typed)])
@@ -189,6 +198,56 @@ class WizardFlowTests(unittest.TestCase):
                 bot.wiz().start(7)
                 bot.handle_callback(cbq("wz:agent:evil"))
             self.assertEqual(bot.wiz().chats[7]["step"], "agent")
+
+
+    def finish_setup(self, bot, d, perm, nav, pro=False):
+        os.makedirs(os.path.join(d, "work", "api", ".git"), exist_ok=True)
+        if pro:
+            bot.hooks.allows = lambda feature, n: True
+        with mock.patch.object(wizard, "find_agents",
+                               return_value=[("claude", "Claude Code", "/bin/claude")]):
+            bot.wiz().start(7)
+            for data in ("wz:agent:claude", "wz:prj:0", "wz:done", perm, nav):
+                bot.handle_callback(cbq(data))
+        return envfile.read(os.path.join(d, "secrets.env"))
+
+    def test_allow_everything_and_any_folder_are_saved(self):
+        with tempfile.TemporaryDirectory() as d:
+            bot = setup_app(d, code="", allowed={7})
+            saved = self.finish_setup(bot, d, "wz:perm:all", "wz:nav:on", pro=True)
+            self.assertFalse(bot.cfg.approvals)
+            self.assertEqual(bot.cfg.permission_mode, "bypassPermissions")
+            self.assertFalse(bot.cfg.restrict_to_project)
+            self.assertEqual(saved["TG_AGENT_APPROVALS"], "0")
+            self.assertEqual(saved["TG_AGENT_CLAUDE_PERMISSION_MODE"], "bypassPermissions")
+            self.assertEqual(saved["TG_AGENT_FREE_NAVIGATION"], "1")
+            done = [e[2] for e in bot.tg.edits if "Setup done" in e[2]][-1]
+            self.assertIn("Permissions: ⚡ allow everything", done)
+            self.assertIn("Folders: 🧭 any folder", done)
+
+    def test_running_setup_again_can_go_back_to_asking(self):
+        with tempfile.TemporaryDirectory() as d:
+            bot = setup_app(d, code="", allowed={7})
+            self.finish_setup(bot, d, "wz:perm:all", "wz:nav:on", pro=True)
+            saved = self.finish_setup(bot, d, "wz:perm:ask", "wz:nav:off", pro=True)
+            self.assertTrue(bot.cfg.approvals)
+            self.assertEqual(bot.cfg.permission_mode, "acceptEdits")
+            self.assertTrue(bot.cfg.restrict_to_project)
+            for key in ("TG_AGENT_APPROVALS", "TG_AGENT_CLAUDE_PERMISSION_MODE",
+                        "TG_AGENT_FREE_NAVIGATION"):
+                self.assertNotIn(key, saved)
+            self.assertEqual(bot.store.get(7).cwd, bot.cfg.projects[0].path)
+
+    def test_steps_ignore_buttons_from_another_step(self):
+        with tempfile.TemporaryDirectory() as d:
+            bot = setup_app(d, code="", allowed={7})
+            with mock.patch.object(wizard, "find_agents",
+                                   return_value=[("claude", "Claude Code", "/bin/claude")]):
+                bot.wiz().start(7)
+                bot.handle_callback(cbq("wz:perm:all"))          # an old message's button
+                bot.handle_callback(cbq("wz:nav:off"))
+            self.assertEqual(bot.wiz().chats[7]["step"], "agent")
+            self.assertTrue(bot.cfg.approvals)
 
 
 class HelpersTests(unittest.TestCase):

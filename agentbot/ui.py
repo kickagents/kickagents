@@ -138,6 +138,8 @@ def settings(app, st):
         rows.append(pro[i:i + 2])
     free = not app.cfg.restrict_to_project
     rows.append([_btn(f"🧭 All folders: {'on' if free else 'off'}", "h:nav")])
+    rows.append([_btn("⚡ Permissions: allow everything" if not app.cfg.approvals
+                      else "🛡 Permissions: ask me", "h:perm")])
     rows.append([_btn("🔁 Run setup again", "h:setup")])
     rows.append([_btn("🔑 License" if app.hooks.edition == "pro" else "⭐ Pro", "h:pro")])
     rows.append(back_row())
@@ -186,6 +188,54 @@ def set_free_navigation(app, on):
     return saved
 
 
+CLAUDE_ALLOW_ALL = "bypassPermissions"
+
+
+def permissions_screen(app, st, note=""):
+    """Ask in Telegram before risky actions (default) or let the agent do everything."""
+    ask = app.cfg.approvals
+    text = ("🛡 Permissions\n\n"
+            f"Now: {'ask me' if ask else 'allow everything'}.\n\n"
+            "• 🛡 Ask me: when the agent wants to run a command or change something its "
+            "rules do not allow, you get Allow / Deny buttons here and it waits for you.\n"
+            "• ⚡ Allow everything: the agent does whatever it decides without asking, like "
+            "Claude's --dangerously-skip-permissions, Cursor's --force or Codex's full "
+            "access. Fast, but nothing stops a wrong command.")
+    if note:
+        text = f"{note}\n\n{text}"
+    rows = [[_btn(("✅ " if ask else "") + "🛡 Ask me", "h:perm:ask")],
+            [_btn(("" if ask else "✅ ") + "⚡ Allow everything", "h:perm:all")],
+            back_row()]
+    return text, {"inline_keyboard": rows}
+
+
+def set_permissions(app, allow_all):
+    """Switch between asking (Allow / Deny buttons) and allowing everything, now and in
+    secrets.env. Allowing everything turns approvals off for all agents (Cursor --force,
+    Codex full access) and runs Claude in bypassPermissions mode; asking restores Claude's
+    mode only if it was that one, so a hand-set mode is kept."""
+    mode = app.cfg.permission_mode
+    values = {"TG_AGENT_APPROVALS": "0" if allow_all else None}
+    if allow_all:
+        mode = CLAUDE_ALLOW_ALL
+        values["TG_AGENT_CLAUDE_PERMISSION_MODE"] = CLAUDE_ALLOW_ALL
+    elif mode == CLAUDE_ALLOW_ALL:
+        mode = "acceptEdits"
+        values["TG_AGENT_CLAUDE_PERMISSION_MODE"] = None
+        values["TGCLAUDE_PERMISSION_MODE"] = None
+    saved = False
+    path = app.cfg.secrets_path
+    if path:
+        try:
+            envfile.set_vars(path, values)
+            saved = True
+        except OSError as e:
+            print(f"[warn] permissions: cannot write {path}: {e}", flush=True)
+    app.cfg = dataclasses.replace(app.cfg, approvals=not allow_all, permission_mode=mode)
+    app.audit(event="permissions", allow_all=bool(allow_all))
+    return saved
+
+
 def help_screen(app, st):
     text = ("❓ How it works\n\n"
             "Pick a project and an agent here, then just type the task as a message. "
@@ -211,13 +261,14 @@ def pro_screen(app, st):
 
 
 SCREENS = {"home": home, "prj": projects, "agt": agents, "set": settings,
-           "help": help_screen, "pro": pro_screen, "nav": navigation_screen}
+           "help": help_screen, "pro": pro_screen, "nav": navigation_screen,
+           "perm": permissions_screen}
 
 
 def render(app, st, screen, note=""):
     fn = SCREENS[screen]
-    return fn(app, st, note) if note and fn in (home, projects, agents, navigation_screen) \
-        else fn(app, st)
+    with_note = (home, projects, agents, navigation_screen, permissions_screen)
+    return fn(app, st, note) if note and fn in with_note else fn(app, st)
 
 
 def send(app, chat_id, st, screen="home", note=""):
@@ -333,6 +384,12 @@ def on_callback(app, cbq, chat_id, st, data):
             toast = "All folders are open" if on else "Projects only"
             note = "" if saved else "⚠️ Not saved to secrets.env: lasts until a restart."
             show(app, cbq, chat_id, st, "nav", note)
+        elif action in ("perm:ask", "perm:all"):
+            allow_all = action == "perm:all"
+            saved = set_permissions(app, allow_all)
+            toast = "Allow everything" if allow_all else "Ask me"
+            note = "" if saved else "⚠️ Not saved to secrets.env: lasts until a restart."
+            show(app, cbq, chat_id, st, "perm", note)
         elif action.startswith("cmd:"):
             cmd = app.hooks.commands.get("/" + action[4:])
             if cmd is None or action[4:] not in dict(PRO_SHORTCUTS):

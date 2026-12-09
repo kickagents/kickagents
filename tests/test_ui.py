@@ -131,6 +131,31 @@ class UiTests(unittest.TestCase):
         tap(self.bot, "h:cmd:stop", message_id=21)              # not a panel shortcut
         self.assertEqual(called, [1])
 
+    def test_permissions_switch_from_settings(self):
+        import dataclasses
+        from agentbot import envfile
+        path = os.path.join(self.tmp.name, "secrets.env")
+        self.bot.cfg = dataclasses.replace(self.bot.cfg, secrets_path=path)
+        self.bot.audit = lambda **kw: None
+        _, markup = ui.settings(self.bot, self.st)
+        self.assertIn("h:perm", all_data(markup))
+        tap(self.bot, "h:perm:all")
+        self.assertFalse(self.bot.cfg.approvals)
+        self.assertEqual(self.bot.cfg.permission_mode, "bypassPermissions")
+        self.assertIn("Now: allow everything", self.last_screen()[0])
+        self.assertEqual(envfile.read(path)["TG_AGENT_APPROVALS"], "0")
+        tap(self.bot, "h:perm:ask", message_id=11)
+        self.assertTrue(self.bot.cfg.approvals)
+        self.assertEqual(self.bot.cfg.permission_mode, "acceptEdits")
+        self.assertEqual(envfile.read(path), {})
+
+    def test_asking_keeps_a_hand_set_claude_mode(self):
+        import dataclasses
+        self.bot.cfg = dataclasses.replace(self.bot.cfg, permission_mode="plan")
+        self.bot.audit = lambda **kw: None
+        tap(self.bot, "h:perm:ask")
+        self.assertEqual(self.bot.cfg.permission_mode, "plan")
+
 
 if __name__ == "__main__":
     unittest.main()

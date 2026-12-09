@@ -130,6 +130,8 @@ class RealTelegram(unittest.TestCase):
         folders = self.wait_message("Which folders")
         self.tap(folders, "wz:prj:")
         self.tap(self.wait_message("Which folders"), "wz:done")
+        self.tap(self.wait_message("3/4"), "wz:perm:ask")
+        self.tap(self.wait_message("4/4"), "wz:nav:off")
         self.wait_message("Send your first task now")
 
     def test_2_task_progress_card_and_answer(self):

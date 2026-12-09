@@ -117,9 +117,13 @@ Telegram. Rebuild it any time with `bin/build-macos-app.sh`.
 Claude asks you in Telegram before a tool call its permission rules would block: Allow,
 Deny, or "Always allow" that kind of call in this project. Cursor asks the same way while it
 runs (the bot talks to it over the Agent Client Protocol), so Allow continues the same run.
-Codex cannot ask while it runs, so it runs restricted and the bot shows what it skipped,
-with "Allow and continue". Set `TG_AGENT_APPROVALS=0` to let every agent run everything
-without asking.
+Codex asks the same way too (over `codex app-server`). Cursor chats started before this
+mode keep the old way: what was skipped is listed after the run, with "Allow and continue".
+
+Setup asks which you prefer, and ⚙️ Settings → 🛡 Permissions switches it later: "Ask me"
+(the default) or "Allow everything", where every agent runs without asking (Claude in
+`bypassPermissions` mode, Cursor with `--force`, Codex with full access). In `secrets.env`
+that is `TG_AGENT_APPROVALS=0`.
 
 ## Chat commands
 

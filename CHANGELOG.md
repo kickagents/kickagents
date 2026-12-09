@@ -6,6 +6,9 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+- Setup has two more steps: permissions ("Ask me" with Allow / Deny buttons, or "Allow
+  everything" for all agents) and folders (only your projects, or any folder with Pro).
+  Both can be changed later in ⚙️ Settings.
 - License: the core is Fair Source, FSL-1.1-MIT (each release becomes MIT two years after
   it ships). It replaces MIT before the repository goes public. README states that free
   features never move to Pro.

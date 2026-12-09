@@ -9,9 +9,13 @@ Flow (the installer writes a one-time `TG_AGENT_SETUP_CODE` and prints a link
 2. Agent. Buttons for the agent CLIs found on this machine; saved as the default agent.
 3. Projects. Buttons for git repositories found under the home folder, or a typed path;
    saved as `TG_AGENT_PROJECTS`.
+4. Permissions. Ask in Telegram before risky actions (Allow / Deny buttons, the default) or
+   allow everything, like the agents' own "skip permissions" modes (`TG_AGENT_APPROVALS=0`).
+5. Folders. Only the chosen projects (default) or every folder (`TG_AGENT_FREE_NAVIGATION`,
+   Pro).
 
 Settings are written to `secrets.env` and applied at once, no restart. Until projects are
-chosen the bot runs no agent (setup mode). `/setup` runs steps 2-3 again.
+chosen the bot runs no agent (setup mode). `/setup` runs steps 2-5 again.
 """
 
 from __future__ import annotations
@@ -196,7 +200,7 @@ class Wizard:
                 for name, label, _ in found]
         note = "" if self.app.hooks.allows("agents", 2) else \
             "\nThe free edition uses one agent; Pro switches between all of them."
-        self.app.tg.send_markup(chat_id, "1/2 · Which agent should the bot run?" + note,
+        self.app.tg.send_markup(chat_id, "1/4 · Which agent should the bot run?" + note,
                                 {"inline_keyboard": rows})
 
     # -- 3. projects --
@@ -212,7 +216,7 @@ class Wizard:
             f" The free edition uses up to {cap}."
         found = ("Your git projects, most recently worked on first. " if w["cands"] else
                  "No git projects found in your home folder. ")
-        text = (f"2/2 · Which folders may the agent work in? {found}"
+        text = (f"2/4 · Which folders may the agent work in? {found}"
                 "The bot starts agents only there. "
                 "This is not a sandbox: an agent's own commands can still reach other files. "
                 "For an OS sandbox (Cursor/Codex) set TG_AGENT_SANDBOX=1."
@@ -221,6 +225,44 @@ class Wizard:
                                                                      {"inline_keyboard": rows}):
             return
         self.app.tg.send_markup(chat_id, text, {"inline_keyboard": rows})
+
+    # -- 4. permissions --
+    def _ask_permissions(self, chat_id, cbq=None):
+        w = self.chats[chat_id]
+        names = ", ".join(n for n, _ in projects_value(
+            [w["cands"][i] for i in sorted(w["sel"])]))
+        text = (f"Projects: {names}\n\n"
+                "3/4 · Should the agent ask you before risky actions?\n\n"
+                "• 🛡 Ask me: when the agent wants to run a command or change something its "
+                "rules do not allow, you get Allow / Deny buttons here and it waits for you.\n"
+                "• ⚡ Allow everything: the agent does whatever it decides without asking, "
+                "like Claude's --dangerously-skip-permissions, Cursor's --force or Codex's "
+                "full access. Fast, but nothing stops a wrong command.\n\n"
+                "You can change this later in ⚙️ Settings.")
+        rows = [[{"text": "🛡 Ask me (recommended)", "callback_data": "wz:perm:ask"}],
+                [{"text": "⚡ Allow everything", "callback_data": "wz:perm:all"}]]
+        self._show(chat_id, cbq, text, rows)
+
+    # -- 5. folders --
+    def _ask_folders(self, chat_id, cbq=None):
+        w = self.chats[chat_id]
+        pro = self.app.hooks.allows("free_navigation", 1)
+        text = ("Permissions: " + ("⚡ allow everything" if w.get("allow_all") else "🛡 ask me")
+                + "\n\n4/4 · Where may you go with 📂 Folders and /cd?\n\n"
+                "• 📁 Only my projects: the agent starts only in the folders you picked.\n"
+                "• 🧭 Any folder: browse the whole computer (/cd .. goes up) and start the "
+                "agent anywhere your user can.\n\n"
+                "You can change this later in ⚙️ Settings.")
+        rows = [[{"text": "📁 Only my projects (recommended)", "callback_data": "wz:nav:off"}],
+                [{"text": "🧭 Any folder" + ("" if pro else " 🔒 Pro"),
+                  "callback_data": "wz:nav:on"}]]
+        self._show(chat_id, cbq, text, rows)
+
+    def _show(self, chat_id, cbq, text, rows):
+        markup = {"inline_keyboard": rows}
+        if cbq is not None and self.app._edit_callback_message(cbq, text, markup):
+            return
+        self.app.tg.send_markup(chat_id, text, markup)
 
     def _label(self, path):
         """'api · ~/work' : the project's name first, then where it lives."""
@@ -284,6 +326,19 @@ class Wizard:
                 tg.answer_cbq(cbq_id, "Pick at least one folder")
                 return
             tg.answer_cbq(cbq_id)
+            w["step"] = "permissions"
+            self._ask_permissions(chat_id, cbq)
+        elif data in ("wz:perm:ask", "wz:perm:all") and w["step"] == "permissions":
+            w["allow_all"] = data == "wz:perm:all"
+            w["step"] = "folders"
+            tg.answer_cbq(cbq_id, "Allow everything" if w["allow_all"] else "Ask me")
+            self._ask_folders(chat_id, cbq)
+        elif data in ("wz:nav:off", "wz:nav:on") and w["step"] == "folders":
+            if data == "wz:nav:on" and not self.app.hooks.allows("free_navigation", 1):
+                tg.answer_cbq(cbq_id, "Every folder is a Pro feature")
+                return
+            w["free_nav"] = data == "wz:nav:on"
+            tg.answer_cbq(cbq_id)
             self._finish(chat_id, cbq)
         else:
             tg.answer_cbq(cbq_id)
@@ -296,15 +351,20 @@ class Wizard:
         saved = self._save({"TG_AGENT_PROJECTS": value,
                             "TG_AGENT_DEFAULT_AGENT": w["agent"] or None})
         app = self.app
+        from . import ui                     # ui imports this module
+        if "allow_all" in w:
+            saved = ui.set_permissions(app, w["allow_all"]) and saved
         projects = tuple(Project(name=n, path=p) for n, p in named)
-        # free navigation (an explicit opt-in, Pro) stays as it was: picking projects only
-        # sets the shortcuts and the start folder
+        # the projects are the shortcuts and the start folder; step 5 (free navigation)
+        # is applied after them, so closing it moves chats into the new projects
         app.cfg = dataclasses.replace(app.cfg, projects=projects,
                                       start_dir=projects[0].path,
                                       default_backend=w["agent"] or app.cfg.default_backend)
         app._limit_projects()
         app.store._start_dir = app.cfg.start_dir
         app.store._default_backend = app.cfg.default_backend
+        if "free_nav" in w and w["free_nav"] != (not app.cfg.restrict_to_project):
+            saved = ui.set_free_navigation(app, w["free_nav"]) and saved
         st = app.store.get(chat_id)
         st.cwd, st.active, st.session = app.cfg.start_dir, False, None
         if w["agent"]:
@@ -314,7 +374,11 @@ class Wizard:
         app.persist.save_chat(chat_id, st)
         app.audit(event="setup_done", projects=[p for _, p in named], agent=w["agent"])
         lines = ["🎉 Setup done.", f"Agent: {w['agent'].capitalize()}",
-                 "Projects: " + ", ".join(n for n, _ in named)]
+                 "Projects: " + ", ".join(n for n, _ in named),
+                 "Permissions: " + ("⚡ allow everything" if not app.cfg.approvals
+                                    else "🛡 ask me"),
+                 "Folders: " + ("🧭 any folder" if not app.cfg.restrict_to_project
+                                else "📁 only my projects")]
         if getattr(app, "_project_notice", ""):
             lines.append(app._project_notice)
         if not saved:
@@ -342,6 +406,9 @@ class Wizard:
             return
         w = self.chats[chat_id]
         self.app.tg.send(chat_id, "Finish the setup first: "
-                         + ("pick an agent above." if w["step"] == "agent"
-                            else "pick folders above and tap Done."))
+                         + {"agent": "pick an agent above.",
+                            "projects": "pick folders above and tap Done.",
+                            "permissions": "choose how the agent asks for permission above.",
+                            "folders": "choose where you may go above."}.get(
+                                w["step"], "finish the step above."))
 

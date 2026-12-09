@@ -243,6 +243,15 @@ class ArgvTests(unittest.TestCase):
             self.assertEqual(old[old.index("--resume") + 1], "OLD")
             new = cursor.build_argv(self.cfg(approvals=True), "t", "/repo", "NEW", st)
             self.assertEqual(new[:2], [sys.executable, BRIDGE])
+            # "allow everything" (approvals off): an ACP session still goes through the
+            # bridge, every prompt answered yes; `-p --resume` would not find it
+            off = cursor.build_argv(self.cfg(approvals=False), "t", "/repo", "NEW", st)
+            self.assertEqual(off[:2], [sys.executable, BRIDGE])
+            self.assertIn("--auto-allow", off)
+            self.assertEqual(cursor.approval_argv(off, "/s", "k")[-2:], ["cursor-agent", "acp"])
+            old_off = cursor.build_argv(self.cfg(approvals=False), "t", "/repo", "OLD", st)
+            self.assertEqual(old_off[:2], ["cursor-agent", "-p"])
+            self.assertIn("--force", old_off)
 
 
 if __name__ == "__main__":

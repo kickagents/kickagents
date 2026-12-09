@@ -55,12 +55,14 @@ class CursorBackend(Backend):
         return ""
 
     def build_argv(self, cfg, prompt, cwd, session, st):
-        if self.live_approvals(cfg) and self.session_store(session, cwd) != "chat":
-            # one ACP session for every turn: "allow everything once" auto-answers the
-            # prompts instead of switching to `-p --force` (ACP and `-p` sessions do not
-            # share history)
+        store = self.session_store(session, cwd)
+        live = self.live_approvals(cfg)
+        if (live and store != "chat") or (store == "acp" and not getattr(cfg, "sandbox", False)):
+            # one ACP session for every turn: "allow everything" (once, or as the setting)
+            # auto-answers the prompts instead of switching to `-p --force` (ACP and `-p`
+            # sessions do not share history)
             argv = [sys.executable, BRIDGE, "--cwd", cwd or ".", "--prompt", prompt]
-            if st.allow_all_once:
+            if st.allow_all_once or not live:
                 argv.append("--auto-allow")
             model = self._model_arg(st)
             if model:
