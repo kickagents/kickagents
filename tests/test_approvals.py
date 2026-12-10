@@ -69,7 +69,7 @@ class RuleTests(unittest.TestCase):
                          f"Read in ~{os.sep}p")
         allowed = {f"Read in {d}"}
         self.assertTrue(approvals.covered(f"Read in {d}", allowed))
-        self.assertTrue(approvals.covered(f"Read in {d}/src", allowed))
+        self.assertTrue(approvals.covered(f"Read in {os.path.join(d, 'src')}", allowed))
         self.assertFalse(approvals.covered(f"Read in {d}x", allowed))      # a sibling, not a child
         self.assertFalse(approvals.covered(f"Read in {os.path.dirname(d)}", allowed))
         self.assertFalse(approvals.covered(f"Edit in {d}", allowed))

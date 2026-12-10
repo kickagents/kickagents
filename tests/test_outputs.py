@@ -89,6 +89,17 @@ class SendMarkerTests(unittest.TestCase):
         self.assertEqual(got, [os.path.realpath("/work/plan/pic.png"),
                                os.path.realpath("/tmp/a.txt")])
 
+    def test_an_unreachable_path_is_skipped_not_raised(self):
+        real = os.path.realpath
+
+        def flaky(p):
+            if "srv" in p:
+                raise FileNotFoundError("[WinError 53] The network path was not found")
+            return real(p)
+        with mock.patch.object(outputs.os.path, "realpath", flaky):
+            got = outputs.send_requests("[[send: /srv/x.txt]]\n[[send: /work/a.txt]]", "/work")
+        self.assertEqual(got, [real("/work/a.txt")])
+
     def test_markers_are_hidden_from_the_chat(self):
         text = "Sending it now.\n[[send: /x/pic.png]]\n\nDone [[send: /y]] here."
         self.assertEqual(outputs.strip_send_markers(text), "Sending it now.\n\nDone  here.")

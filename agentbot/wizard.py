@@ -298,8 +298,11 @@ class Wizard:
             (oscompat.IS_WINDOWS and re.match(r"^(?:[A-Za-z]:[\\/]|\\\\)", t) is not None)
         if not w or w["step"] != "projects" or not is_path:
             return False
-        real = os.path.realpath(os.path.expanduser(text.strip()))
-        if not os.path.isdir(real):
+        try:
+            real = os.path.realpath(os.path.expanduser(text.strip()))
+        except OSError:                # Windows: an unreachable network share
+            real = ""
+        if not real or not os.path.isdir(real):
             self.app.tg.send(chat_id, f"Not a folder: {text.strip()}")
             return True
         if real not in w["cands"]:
