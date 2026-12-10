@@ -33,6 +33,7 @@ def alive(pid):
     return bool(out) and not out.startswith("Z")
 
 
+@unittest.skipIf(os.name == "nt", "process groups; Windows Stop is in test_oscompat")
 class KillTreeTests(unittest.TestCase):
     def test_background_command_in_its_own_group_is_stopped_too(self):
         p = subprocess.Popen([sys.executable, "-c", AGENT], stdout=subprocess.PIPE,

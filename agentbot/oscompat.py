@@ -1,0 +1,317 @@
+"""What differs between macOS/Linux and Windows, in one place.
+
+Everything else in the bot is the same on every system. On macOS and Linux these helpers do
+exactly what the code did before (process groups, `ps`, Unix sockets, chmod); Windows gets
+its own branch:
+
+- starting an agent: its own process group, no console window;
+- Stop: `taskkill /T /F` ends the agent and everything it started;
+- the approvals channel: Unix socket, or on Windows 127.0.0.1 TCP (every request still
+  carries the run's random key);
+- npm shims (`codex.cmd`): run `node <script>` directly, never through cmd.exe, so a task
+  text with `&`, `|` or `%` can never become a command.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+
+IS_WINDOWS = os.name == "nt"
+
+SIGTERM = signal.SIGTERM
+SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)    # Windows has no SIGKILL
+
+_CREATE_NEW_PROCESS_GROUP = 0x00000200
+_CREATE_NO_WINDOW = 0x08000000
+
+
+def popen_kwargs():
+    """Popen arguments that start an agent detached from the bot, so Stop can end it and
+    everything it started without touching the bot."""
+    if IS_WINDOWS:
+        return {"creationflags": _CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW}
+    return {"start_new_session": True}
+
+
+def run_kwargs():
+    """subprocess.run arguments for short helper commands (no console window on Windows)."""
+    return {"creationflags": _CREATE_NO_WINDOW} if IS_WINDOWS else {}
+
+
+# -- Stop ---------------------------------------------------------------------------------
+
+def descendants(pid):
+    """Every process started under `pid` (children, grandchildren...), from `ps`."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True,
+                             text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    children = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
+    found, stack = [], [pid]
+    while stack:
+        for child in children.get(stack.pop(), ()):
+            if child not in found:
+                found.append(child)
+                stack.append(child)
+    return found
+
+
+# Windows: each agent run gets a Job Object with "kill on job close". Everything the agent
+# starts stays in the job (no breakaway), so Stop ends the whole tree even when a parent
+# already exited (taskkill /T misses those), and if the bot itself dies Windows closes the
+# job and ends the agents with it. taskkill stays as the fallback.
+_JOBS = {}                                    # pid -> (Popen, job handle)
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+
+
+def _kernel32():
+    import ctypes
+    return ctypes.WinDLL("kernel32", use_last_error=True)
+
+
+def _new_job():
+    import ctypes
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class Io(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_uint64) for n in ("ReadOperationCount", "WriteOperationCount",
+                                                    "OtherOperationCount", "ReadTransferCount",
+                                                    "WriteTransferCount", "OtherTransferCount")]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", Io),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    k = _kernel32()
+    k.CreateJobObjectW.restype = wintypes.HANDLE
+    job = k.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    info = Extended()
+    info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not k.SetInformationJobObject(wintypes.HANDLE(job), _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                                     ctypes.byref(info), ctypes.sizeof(info)):
+        k.CloseHandle(wintypes.HANDLE(job))
+        return None
+    return job
+
+
+def track(proc):
+    """Put a just-started agent (Popen) into its own job (Windows; elsewhere nothing to do:
+    the process group does this job). Best effort: without a job Stop uses taskkill."""
+    if not IS_WINDOWS:
+        return
+    for pid, (p, job) in list(_JOBS.items()):         # finished runs: free their jobs
+        if p.poll() is not None:
+            _close_job(pid)
+    try:
+        from ctypes import wintypes
+        job = _new_job()
+        if job and _kernel32().AssignProcessToJobObject(wintypes.HANDLE(job),
+                                                        wintypes.HANDLE(int(proc._handle))):
+            _JOBS[proc.pid] = (proc, job)
+        elif job:
+            _kernel32().CloseHandle(wintypes.HANDLE(job))
+    except Exception:  # noqa: BLE001 - never fail a run over this
+        pass
+
+
+def _close_job(pid, terminate=False):
+    entry = _JOBS.pop(pid, None)
+    if entry is None:
+        return False
+    try:
+        from ctypes import wintypes
+        k = _kernel32()
+        if terminate:
+            k.TerminateJobObject(wintypes.HANDLE(entry[1]), 1)
+        k.CloseHandle(wintypes.HANDLE(entry[1]))      # kill on close: the rest goes too
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
+def _kill_tree_windows(pid):
+    """The run's job ends the whole tree; without one, taskkill /T follows the parent links Windows keeps, /F does not wait for the
+    process to agree (console agents have no window to close)."""
+    try:
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                       timeout=15, **run_kwargs())
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def kill_tree(pid, sig=SIGKILL):
+    """Stop an agent and everything it started. The agent runs in its own process group,
+    but an agent may put a background command in a group of its own (Claude's
+    `run_in_background` does), which a plain killpg missed: `sleep 60` kept running after
+    Stop. The tree is read before anything is killed, while the parent links still exist.
+    The bot's own group is never signalled. On Windows there are no signals to choose
+    from: the tree is ended."""
+    if IS_WINDOWS:
+        if not _close_job(pid, terminate=True):
+            _kill_tree_windows(pid)
+        return
+    tree = descendants(pid)
+    own = os.getpgid(0)
+    groups = set()
+    for p in [pid] + tree:
+        try:
+            g = os.getpgid(p)
+        except (ProcessLookupError, PermissionError, OSError):
+            continue
+        if g != own:
+            groups.add(g)
+    for g in groups:
+        try:
+            os.killpg(g, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    for p in tree:                       # a child that shares the bot's group, just in case
+        try:
+            if os.getpgid(p) == own:
+                os.kill(p, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+
+def kill_group(pid, sig=SIGTERM):
+    """End one helper started with popen_kwargs() (Pro's recovery and usage probes)."""
+    if IS_WINDOWS:
+        _kill_tree_windows(pid)
+        return
+    try:
+        os.killpg(os.getpgid(pid), sig)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
+# -- the approvals channel ----------------------------------------------------------------
+
+TCP_PREFIX = "tcp:"
+
+
+def listen(path):
+    """A listening socket for the approvals channel. Returns (socket, address the helpers
+    connect to): the Unix socket path, or on Windows `tcp:127.0.0.1:<port>`."""
+    if IS_WINDOWS or not hasattr(socket, "AF_UNIX"):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))               # loopback only, a free port
+        sock.listen(16)
+        return sock, f"{TCP_PREFIX}127.0.0.1:{sock.getsockname()[1]}"
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(path)
+    os.chmod(path, 0o600)
+    sock.listen(16)
+    return sock, path
+
+
+def connect(address, timeout=None):
+    """Connect to an address from listen(). The helpers in bin/ carry a copy of this."""
+    if address.startswith(TCP_PREFIX):
+        host, port = address[len(TCP_PREFIX):].rsplit(":", 1)
+        return socket.create_connection((host, int(port)), timeout=timeout)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    if timeout is not None:
+        sock.settimeout(timeout)
+    sock.connect(address)
+    return sock
+
+
+# -- files --------------------------------------------------------------------------------
+
+def make_private(path, mode=0o600):
+    """Owner-only access. On Windows chmod only sets read-only, so it is skipped: files
+    under the user's profile (%USERPROFILE%, %LOCALAPPDATA%) are private to that user by
+    default."""
+    if IS_WINDOWS:
+        return
+    os.chmod(path, mode)
+
+
+# -- one copy only -------------------------------------------------------------------------
+
+def lock_single(path):
+    """Hold an exclusive lock on `path` for the life of this process. Returns the open file
+    (keep it), or None when another process holds it: two copies of the bot would fight
+    over Telegram's updates (409 Conflict). The OS drops the lock when the process dies."""
+    f = open(path, "a+")
+    try:
+        if IS_WINDOWS:
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+# -- starting agent CLIs ------------------------------------------------------------------
+
+# npm's cmd-shim: `"%_prog%"  "%dp0%\node_modules\@openai\codex\bin\codex.js" %*`
+_SHIM_SCRIPT = re.compile(r'"%~?dp0%?\\([^"]+?\.(?:js|cjs|mjs))"', re.IGNORECASE)
+
+
+def resolve_argv(argv):
+    """argv ready for Popen. On macOS/Linux unchanged. On Windows the program is looked
+    up with PATHEXT (`claude` -> claude.exe), and an npm `.cmd` shim is replaced by
+    `node <script>`: running a .cmd hands the whole line to cmd.exe, which would treat
+    `&`, `|` or `%VAR%` in a task text as commands. A batch file that is not an npm shim
+    is refused (ValueError) for the same reason. A `.py` file runs with this Python."""
+    if not IS_WINDOWS or not argv:
+        return list(argv)
+    if argv[0].lower().endswith(".py") and os.path.isfile(argv[0]):
+        return [sys.executable] + list(argv)          # a Python script (wrappers, tests)
+    found = shutil.which(argv[0]) or argv[0]
+    if not found.lower().endswith((".cmd", ".bat")):
+        return [found] + list(argv[1:])
+    script = _shim_script(found)
+    if script is None:
+        raise ValueError(f"{found} is a batch file; set the agent's .exe path instead")
+    node = os.path.join(os.path.dirname(found), "node.exe")
+    if not os.path.isfile(node):
+        node = shutil.which("node") or "node"
+    return [node, script] + list(argv[1:])
+
+
+def _shim_script(cmd_path):
+    try:
+        with open(cmd_path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return None
+    m = _SHIM_SCRIPT.search(text)
+    if not m:
+        return None
+    rel = m.group(1).replace("\\", os.sep)
+    script = os.path.normpath(os.path.join(os.path.dirname(cmd_path), rel))
+    return script if os.path.isfile(script) else None

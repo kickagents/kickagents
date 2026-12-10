@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 
+from .. import oscompat
 from .base import Backend, _cmd_block, _note_paths, _emit_tool, _short_input, is_auth_error, _usage_input_tokens, _context_line, _window_from_name, _split_model_effort
 
 
@@ -192,9 +193,10 @@ class CursorBackend(Backend):
 
     def auth_status(self, cfg):
         try:
-            r = subprocess.run([cfg.cursor_bin, "status"], capture_output=True,
-                               text=True, timeout=20)
-        except (OSError, subprocess.SubprocessError) as e:
+            r = subprocess.run(oscompat.resolve_argv([cfg.cursor_bin, "status"]),
+                               capture_output=True, text=True, timeout=20,
+                               **oscompat.run_kwargs())
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
             return False, f"couldn't run {cfg.cursor_bin} status: {e}"
         out = (r.stdout or "") + (r.stderr or "")
         ok = r.returncode == 0 and not is_auth_error(out)

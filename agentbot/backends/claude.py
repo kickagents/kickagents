@@ -5,6 +5,7 @@ import os
 import subprocess
 import time
 
+from .. import oscompat
 from .. import config as _config
 from .base import Backend, _emit_tool, _usage_input_tokens, _context_line
 
@@ -211,9 +212,10 @@ class ClaudeBackend(Backend):
 
     def auth_status(self, cfg):
         try:
-            r = subprocess.run([cfg.claude_bin, "auth", "status", "--json"],
-                               capture_output=True, text=True, timeout=20)
-        except (OSError, subprocess.SubprocessError) as e:
+            r = subprocess.run(oscompat.resolve_argv([cfg.claude_bin, "auth", "status", "--json"]),
+                               capture_output=True, text=True, timeout=20,
+                               **oscompat.run_kwargs())
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
             return False, f"couldn't run {cfg.claude_bin} auth status: {e}"
         try:
             d = json.loads(r.stdout or "{}")

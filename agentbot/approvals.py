@@ -19,11 +19,12 @@ import re
 import secrets
 import shlex
 import shutil
-import socket
 import sys
 import tempfile
 import threading
 import time
+
+from . import oscompat
 
 BROKER = None                     # the app's broker (set by App.run); None in unit tests
 REMIND_AFTER_SEC = 120
@@ -214,16 +215,14 @@ class ApprovalBroker:
         self.rules = {}               # (chat_id, cwd) -> set of rules
         self.counter = 0
         self.dir = tempfile.mkdtemp(prefix="kickagents-")
-        os.chmod(self.dir, 0o700)
+        oscompat.make_private(self.dir, 0o700)
         self.path = os.path.join(self.dir, "approve.sock")
         self.sock = None
 
     # -- lifecycle --
     def start(self):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.bind(self.path)
-        os.chmod(self.path, 0o600)
-        self.sock.listen(16)
+        # a Unix socket, or on Windows 127.0.0.1 TCP; `path` is what the helpers connect to
+        self.sock, self.path = oscompat.listen(self.path)
         threading.Thread(target=self._accept, daemon=True, name="approvals").start()
         return self
 

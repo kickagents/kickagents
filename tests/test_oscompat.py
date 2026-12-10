@@ -1,0 +1,149 @@
+"""agentbot/oscompat.py: the Windows branches, checked on any system by switching IS_WINDOWS
+(the real Windows run is the CI job on windows-latest)."""
+
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from agentbot import oscompat  # noqa: E402
+
+SHIM = ('@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\n'
+        'SETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST "%dp0%\\node.exe" (\r\n'
+        '  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n'
+        '  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || '
+        'title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n')
+
+
+class WindowsArgvTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.dir, ignore_errors=True))
+
+    def _file(self, rel, text=""):
+        path = os.path.join(self.dir, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def test_unix_argv_is_unchanged(self):
+        with mock.patch.object(oscompat, "IS_WINDOWS", False):
+            self.assertEqual(oscompat.resolve_argv(["claude", "-p", "a & b"]),
+                             ["claude", "-p", "a & b"])
+
+    def test_npm_shim_runs_node_directly(self):
+        # a .cmd goes through cmd.exe, where `& del x` in a task text would run
+        shim = self._file("codex.cmd", SHIM)
+        script = self._file("node_modules/@openai/codex/bin/codex.js", "")
+        node = self._file("node.exe", "")
+        task = 'fix it & del /q * | echo %PATH% "quoted"'
+        with mock.patch.object(oscompat, "IS_WINDOWS", True), \
+                mock.patch("shutil.which", return_value=shim):
+            argv = oscompat.resolve_argv(["codex", "exec", task])
+        self.assertEqual(argv, [node, os.path.normpath(script), "exec", task])
+
+    def test_node_from_path_when_not_next_to_the_shim(self):
+        shim = self._file("codex.cmd", SHIM)
+        self._file("node_modules/@openai/codex/bin/codex.js", "")
+        which = {"codex": shim, "node": r"C:\nodejs\node.exe"}
+        with mock.patch.object(oscompat, "IS_WINDOWS", True), \
+                mock.patch("shutil.which", side_effect=lambda n: which.get(n)):
+            argv = oscompat.resolve_argv(["codex", "x"])
+        self.assertEqual(argv[0], r"C:\nodejs\node.exe")
+
+    def test_other_batch_files_are_refused(self):
+        bat = self._file("agent.bat", "@echo off\r\nsomething.exe %*\r\n")
+        with mock.patch.object(oscompat, "IS_WINDOWS", True), \
+                mock.patch("shutil.which", return_value=bat):
+            with self.assertRaises(ValueError):
+                oscompat.resolve_argv(["agent", "task"])
+
+    def test_python_script_runs_with_this_python(self):
+        script = self._file("fake_agent.py", "")
+        with mock.patch.object(oscompat, "IS_WINDOWS", True):
+            self.assertEqual(oscompat.resolve_argv([script, "-p"]), [sys.executable, script, "-p"])
+
+    def test_exe_is_found_with_pathext(self):
+        with mock.patch.object(oscompat, "IS_WINDOWS", True), \
+                mock.patch("shutil.which", return_value=r"C:\Users\me\.local\bin\claude.exe"):
+            self.assertEqual(oscompat.resolve_argv(["claude", "-p", "hi"]),
+                             [r"C:\Users\me\.local\bin\claude.exe", "-p", "hi"])
+
+
+class WindowsProcessTests(unittest.TestCase):
+    def test_popen_flags(self):
+        with mock.patch.object(oscompat, "IS_WINDOWS", True):
+            kw = oscompat.popen_kwargs()
+        self.assertEqual(kw, {"creationflags": 0x00000200 | 0x08000000})
+        with mock.patch.object(oscompat, "IS_WINDOWS", False):
+            self.assertEqual(oscompat.popen_kwargs(), {"start_new_session": True})
+
+    def test_stop_ends_the_whole_tree_with_taskkill(self):
+        with mock.patch.object(oscompat, "IS_WINDOWS", True), \
+                mock.patch("subprocess.run") as run:
+            oscompat.kill_tree(4242)
+            oscompat.kill_group(4243)
+        argvs = [c.args[0] for c in run.call_args_list]
+        self.assertEqual(argvs, [["taskkill", "/PID", "4242", "/T", "/F"],
+                                 ["taskkill", "/PID", "4243", "/T", "/F"]])
+
+    def test_stop_ends_the_job_first(self):
+        closed = []
+        with mock.patch.object(oscompat, "IS_WINDOWS", True), \
+                mock.patch.object(oscompat, "_close_job",
+                                  side_effect=lambda pid, terminate=False: closed.append(pid) or True), \
+                mock.patch("subprocess.run") as run:
+            oscompat.kill_tree(77)
+        self.assertEqual(closed, [77])
+        run.assert_not_called()                        # taskkill only without a job
+
+    def test_track_is_a_no_op_elsewhere(self):
+        with mock.patch.object(oscompat, "IS_WINDOWS", False):
+            self.assertIsNone(oscompat.track(object()))
+
+    def test_private_files_skip_chmod_on_windows(self):
+        with mock.patch.object(oscompat, "IS_WINDOWS", True), mock.patch("os.chmod") as chmod:
+            oscompat.make_private("x")
+        chmod.assert_not_called()
+
+
+class ChannelTests(unittest.TestCase):
+    def _roundtrip(self, windows):
+        d = tempfile.mkdtemp()
+        with mock.patch.object(oscompat, "IS_WINDOWS", windows):
+            server, address = oscompat.listen(os.path.join(d, "s.sock"))
+        got = {}
+
+        def serve():
+            conn, _ = server.accept()
+            with conn:
+                got["data"] = conn.recv(100)
+                conn.sendall(b"ok\n")
+
+        t = threading.Thread(target=serve)
+        t.start()
+        with oscompat.connect(address, timeout=5) as s:
+            s.sendall(b"hello")
+            reply = s.recv(10)
+        t.join(5)
+        server.close()
+        return address, got.get("data"), reply
+
+    def test_windows_uses_loopback_tcp(self):
+        address, data, reply = self._roundtrip(True)
+        self.assertTrue(address.startswith("tcp:127.0.0.1:"), address)
+        self.assertEqual((data, reply), (b"hello", b"ok\n"))
+
+    @unittest.skipIf(os.name == "nt", "no Unix sockets on Windows")
+    def test_unix_socket_elsewhere(self):
+        address, data, reply = self._roundtrip(False)
+        self.assertTrue(address.endswith("s.sock"))
+        self.assertEqual((data, reply), (b"hello", b"ok\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()

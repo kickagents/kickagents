@@ -8,6 +8,7 @@ import sys
 import time
 from datetime import datetime
 
+from .. import oscompat
 from .base import Backend, _cmd_block, _note_paths, is_auth_error, _context_line
 
 BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
@@ -27,9 +28,10 @@ class CodexBackend(Backend):
 
     def auth_status(self, cfg):
         try:
-            r = subprocess.run([cfg.codex_bin, "login", "status"],
-                               capture_output=True, text=True, timeout=20)
-        except (OSError, subprocess.SubprocessError) as e:
+            r = subprocess.run(oscompat.resolve_argv([cfg.codex_bin, "login", "status"]),
+                               capture_output=True, text=True, timeout=20,
+                               **oscompat.run_kwargs())
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
             return False, f"couldn't run {cfg.codex_bin} login status: {e}"
         out = ((r.stdout or "") + (r.stderr or "")).strip()
         return r.returncode == 0 and not is_auth_error(out), out[:300]

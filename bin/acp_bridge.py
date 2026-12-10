@@ -19,10 +19,12 @@ Standard library only.
 import argparse
 import json
 import os
-import socket
 import subprocess
 import sys
 import threading
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from agentbot import oscompat  # noqa: E402
 
 PROTOCOL_VERSION = 1
 NOT_LOGGED_IN = "Authentication required: not logged in to Cursor. Run `agent login`."
@@ -205,10 +207,11 @@ class Bridge:
     def run(self):
         args = self.args
         try:
-            self.proc = subprocess.Popen(self.agent_argv, cwd=args.cwd or None,
+            self.proc = subprocess.Popen(oscompat.resolve_argv(self.agent_argv),
+                                         cwd=args.cwd or None, **oscompat.run_kwargs(),
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          text=True, bufsize=1)
-        except OSError as e:
+        except (OSError, ValueError) as e:
             return self.fail(f"cannot start {self.agent_argv[0]}: {e}")
         threading.Thread(target=self.reader, daemon=True).start()
         try:
@@ -364,8 +367,7 @@ def ask_bot(path, key, tool, tool_input):
     if not path or not key:
         return False, "kickagents approvals are not available here"
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-            s.connect(path)
+        with oscompat.connect(path) as s:   # Unix socket, or 127.0.0.1 on Windows
             req = {"key": key, "tool_name": tool, "input": tool_input}
             s.sendall((json.dumps(req) + "\n").encode("utf-8"))
             buf = b""
