@@ -304,7 +304,7 @@ class CodexBackend(Backend):
         hit = cache.get(sid)
         if hit and os.path.isfile(hit):        # a session file never moves while it is in use
             return hit
-        base = os.path.expanduser("~/.codex/sessions")
+        base = os.path.join(os.path.expanduser("~"), ".codex", "sessions")   # native separators
         for root, _dirs, files in os.walk(base):
             for fn in files:
                 if fn.endswith(".jsonl") and sid in fn:
@@ -358,7 +358,7 @@ def _reset_epoch_suffix(epoch):
         reset = datetime.fromtimestamp(float(epoch))
     except (OSError, ValueError, TypeError, OverflowError):
         return ""
-    rel = reset.timestamp() - time.time()
+    rel = float(epoch) - time.time()     # not reset.timestamp(): Windows refuses early dates
     if rel <= 0:
         return f" (resets {reset.strftime('%a %H:%M')})"
     h, m = int(rel // 3600), int((rel % 3600) // 60)

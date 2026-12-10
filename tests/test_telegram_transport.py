@@ -255,7 +255,9 @@ class DocumentTests(TransportCase):
 
     def test_multipart_body_has_fields_file_and_masked_caption(self):
         net = self.net({"ok": True})
-        ok = make_tg().send_document(7, self._file('we"ird.txt'), caption=f"see {GH}")
+        # Windows file names cannot hold `"`, so the quote is only exercised elsewhere
+        name = "we_ird.txt" if os.name == "nt" else 'we"ird.txt'
+        ok = make_tg().send_document(7, self._file(name), caption=f"see {GH}")
         self.assertTrue(ok)
         method, body, timeout = net.calls[0]
         self.assertEqual(method, "sendDocument")

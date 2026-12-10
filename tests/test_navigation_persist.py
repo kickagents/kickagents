@@ -170,7 +170,8 @@ class PersistTests(unittest.TestCase):
     def test_state_file_is_private_and_no_tmp_left(self):
         p = Persist(self.path)
         p.inflight_set(1, "secret prompt")
-        self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
+        if os.name != "nt":  # Windows: no Unix modes
+            self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
         self.assertFalse(os.path.exists(self.path + ".tmp"))
 
     def test_tilde_is_expanded(self):

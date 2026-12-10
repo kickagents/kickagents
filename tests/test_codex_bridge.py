@@ -19,7 +19,7 @@ from agentbot import backends  # noqa: E402
 from agentbot.backends.base import is_auth_error  # noqa: E402
 from agentbot.state import ChatState  # noqa: E402
 from agentbot.config import Config  # noqa: E402
-from test_acp_bridge import FakeBroker  # noqa: E402
+from test_acp_bridge import FakeBroker, SHORT_TMP  # noqa: E402
 
 BRIDGE = os.path.join(ROOT, "bin", "codex_bridge.py")
 FAKE = os.path.join(ROOT, "tests", "integration", "fake_agent.py")
@@ -27,7 +27,7 @@ FAKE = os.path.join(ROOT, "tests", "integration", "fake_agent.py")
 
 class BridgeTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="cdx", dir="/tmp")    # short path for AF_UNIX
+        self.tmp = tempfile.mkdtemp(prefix="cdx", dir=SHORT_TMP)
         self.work = os.path.join(self.tmp, "work")
         os.mkdir(self.work)
         self.log = os.path.join(self.tmp, "calls.jsonl")

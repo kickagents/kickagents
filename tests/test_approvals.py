@@ -42,15 +42,23 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(approvals.rule_for("Bash", {"command": "FOO=1 make"}), "Bash: make")
         self.assertEqual(approvals.rule_for("WebFetch", {"url": "https://x"}), "WebFetch")
 
+    def test_folder_rules_read_windows_paths_too(self):
+        m = approvals._FOLDER_RULE.match
+        self.assertEqual(m("Read in C:\\Users\\me\\proj").groups(), ("Read", "C:\\Users\\me\\proj"))
+        self.assertEqual(m("Edit in \\\\server\\share").group(2), "\\\\server\\share")
+        self.assertEqual(m("Read in /Users/me").group(2), "/Users/me")
+        self.assertIsNone(m("Read in proj"))
+        self.assertIsNone(m("Bash: ls"))
+
     def test_file_tools_get_a_folder_rule(self):
         import tempfile
         d = os.path.realpath(tempfile.mkdtemp())
         os.makedirs(os.path.join(d, "src"))
         r = approvals.rules_for
         self.assertEqual(r("Read", {"file_path": os.path.join(d, "a.py")}), (f"Read in {d}",))
-        self.assertEqual(r("Edit", {"file_path": "src/a.py"}, d), (f"Edit in {d}/src",))
+        self.assertEqual(r("Edit", {"file_path": "src/a.py"}, d), (f"Edit in {os.path.join(d, 'src')}",))
         self.assertEqual(r("Grep", {"pattern": "x", "path": os.path.join(d, "src")}),
-                         (f"Grep in {d}/src",))
+                         (f"Grep in {os.path.join(d, 'src')}",))
         self.assertEqual(r("NotebookEdit", {"notebook_path": os.path.join(d, "n.ipynb")}),
                          (f"NotebookEdit in {d}",))
         self.assertIsNone(r("Read", {"file_path": "a.py"}))        # relative, no folder known
@@ -58,7 +66,7 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(r("WebFetch", {"url": "https://x"}, d), ("WebFetch",))
         home = os.path.realpath(os.path.expanduser("~"))
         self.assertEqual(approvals.rule_for("Read", {"file_path": os.path.join(home, "p", "a")}),
-                         "Read in ~/p")
+                         f"Read in ~{os.sep}p")
         allowed = {f"Read in {d}"}
         self.assertTrue(approvals.covered(f"Read in {d}", allowed))
         self.assertTrue(approvals.covered(f"Read in {d}/src", allowed))
@@ -172,7 +180,7 @@ class BrokerTests(unittest.TestCase):
         t, out = self.ask_async("Read", {"file_path": os.path.join(uploads, "fruits.csv")})
         _, _, markup = self.wait_card()
         buttons = [b["text"] for row in markup["inline_keyboard"] for b in row]
-        self.assertIn("✅ Always allow Read in ~/.telegram-agent-bot-files", buttons)
+        self.assertIn(f"✅ Always allow Read in ~{os.sep}.telegram-agent-bot-files", buttons)
         self.tap("ap:1:a")
         t.join(3)
         for path in ("other.csv", "sub/deep.txt"):
@@ -231,6 +239,7 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(len([s for s in self.tg.sent if "waiting for your decision" in s]), 1)
         self.assertIn("No answer", self.tg.edits[-1][1])
 
+    @unittest.skipIf(os.name == "nt", "Windows: no Unix modes, the channel is loopback TCP")
     def test_socket_is_private(self):
         self.assertEqual(os.stat(self.broker.dir).st_mode & 0o777, 0o700)
         self.assertEqual(os.stat(self.broker.path).st_mode & 0o777, 0o600)

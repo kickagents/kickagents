@@ -232,7 +232,8 @@ class Bridge:
             self.proc = subprocess.Popen(oscompat.resolve_argv(self.agent_argv),
                                          cwd=args.cwd or None, **oscompat.run_kwargs(),
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                         text=True, bufsize=1)
+                                         text=True, encoding="utf-8", errors="replace",
+                                         bufsize=1)
         except (OSError, ValueError) as e:
             print(f"cannot start {self.agent_argv[0]}: {e}", file=sys.stderr, flush=True)
             return 1

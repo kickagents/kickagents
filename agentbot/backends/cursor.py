@@ -45,7 +45,7 @@ class CursorBackend(Backend):
         """Where Cursor keeps a session: 'acp' (made over ACP), 'chat' (made by `-p` or the
         IDE), or '' if unknown. The two kinds cannot load each other's history, so a
         session picked from /resume must continue the way it was made."""
-        if not session or "/" in session or session.startswith("."):
+        if not session or "/" in session or os.sep in session or session.startswith("."):
             return ""
         home = os.path.expanduser("~/.cursor")
         if os.path.isdir(os.path.join(home, "acp-sessions", session)):

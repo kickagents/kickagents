@@ -120,7 +120,7 @@ class SendMarkerTests(unittest.TestCase):
 
         self.assertIn("[[send:", prompts[0])                    # the agent was told how
         self.assertEqual([os.path.basename(p) for p, _ in docs], ["pic.png"])
-        self.assertEqual(docs[0][1], "📎 plan/pic.png")
+        self.assertEqual(docs[0][1], "📎 " + os.path.join("plan", "pic.png"))   # native separators
         self.assertFalse(any("[[send:" in m for m in sent))     # marker never shown
         self.assertTrue(any("Here it is again." in m for m in sent))
         self.assertTrue(any("Can't send" in m and "missing.png" in m for m in sent))

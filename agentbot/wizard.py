@@ -23,9 +23,10 @@ from __future__ import annotations
 import dataclasses
 import hmac
 import os
+import re
 import shutil
 
-from . import envfile, hooks, keyboard
+from . import envfile, hooks, keyboard, oscompat
 from .config import Project
 
 STORE_BOT = "kickagents_bot"     # official store bot: trials, purchases, your license key
@@ -64,6 +65,8 @@ def find_agents(cfg):
     for name, label, attr in AGENTS:
         binary = os.path.expanduser(getattr(cfg, attr, "") or name)
         path = shutil.which(binary)
+        if not path and oscompat.IS_WINDOWS and os.path.isfile(binary):
+            path = binary              # a full path to a .py or .exe without PATHEXT match
         if path:
             found.append((name, label, path))
     return found
@@ -290,8 +293,9 @@ class Wizard:
         """A typed folder path during the projects step. True if consumed."""
         w = self.chats.get(chat_id)
         t = text.strip()
-        # "/Users/me/api" is a path, "/diag" is a command
-        is_path = t.startswith("~") or (t.startswith("/") and "/" in t[1:])
+        # "/Users/me/api" is a path, "/diag" is a command; on Windows also C:\work, \\srv\x
+        is_path = t.startswith("~") or (t.startswith("/") and "/" in t[1:]) or \
+            (oscompat.IS_WINDOWS and re.match(r"^(?:[A-Za-z]:[\\/]|\\\\)", t) is not None)
         if not w or w["step"] != "projects" or not is_path:
             return False
         real = os.path.realpath(os.path.expanduser(text.strip()))

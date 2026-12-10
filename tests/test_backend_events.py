@@ -50,12 +50,12 @@ class IsolatedHome(unittest.TestCase):
         self._home = tempfile.TemporaryDirectory()
         self.addCleanup(self._home.cleanup)
         self.home = self._home.name
-        p = mock.patch.dict(os.environ, {"HOME": self.home})
+        p = mock.patch.dict(os.environ, {"HOME": self.home, "USERPROFILE": self.home})
         p.start()
         self.addCleanup(p.stop)
 
     def put(self, rel, text):
-        path = os.path.join(self.home, rel)
+        path = os.path.normpath(os.path.join(self.home, rel))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)

@@ -84,7 +84,8 @@ def command_parts(cmd):
 # subfolders only. A bare `Read` rule would let the agent read any file, ~/.ssh included.
 _PATH_KEYS = ("file_path", "notebook_path", "path")
 _SEARCH_TOOLS = ("Glob", "Grep", "LS")
-_FOLDER_RULE = re.compile(r"^(\S+) in (/.*)$")
+# an absolute folder: /Users/me/proj, or on Windows C:\Users\me\proj and \\server\share
+_FOLDER_RULE = re.compile(r"^(\S+) in (/.*|[A-Za-z]:[\\/].*|\\\\.*)$")
 
 
 def _folder(tool_input, cwd):

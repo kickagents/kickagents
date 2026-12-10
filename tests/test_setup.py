@@ -26,8 +26,10 @@ class EnvFileTests(unittest.TestCase):
             self.assertNotIn("TG_BOT_TOKEN", text)
             self.assertEqual(text.count("export A="), 1)
             self.assertEqual(envfile.read(path), {"A": "x y", "B": 'q"$`\\'})
-            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+            if os.name != "nt":  # Windows: no Unix modes
+                self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
 
+    @unittest.skipIf(os.name == "nt", "secrets.env is sourced by bash only on macOS/Linux")
     def test_value_survives_a_real_shell(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "s.env")
@@ -200,6 +202,21 @@ class WizardFlowTests(unittest.TestCase):
             self.assertEqual(bot.tg.edits[-1][1], 99)            # the same message, edited
             self.assertGreater(len(bot.tg.edits), edits)
             self.assertIn("notes", str(bot.tg.edits[-1][3]))
+
+    def test_a_windows_path_is_a_typed_folder_there_only(self):
+        from agentbot import oscompat
+        with tempfile.TemporaryDirectory() as d:
+            bot = setup_app(d, code="", allowed={7})
+            with mock.patch.object(wizard, "find_agents",
+                                   return_value=[("claude", "Claude Code", "/bin/claude")]):
+                bot.wiz().start(7)
+                bot.handle_callback(cbq("wz:agent:claude"))
+                with mock.patch.object(oscompat, "IS_WINDOWS", True):
+                    self.assertTrue(bot.wiz().on_text(7, "Q:\\no\\such"))
+                    self.assertTrue(bot.wiz().on_text(7, "\\\\srv\\none"))
+                with mock.patch.object(oscompat, "IS_WINDOWS", False):
+                    self.assertFalse(bot.wiz().on_text(7, "Q:\\no\\such"))
+            self.assertIn("Not a folder: Q:\\no\\such", bot.tg.sent[-2][1])
 
     def test_done_needs_a_folder(self):
         with tempfile.TemporaryDirectory() as d:
