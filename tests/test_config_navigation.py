@@ -36,6 +36,22 @@ def cfg(projects=(), restrict_to_project=True):
 
 
 class ConfigEnvTests(unittest.TestCase):
+    def test_hidden_names_default_and_override(self):
+        base = {"TG_BOT_TOKEN": "t", "TG_ALLOWED_USER_IDS": "1", "TG_AGENT_FREE_NAVIGATION": "1"}
+        cases = ((None, (".git", ".DS_Store", "__pycache__", "node_modules")),
+                 (".* , build", (".*", "build")), ("", ()))
+        for raw, want in cases:
+            env = dict(base, **({} if raw is None else {"TG_AGENT_HIDE": raw}))
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch("sys.stderr", io.StringIO()):
+                loaded = Config.from_env()
+            self.assertEqual(loaded.hide, want, raw)
+        c = cfg()
+        self.assertTrue(navigation.is_hidden(c, ".git"))
+        self.assertFalse(navigation.is_hidden(c, ".github"))
+        c.hide = (".*",)
+        self.assertTrue(navigation.is_hidden(c, ".github"))
+
     def test_new_env_names_override_legacy_names(self):
         with tempfile.TemporaryDirectory() as d:
             one = os.path.join(d, "one")

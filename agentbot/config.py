@@ -41,6 +41,10 @@ def scrub_secret_env(environ=None):
         environ.pop(name, None)
 DEFAULT_SECRETS = os.path.join(ROOT, "secrets.env")
 
+# Like VS Code: folders that start with a dot (.github, .claude) are shown, only clutter is
+# left out. TG_AGENT_HIDE replaces the list (names or patterns like ".*"; empty shows all).
+DEFAULT_HIDE = (".git", ".DS_Store", "__pycache__", "node_modules")
+
 
 def upload_dir():
     """Where files the owner sends the bot are saved (outside every project, private 0700).
@@ -91,6 +95,7 @@ class Config:
     pro_dir: str = ""               # where the Pro package lives (downloaded into)
     secrets_path: str = ""          # secrets.env the wizard saves settings to
     setup_code: str = ""            # one-time pairing code written by the installer
+    hide: tuple = DEFAULT_HIDE      # names Folders/Files leave out (TG_AGENT_HIDE)
 
     @classmethod
     def from_env(cls):
@@ -149,6 +154,8 @@ class Config:
                                             or "~/.kickagents/license.key"),
             secrets_path=os.path.expanduser(_env("TG_AGENT_SECRETS_FILE") or DEFAULT_SECRETS),
             setup_code=_env("TG_AGENT_SETUP_CODE").strip(),
+            hide=(tuple(_env("TG_AGENT_HIDE").replace(",", " ").split())
+                  if "TG_AGENT_HIDE" in os.environ else DEFAULT_HIDE),
         )
         cfg.api_base = api_base()
         cfg.api = api_url(token)

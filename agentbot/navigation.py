@@ -1,6 +1,13 @@
 """Project boundary and /project. Browsing (/cd, /ls, /cat) is Pro."""
 
+import fnmatch
 import os
+
+
+def is_hidden(cfg, name):
+    """True for a name Folders and Files leave out (TG_AGENT_HIDE, see config.DEFAULT_HIDE)."""
+    from .config import DEFAULT_HIDE
+    return any(fnmatch.fnmatchcase(name, p) for p in getattr(cfg, "hide", DEFAULT_HIDE))
 
 
 def project_for_path(cfg, path):

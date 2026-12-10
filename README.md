@@ -141,6 +141,11 @@ task; if no agent is active yet, the bot starts a new session (or asks for the m
 project or agent with buttons and then runs the task, no retyping). The commands below stay
 as shortcuts.
 
+Folders and Files show folders that start with a dot (`.github`, `.claude`) and leave out
+only clutter: `.git`, `.DS_Store`, `__pycache__`, `node_modules`. Change the list with
+`TG_AGENT_HIDE` in `secrets.env`, e.g. `TG_AGENT_HIDE=".* build"` hides every dot name and
+`build`, and an empty value shows everything.
+
 Free:
 
 - `/menu` the button panel · `/project` choose a project

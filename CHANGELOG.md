@@ -17,6 +17,8 @@ All notable changes to the open core are listed here. Versions follow
 - "Always allow" works like Claude Code: a chained command needs a rule for every part, so
   "Always" on `ls && python3 x` no longer lets `ls && rm -rf y` through. An agent answer
   that contains a code block is no longer sent twice.
+- Folders and Files show dot folders like `.github` the same way and hide only clutter
+  (`.git`, `.DS_Store`, `__pycache__`, `node_modules`); `TG_AGENT_HIDE` changes the list.
 - "Always allow" for file tools covers one folder (`Read in ~/proj`), not every file on
   the Mac. Claude reads the files you send the bot without asking (`--add-dir`).
 - Setup has two more steps: permissions ("Ask me" with Allow / Deny buttons, or "Allow
