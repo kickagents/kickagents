@@ -222,18 +222,24 @@ class App(CommandsMixin, IntakeMixin):
                     pass
         return 10
 
-    # -- main loop --
-    def run(self):
-        for cid in self.cfg.allowed_ids:
-            st = self.store.get(cid)
-            self._ensure_allowed_state(cid, st)
-            self.set_menu_for(cid, st)
+    def start_approvals(self):
+        """Start the Allow / Deny broker when approvals are on and it is not running yet:
+        at startup, and when Settings switches from "allow everything" back to "ask me"
+        (a bot started in "allow everything" has no broker)."""
         if getattr(self.cfg, "approvals", False) and approvals.BROKER is None:
             try:
                 approvals.BROKER = approvals.ApprovalBroker(
                     self.tg, self.cfg.approval_timeout_sec).start()
             except OSError as e:                             # no Unix sockets: old behaviour
                 print(f"[warn] approvals off: {e}", file=sys.stderr)
+
+    # -- main loop --
+    def run(self):
+        for cid in self.cfg.allowed_ids:
+            st = self.store.get(cid)
+            self._ensure_allowed_state(cid, st)
+            self.set_menu_for(cid, st)
+        self.start_approvals()
         self.hooks.emit("startup", self)                     # Pro: re-arm auto-continue
         for chat_id, prompt in self.persist.pop_pending():   # restarted mid-request
             self.tg.send(chat_id, "⚠️ The bot restarted while your request was running "

@@ -174,6 +174,20 @@ class InstallScriptTests(unittest.TestCase):
         unit = os.path.join(self.home, ".config", "systemd", "user", "kickagents.service")
         self.assertTrue(os.path.isfile(unit))
 
+    def test_systemd_unit_finds_agent_clis_and_stops_cleanly(self):
+        r, _, _ = self.run_install({"TG_BOT_TOKEN": TOKEN, "TG_ALLOWED_USER_IDS": "7"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        unit = os.path.join(self.home, ".config", "systemd", "user", "kickagents.service")
+        with open(unit) as f:
+            text = f.read()
+        path_line = [l for l in text.splitlines() if l.startswith('Environment="PATH=')]
+        self.assertEqual(len(path_line), 1, text)
+        dirs = path_line[0][len('Environment="PATH='):-1].split(":")
+        # the systemd user PATH lacks ~/.local/bin, where `claude` and `cursor-agent` live
+        self.assertEqual(dirs[0], os.path.join(self.home, ".local", "bin"))
+        self.assertIn(self.fakebin, dirs)
+        self.assertIn("SuccessExitStatus=143", text)
+
     def test_systemd_reinstall_restarts_running_service(self):
         r, _, calls = self.run_install({"TG_BOT_TOKEN": TOKEN, "TG_ALLOWED_USER_IDS": "7"},
                                        active=True)

@@ -241,6 +241,8 @@ def set_permissions(app, allow_all):
         except OSError as e:
             print(f"[warn] permissions: cannot write {path}: {e}", flush=True)
     app.cfg = dataclasses.replace(app.cfg, approvals=not allow_all, permission_mode=mode)
+    if not allow_all and hasattr(app, "start_approvals"):
+        app.start_approvals()            # started in "allow everything": no broker yet
     app.audit(event="permissions", allow_all=bool(allow_all))
     return saved
 

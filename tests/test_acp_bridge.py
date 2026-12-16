@@ -248,7 +248,7 @@ class ArgvTests(unittest.TestCase):
         st.cursor_model = "gpt-fake"
         argv = cursor.build_argv(self.cfg(approvals=True), "task", "/repo", "SID", st)
         self.assertEqual(argv[:2], [sys.executable, BRIDGE])
-        self.assertEqual(argv[-3:], ["--", "cursor-agent", "acp"])
+        self.assertEqual(argv[-4:], ["--", "cursor-agent", "acp", "--trust"])
         self.assertEqual(argv[argv.index("--resume") + 1], "SID")
         self.assertEqual(argv[argv.index("--model") + 1], "gpt-fake")
         self.assertEqual(argv[argv.index("--restore-file") + 1],     # next to the bot's log
@@ -294,7 +294,7 @@ class ArgvTests(unittest.TestCase):
             off = cursor.build_argv(self.cfg(approvals=False), "t", "/repo", "NEW", st)
             self.assertEqual(off[:2], [sys.executable, BRIDGE])
             self.assertIn("--auto-allow", off)
-            self.assertEqual(cursor.approval_argv(off, "/s", "k")[-2:], ["cursor-agent", "acp"])
+            self.assertEqual(cursor.approval_argv(off, "/s", "k")[-3:], ["cursor-agent", "acp", "--trust"])
             old_off = cursor.build_argv(self.cfg(approvals=False), "t", "/repo", "OLD", st)
             self.assertEqual(old_off[:2], ["cursor-agent", "-p"])
             self.assertIn("--force", old_off)

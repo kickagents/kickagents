@@ -92,7 +92,9 @@ class CursorBackend(Backend):
                 argv += ["--restore-file", restore]
             if session:
                 argv += ["--resume", session]
-            return argv + ["--", cfg.cursor_bin, "acp"]
+            # --trust: the owner picked this folder as a project; without it a fresh machine
+            # fails with "Workspace Trust Required" (the `-p` runs below pass it too)
+            return argv + ["--", cfg.cursor_bin, "acp", "--trust"]
         argv = [cfg.cursor_bin, "-p", prompt, "--output-format", "stream-json"]
         if getattr(cfg, "approvals", False) and not st.allow_all_once:
             argv += ["--trust"]       # not allowlisted -> rejected, the owner is asked after
