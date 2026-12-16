@@ -10,7 +10,15 @@ as Cursor `stream-json` lines, so the bot's Cursor adapter reads it unchanged.
 
 Usage:
   acp_bridge.py --cwd DIR --prompt TEXT [--resume SID] [--model M] [--auto-allow]
+                [--restore-file PATH]
                 [--approval-socket PATH --approval-key KEY] -- cursor-agent acp
+
+Models: ACP offers one entry per model family (`grok-4.7[context=256k,...]`) with the
+effort and speed the account last used, and rejects anything else. A `-p` id such as
+`grok-4.7-low-fast` is mapped to its family; effort and speed stay Cursor's. Choosing a
+model over ACP also changes Cursor's default for every later session, so the bridge puts
+the owner's default back after the turn. `--restore-file` remembers that default until it
+is back, so a run that was killed (Stop) is repaired by the next one.
 
 Exit code 0 after the final `result` line, 1 on an error (the reason goes to stderr).
 Standard library only.
@@ -19,6 +27,7 @@ Standard library only.
 import argparse
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -46,6 +55,7 @@ class Bridge:
         self.proc = None
         self.session = None
         self.model = ""
+        self.restore_to = ""          # the owner's Cursor default, put back after the turn
         self.loading = False          # session/load replays history: not this turn's output
         self.segment = []             # assistant text since the last tool call
         self.last_text = ""
@@ -214,6 +224,7 @@ class Bridge:
         try:
             return self._run()
         finally:
+            self.restore_default()
             self.stop()
 
     def _run(self):
@@ -252,12 +263,10 @@ class Bridge:
                     {"type": "text", "text": "ℹ️ The previous Cursor session could not be "
                                              "reopened, so this is a new session."}]}})
         models = (info or {}).get("models") or {}
-        self.model = models.get("currentModelId") or ""
-        if args.model and args.model != "auto":
-            self.model = self.set_model(args.model, models.get("availableModels") or []) \
-                or self.model
-        self.emit({"type": "system", "subtype": "init", "model": pretty_model(self.model),
-                   "cwd": cwd})
+        self.choose_model(models.get("currentModelId") or "",
+                          models.get("availableModels") or [])
+        self.emit(dict({"type": "system", "subtype": "init", "cwd": cwd},
+                       **model_status(self.model)))
         r = self.request("session/prompt", {"sessionId": self.session,
                                             "prompt": [{"type": "text", "text": args.prompt}]})
         self.flush_text()
@@ -268,20 +277,50 @@ class Bridge:
                    "result": self.last_text, "stop_reason": stop})
         return 0
 
-    def set_model(self, wanted, available):
-        """Best effort: exact id, then a model whose id or name starts with the slug."""
-        ids = [m.get("modelId") for m in available if m.get("modelId")]
-        low = wanted.lower()
-        cands = [wanted] + [i for i in ids if i.lower().split("[")[0] == low] + \
-            [m.get("modelId") for m in available
-             if (m.get("name") or "").lower() == low and m.get("modelId")]
-        for cand in dict.fromkeys(cands):
-            r = self.request("session/set_model", {"sessionId": self.session, "modelId": cand})
-            if "error" not in r:
-                return cand
-        print(f"[acp] model {wanted!r} is not available here; using the default",
-              file=sys.stderr, flush=True)
-        return ""
+    def choose_model(self, current, available):
+        """Switch this session to --model (mapped to an ACP family) and plan putting the
+        owner's default back. A model Cursor does not offer here is reported, not hidden."""
+        self.model = current
+        saved = read_restore(self.args.restore_file)      # left by a run that was killed
+        home = saved or current
+        wanted = self.args.model
+        target = ""
+        if wanted and wanted != "auto":
+            target = match_model(wanted, available)
+            if not target:
+                self.notice(f"ℹ️ Cursor does not offer the model {wanted} here, so this "
+                            f"turn uses {pretty_model(current)}. Pick another one in /model.")
+        elif saved:
+            target = saved                                # the bot's choice is still active
+        failed = False
+        if target and target != current:
+            write_restore(self.args.restore_file, home)
+            r = self.request("session/set_model", {"sessionId": self.session,
+                                                   "modelId": target})
+            if "error" in r:
+                failed = True
+                self.notice(f"ℹ️ Cursor did not switch to {pretty_model(target)} "
+                            f"({error_text(r, 'set_model')}), so this turn uses "
+                            f"{pretty_model(current)}.")
+            else:
+                self.model = target
+        if self.model != home:
+            self.restore_to = home        # Cursor's default is the bot's choice until then
+        elif saved or failed:
+            clear_restore(self.args.restore_file)
+
+    def restore_default(self):
+        """Put the owner's Cursor default model back (choosing one over ACP changed it)."""
+        target, self.restore_to = self.restore_to, ""
+        if not target or not self.session or self.proc is None or self.proc.poll() is not None:
+            return
+        r = self.request("session/set_model", {"sessionId": self.session, "modelId": target})
+        if "error" not in r:
+            clear_restore(self.args.restore_file)
+
+    def notice(self, text):
+        self.emit({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": text}]}})
 
     def stop(self):
         p = self.proc
@@ -405,6 +444,90 @@ def pretty_model(model_id):
     return "auto" if base in ("", "default") else base
 
 
+def model_params(model_id):
+    """'grok-4.7[context=256k,reasoning_effort=high,fast=true]' -> {'context': '256k', ...}"""
+    m = re.search(r"\[(.*)\]$", model_id or "")
+    out = {}
+    for part in (m.group(1).split(",") if m else []):
+        key, _, value = part.partition("=")
+        if key.strip():
+            out[key.strip()] = value.strip()
+    return out
+
+
+def model_status(model_id):
+    """The init event fields for the bot's footer: model, effort and speed in use."""
+    params = model_params(model_id)
+    out = {"model": pretty_model(model_id)}
+    effort = params.get("reasoning_effort") or params.get("effort") or params.get("reasoning")
+    if effort:
+        out["effort"] = effort
+    if params.get("fast") in ("true", "false"):
+        out["fast"] = params["fast"] == "true"
+    return out
+
+
+FAMILY_WORDS = ("opus", "sonnet", "haiku", "fable")
+VARIANT_WORDS = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "extra",
+                 "fast", "thinking"}
+
+
+def model_key(model_id):
+    """A comparable name of a model family: 'claude-4.6-opus-high-thinking' and
+    'claude-opus-4-6[thinking=true,...]' both -> ('claude', 'opus', '4', '6')."""
+    words = [w for w in re.split(r"[-._]", (model_id or "").split("[")[0].lower()) if w]
+    if words[:1] == ["cursor"]:
+        words = words[1:]
+    while len(words) > 1 and words[-1] in VARIANT_WORDS:
+        words.pop()
+    if words[:1] == ["claude"]:
+        family = [w for w in words if w in FAMILY_WORDS]
+        words = ["claude"] + family + [w for w in words[1:] if w not in FAMILY_WORDS]
+    return tuple(words)
+
+
+def match_model(wanted, available):
+    """The ACP model id for a `-p` style id, or '' when Cursor does not offer it."""
+    ids = [m.get("modelId") for m in available if isinstance(m, dict) and m.get("modelId")]
+    if wanted in ids:
+        return wanted
+    key = model_key(wanted)
+    for mid in ids:
+        if model_key(mid) == key:
+            return mid
+    low = wanted.lower()
+    for m in available:
+        if isinstance(m, dict) and (m.get("name") or "").lower() == low and m.get("modelId"):
+            return m["modelId"]
+    return ""
+
+
+def read_restore(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return str(json.load(f).get("model") or "")
+    except (OSError, ValueError, AttributeError, TypeError):
+        return ""
+
+
+def write_restore(path, model_id):
+    if not path or read_restore(path):
+        return                       # keep the oldest: that one is the owner's
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"model": model_id}, f)
+    except OSError:
+        pass
+
+
+def clear_restore(path):
+    if path:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def parse(argv):
     if "--" in argv:
         i = argv.index("--")
@@ -416,6 +539,7 @@ def parse(argv):
     ap.add_argument("--prompt", default=None)
     ap.add_argument("--resume", default="")
     ap.add_argument("--model", default="")
+    ap.add_argument("--restore-file", default="")
     ap.add_argument("--auto-allow", action="store_true")
     ap.add_argument("--approval-socket", default="")
     ap.add_argument("--approval-key", default="")

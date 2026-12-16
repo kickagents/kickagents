@@ -94,12 +94,11 @@ class App(CommandsMixin, IntakeMixin):
                 agent.kill_tree(p.pid)           # the agent and its background commands
 
     def _normalize_restored_state(self):
+        # model choice is Pro: without it the saved choice is kept but not used
+        self.store.model_choice = "/model" in self.hooks.commands
         for chat_id, st in self.store.items():
+            st.model_choice = self.store.model_choice
             self._apply_default_backend(st)
-            if "/model" not in self.hooks.commands:          # model choice is Pro
-                for name in ("claude", "cursor", "codex"):
-                    st.set_model(name, "")
-                    st.set_effort(name, "")
             if not os.path.isdir(st.cwd) or not navigation.is_allowed_path(self.cfg, st.cwd):
                 st.cwd = self.cfg.start_dir
                 st.active = False

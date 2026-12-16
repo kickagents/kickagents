@@ -57,10 +57,10 @@ class CodexBackend(Backend):
             argv = [sys.executable, BRIDGE, "--cwd", cwd or ".", "--prompt", prompt]
             if st.allow_all_once:
                 argv.append("--auto-allow")
-            if st.codex_model.strip():
-                argv += ["--model", st.codex_model.strip()]
-            if st.codex_effort.strip():
-                argv += ["--effort", st.codex_effort.strip()]
+            if st.model_for("codex").strip():
+                argv += ["--model", st.model_for("codex").strip()]
+            if st.effort_for("codex").strip():
+                argv += ["--effort", st.effort_for("codex").strip()]
             if session:
                 argv += ["--resume", session]
             return argv + ["--", cfg.codex_bin, "app-server"]
@@ -80,10 +80,10 @@ class CodexBackend(Backend):
                      "-c", 'approval_policy="never"']
         else:
             argv += ["--json", "--dangerously-bypass-approvals-and-sandbox"]
-        model = st.codex_model.strip()
+        model = st.model_for("codex").strip()
         if model:
             argv += ["-m", model]
-        effort = st.codex_effort.strip()
+        effort = st.effort_for("codex").strip()
         if effort:
             argv += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
         argv += [prompt]
@@ -220,13 +220,13 @@ class CodexBackend(Backend):
                 continue
 
     def _used_model(self, sink, st, cfg):
-        return sink.model or st.codex_model or _codex_config_value("model") or "(default)"
+        return sink.model or st.model_for("codex") or _codex_config_value("model") or "(default)"
 
     def _used_effort(self, sink, st, model):
         if sink.effort:
             return sink.effort
-        if st.codex_effort:
-            return st.codex_effort
+        if st.effort_for("codex"):
+            return st.effort_for("codex")
         configured = _codex_config_value("model_reasoning_effort")
         if configured:
             return configured
@@ -314,8 +314,8 @@ class CodexBackend(Backend):
 
 
     def effort_label(self, cfg, st, model):
-        if st.codex_effort:
-            return st.codex_effort
+        if st.effort_for("codex"):
+            return st.effort_for("codex")
         configured = _codex_config_value("model_reasoning_effort")
         if configured:
             return configured

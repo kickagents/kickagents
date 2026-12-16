@@ -25,7 +25,9 @@ class Sink:
         self.usage = {}
         self.last_usage = {}
         self.model = ""
+        self.init_model = ""             # the model the agent said it runs this turn on
         self.effort = ""
+        self.fast = None                 # Cursor: fast mode on/off when the agent says
         self.context_window = None
         self.rate_limits = {}
         self.err = None

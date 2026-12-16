@@ -162,12 +162,56 @@ class BridgeTests(unittest.TestCase):
         self.assertNotEqual(sink.session, "stream-json-session")
         self.assertEqual(sink.answer, "echo: hi")
 
-    def test_model_selection_matches_the_cli_slug(self):
-        _, events = self.bridge("hi", "--model", "gpt-fake")
+    def test_a_cli_model_id_runs_on_its_acp_family_with_cursors_effort(self):
+        _, events = self.bridge("hi", "--model", "gpt-fake-high-fast")
+        sink, _ = self.adapter(events)
+        self.assertEqual((sink.model, sink.effort, sink.fast), ("gpt-fake", "low", True))
+
+    def test_a_model_cursor_does_not_offer_is_reported_not_hidden(self):
+        r, events = self.bridge("hi", "--model", "nope-4")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        sink, lines = self.adapter(events)
+        self.assertIn("does not offer the model nope-4", lines[0])
+        self.assertEqual(sink.model, "fake-model")
+        self.assertEqual(sink.answer, "echo: hi")
+
+    def test_the_owners_cursor_default_is_put_back_after_the_turn(self):
+        default = os.path.join(self.tmp, "default")
+        restore = os.path.join(self.tmp, "restore.json")
+        env = {"FAKE_ACP_DEFAULT": default}
+        _, events = self.bridge("hi", "--model", "gpt-fake", "--restore-file", restore, env=env)
         self.assertEqual(self.adapter(events)[0].model, "gpt-fake")
-        r, events = self.bridge("hi", "--model", "nope")
-        self.assertIn("not available", r.stderr)
-        self.assertEqual(self.adapter(events)[0].model, "fake-model")
+        with open(default) as f:
+            self.assertEqual(f.read(), "fake-model[effort=high,fast=false]")
+        self.assertFalse(os.path.exists(restore))
+
+    def test_a_killed_run_has_the_default_repaired_by_the_next_one(self):
+        default = os.path.join(self.tmp, "default")
+        restore = os.path.join(self.tmp, "restore.json")
+        with open(default, "w") as f:                   # Stop killed a gpt-fake run
+            f.write("gpt-fake[reasoning=low,fast=true]")
+        with open(restore, "w") as f:
+            json.dump({"model": "fake-model[effort=high,fast=false]"}, f)
+        env = {"FAKE_ACP_DEFAULT": default}
+        _, events = self.bridge("hi", "--restore-file", restore, env=env)
+        self.assertEqual(self.adapter(events)[0].model, "fake-model")   # not the leftover
+        self.assertFalse(os.path.exists(restore))
+        with open(default) as f:
+            self.assertEqual(f.read(), "fake-model[effort=high,fast=false]")
+
+    def test_the_restore_file_keeps_the_owners_model_while_the_bots_one_is_active(self):
+        default = os.path.join(self.tmp, "default")
+        restore = os.path.join(self.tmp, "restore.json")
+        with open(default, "w") as f:
+            f.write("gpt-fake[reasoning=low,fast=true]")
+        with open(restore, "w") as f:
+            json.dump({"model": "fake-model[effort=high,fast=false]"}, f)
+        _, events = self.bridge("hi", "--model", "gpt-fake", "--restore-file", restore,
+                                env={"FAKE_ACP_DEFAULT": default})
+        self.assertEqual(self.adapter(events)[0].model, "gpt-fake")
+        with open(default) as f:
+            self.assertEqual(f.read(), "fake-model[effort=high,fast=false]")
+        self.assertFalse(os.path.exists(restore))
 
     def test_not_logged_in_is_an_auth_error(self):
         r, events = self.bridge("hi", env={"FAKE_ACP_AUTH": "1"})
@@ -207,6 +251,8 @@ class ArgvTests(unittest.TestCase):
         self.assertEqual(argv[-3:], ["--", "cursor-agent", "acp"])
         self.assertEqual(argv[argv.index("--resume") + 1], "SID")
         self.assertEqual(argv[argv.index("--model") + 1], "gpt-fake")
+        self.assertEqual(argv[argv.index("--restore-file") + 1],     # next to the bot's log
+                         os.path.join(os.path.realpath("/tmp"), "cursor-default-model.json"))
         self.assertNotIn("--auto-allow", argv)
         with_key = cursor.approval_argv(argv, "/s.sock", "KEY")
         i = with_key.index("--")
@@ -256,3 +302,38 @@ class ArgvTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ModelNameTests(unittest.TestCase):
+    """`cursor-agent models` ids (for -p) -> the ACP family entries."""
+
+    ACP = ["grok-4.7[context=256k,reasoning_effort=high,fast=true]",
+           "claude-opus-4-6[thinking=true,context=200k,effort=high]",
+           "claude-sonnet-4[thinking=false,context=200k]", "gpt-5.5[reasoning=medium]",
+           "gpt-6.5-sol[reasoning=high]", "gpt-5.6-sol[reasoning=medium]",
+           "glm-5p3[reasoning=high]", "glm-5p3-flash[reasoning=high]", "default[]"]
+
+    def match(self, wanted):
+        sys.path.insert(0, os.path.join(ROOT, "bin"))
+        import acp_bridge
+        return acp_bridge.match_model(wanted, [{"modelId": m} for m in self.ACP])
+
+    def test_effort_speed_and_thinking_words_map_to_the_family(self):
+        cases = {"grok-4.7-medium-fast": "grok-4.7[", "grok-4.7-xhigh": "grok-4.7[",
+                 "claude-4.6-opus-high-thinking": "claude-opus-4-6[",
+                 "claude-4-sonnet-thinking": "claude-sonnet-4[",
+                 "gpt-5.5-extra-high-fast": "gpt-5.5[", "gpt-5.6-sol-none": "gpt-5.6-sol[",
+                 "glm-5p3-flash-max": "glm-5p3-flash[", "glm-5p3-low": "glm-5p3["}
+        for wanted, family in cases.items():
+            self.assertTrue(self.match(wanted).startswith(family), (wanted, self.match(wanted)))
+
+    def test_versions_are_not_mixed_up_and_unknown_models_do_not_match(self):
+        self.assertTrue(self.match("gpt-6.5-sol-high").startswith("gpt-6.5-sol["))
+        self.assertEqual(self.match("gpt-9-sol-high"), "")
+
+    def test_status_reads_effort_and_speed_from_the_acp_id(self):
+        sys.path.insert(0, os.path.join(ROOT, "bin"))
+        import acp_bridge
+        self.assertEqual(acp_bridge.model_status(self.ACP[0]),
+                         {"model": "grok-4.7", "effort": "high", "fast": True})
+        self.assertEqual(acp_bridge.model_status("default[]"), {"model": "auto"})

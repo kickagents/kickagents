@@ -97,6 +97,20 @@ class PromptFlow(BotTestCase):
                           or None)                          # a closed record: no Stop button
         self.assertEqual(texts[answer], "Done. The file looks fine.")   # bold parsed as HTML
 
+    def test_a_quick_answer_is_written_into_the_card_and_nothing_vanishes(self):
+        # owner: the first message (the "starting…" card) disappeared when the agent
+        # answered at once; now the card itself becomes the answer
+        self.activate("claude")
+        before = len(self.tg.chat_messages(self.uid))
+        self.ask("p-quick", "echo: p-quick")
+        time.sleep(0.5)
+        msgs = self.tg.chat_messages(self.uid)[before:]
+        self.assertFalse([m for m in msgs if m.get("deleted")], msgs)
+        cards = [m for m in msgs if "echo: p-quick" in m["text"]]
+        self.assertEqual(len(cards), 1, msgs)                  # once, not card + new message
+        self.assertGreaterEqual(cards[0]["edits"], 1)         # it was the card, edited
+        self.assertFalse((cards[0]["markup"] or {}).get("inline_keyboard"))   # no Stop left
+
     def test_stop_button_on_the_card_stops_the_agent(self):
         self.activate("claude")
         self.say("[[scenario:slow]] wait")

@@ -12,7 +12,8 @@ Scenarios: echo, tool, long, slow, limit, auth, secret, file, send, crash, nores
 `cursor-agent acp` (any name, argv `acp`) is an ACP server instead: JSON-RPC over stdio with
 session/new, session/load (replays the history first), session/set_model, session/prompt and
 `session/request_permission` for `perm`, `permrm` and `block`. Knobs for the bridge tests:
-FAKE_ACP_LOAD=fail (session/load errors), FAKE_ACP_AUTH=1 (session/new needs a login).
+FAKE_ACP_LOAD=fail (session/load errors), FAKE_ACP_AUTH=1 (session/new needs a login),
+FAKE_ACP_DEFAULT (a file: Cursor's default model, which session/set_model changes).
 
 `codex app-server` is the Codex app-server instead: initialize, thread/start, thread/resume,
 turn/start, then item/* notifications and `item/commandExecution/requestApproval` (perm,
@@ -126,6 +127,24 @@ def ask_permission(command):
 
 
 # -- ACP server mode (cursor-agent acp) --
+# ACP model list: one entry per family, like `cursor-agent acp` (id|name)
+ACP_MODELS = ["fake-model[effort=high,fast=false]|fake-model",
+              "gpt-fake[reasoning=low,fast=true]|gpt-fake"]
+
+
+def acp_default(new=None):
+    """Cursor's default model, shared by every ACP run (FAKE_ACP_DEFAULT keeps it)."""
+    path = os.environ.get("FAKE_ACP_DEFAULT")
+    if new is not None and path:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(new)
+    try:
+        with open(path or "", encoding="utf-8") as f:
+            return f.read().strip() or ACP_MODELS[0].split("|")[0]
+    except OSError:
+        return new or ACP_MODELS[0].split("|")[0]
+
+
 class Acp:
     def __init__(self):
         self.next_id = 1000
@@ -236,11 +255,9 @@ class Acp:
                     sid = f"cursor-sess-{os.getpid()}"
                     self.sessions.setdefault(sid, [])
                     result = {"sessionId": sid, "models": {
-                        "currentModelId": "fake-model[effort=high]",
-                        "availableModels": [{"modelId": "fake-model[effort=high]",
-                                             "name": "fake-model"},
-                                            {"modelId": "gpt-fake[effort=low]",
-                                             "name": "gpt-fake"}]}}
+                        "currentModelId": acp_default(),
+                        "availableModels": [{"modelId": m.split("|")[0], "name": m.split("|")[1]}
+                                            for m in ACP_MODELS]}}
             elif method == "session/load":
                 sid = params.get("sessionId")
                 if os.environ.get("FAKE_ACP_LOAD") == "fail" or sid not in self.sessions and \
@@ -256,9 +273,10 @@ class Acp:
                         self.update(sid, {"sessionUpdate": "tool_call", "toolCallId": "old",
                                           "title": "`ls`", "kind": "execute",
                                           "status": "completed"})
-                    result = {"models": {"currentModelId": "fake-model[effort=high]"}}
+                    result = {"models": {"currentModelId": acp_default()}}
             elif method == "session/set_model":
-                if str(params.get("modelId", "")).startswith("gpt-fake["):
+                if params.get("modelId") in [m.split("|")[0] for m in ACP_MODELS]:
+                    acp_default(params["modelId"])     # like Cursor: it is the new default
                     result = {}
                 else:
                     error = {"code": -32602, "message": "Invalid params"}

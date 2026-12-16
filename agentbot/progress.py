@@ -59,6 +59,7 @@ class ProgressCard:
         self.closed = 0               # cards closed because the agent spoke or it got full
         self.holding = False          # the agent's words are about to go out: no card now
         self.message_id = None
+        self.spare = None             # an empty card the agent's next words are written into
         self.t0 = time.monotonic()
         self.last_edit = 0.0
         self.last_text = ""
@@ -150,15 +151,36 @@ class ProgressCard:
         if self.message_id is not None:
             if self.lines:
                 self._edit(self._body(self.lines), None)
-            else:
-                delete = getattr(self.tg, "delete_message", None)
-                if delete is not None:
-                    delete(self.chat_id, self.message_id)
+            else:                                 # nothing shown yet: the words go into it
+                self._park_locked()
         elif self.lines:                          # steps that never reached the chat
             self._send(self._body(self.lines), None)
         self.closed += 1
         self.lines, self.message_id, self.last_text = [], None, ""
         self.dirty = False
+
+    def _park_locked(self):
+        """Keep an empty card for the agent's next words (`take_spare`) instead of deleting
+        it: a message the user saw appear never disappears."""
+        self._close_spare_locked()
+        self.spare = self.message_id
+
+    def take_spare(self):
+        """The empty card's message id to write the agent's words into, once."""
+        with self.lock:
+            spare, self.spare = self.spare, None
+            return spare
+
+    def _close_spare_locked(self, icon="✅"):
+        if self.spare is not None:                # no words came for it: a plain header
+            mid, self.message_id = self.message_id, self.spare
+            self._edit(self._header(icon), None)
+            self.message_id, self.spare = mid, None
+
+    def close_spare(self, icon="✅"):
+        """End of the run: an empty card nothing was written into keeps a plain header."""
+        with self.lock:
+            self._close_spare_locked(icon)
 
     def split(self):
         """The agent is about to speak: close this card (or remove it if it shows nothing
@@ -183,11 +205,9 @@ class ProgressCard:
                         self.message_id = self._send(self._body(self.lines), None)
                     else:
                         self._edit(self._body(self.lines), None)
-                elif self.message_id is not None:          # a quick answer: no empty card
-                    delete = getattr(self.tg, "delete_message", None)
-                    if delete is not None:
-                        delete(self.chat_id, self.message_id)
-                        self.message_id = None
+                elif self.message_id is not None:          # a quick answer: written into it
+                    self._park_locked()
+                    self.message_id = None
                 return
             word = "🛑 <b>Stopped</b>" if outcome == "stopped" else "⚠️ <b>Ended with an error</b>"
             text = f"{word} after {fmt_elapsed(time.monotonic() - self.t0)}"

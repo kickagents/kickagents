@@ -2,11 +2,18 @@
 
 import json
 import os
+import re
 import subprocess
 import time
 
 from .. import config as _config
 from .base import Backend, _emit_tool, _usage_input_tokens, _context_line
+
+
+def _family(model):
+    """'claude-opus-5-5[1m]' -> 'opus'; a model of no known family -> ''."""
+    m = re.search(r"(opus|sonnet|haiku|fable)", str(model or "").lower())
+    return m.group(1) if m else ""
 
 
 class ClaudeBackend(Backend):
@@ -15,6 +22,7 @@ class ClaudeBackend(Backend):
 
     def __init__(self):
         self._models = {"ts": 0.0, "data": None}
+        self.seen_models = {}           # family ("opus") -> exact model Claude ran ("claude-opus-5-5")
         # Latest `rate_limit_event` per rateLimitType, as printed by the official CLI
         # (plus `seen_at`). Pro renders plan limits from it; nothing is fetched.
         self.rate_limit_info = {}
@@ -25,9 +33,9 @@ class ClaudeBackend(Backend):
     def build_argv(self, cfg, prompt, cwd, session, st):
         argv = [cfg.claude_bin, "-p", prompt, "--output-format", "stream-json",
                 "--verbose", "--permission-mode", cfg.permission_mode]
-        if st.claude_model:
-            argv += ["--model", st.claude_model]
-        effort = st.claude_effort.strip()
+        if st.model_for("claude"):
+            argv += ["--model", st.model_for("claude")]
+        effort = st.effort_for("claude").strip()
         if effort:
             argv += ["--effort", effort]
         if cfg.tg_style.strip():
@@ -68,7 +76,10 @@ class ClaudeBackend(Backend):
                     sink.emit("  ⚠️ tool returned an error")
         elif t == "system":
             if o.get("model"):
-                sink.model = o["model"]
+                sink.model = o["model"]           # what this turn really runs on
+                if o.get("subtype") == "init":
+                    sink.init_model = o["model"]
+                    self.seen_models[_family(o["model"])] = o["model"]
             self._system_event(o, sink)
         elif t == "rate_limit_event":
             info = o.get("rate_limit_info") or {}
@@ -96,16 +107,19 @@ class ClaudeBackend(Backend):
             used = _usage_input_tokens(usage)
             if used is not None and not sink.call_usage:
                 sink.last_usage = {"input_tokens": used}
+        # modelUsage counts every model of the whole session: after a switch the old
+        # model can still have the most tokens. The turn's own model is the one init named.
         model_usage = result.get("modelUsage") or result.get("model_usage") or {}
         candidates = []
         model_items = model_usage.items() if isinstance(model_usage, dict) else ()
         for model, data in model_items:
             if not isinstance(data, dict):
                 continue
-            candidates.append((_usage_input_tokens(data) or 0, model, data))
+            mine = bool(sink.init_model) and model.split("[")[0] == sink.init_model.split("[")[0]
+            candidates.append((mine, _usage_input_tokens(data) or 0, model, data))
         if candidates:
-            _score, model, data = max(candidates, key=lambda item: item[0])
-            sink.model = model
+            _mine, _score, model, data = max(candidates, key=lambda item: item[:2])
+            sink.model = sink.init_model or model
             window = data.get("contextWindow") or data.get("context_window")
             if window:
                 sink.context_window = window
@@ -144,12 +158,12 @@ class ClaudeBackend(Backend):
             sink.emit(f"🔔 {summ}")
 
     def footer_basic(self, sink, st, cfg):
-        model = sink.model or st.claude_model or "(default)"
+        model = sink.model or st.model_for("claude") or "(default)"
         effort = sink.effort or self.effort_label(cfg, st, model)
         return [f"🧠 model: {model} · effort: {effort}"]
 
     def footer(self, sink, st, cfg):
-        model = sink.model or st.claude_model or "(default)"
+        model = sink.model or st.model_for("claude") or "(default)"
         effort = sink.effort or self.effort_label(cfg, st, model)
         used = (sink.last_usage or {}).get("input_tokens")
         foot = [f"🧠 model: {model} · effort: {effort}",

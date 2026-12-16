@@ -56,8 +56,12 @@ class ChatState:
     # bumped whenever the conversation context changes (/cd, /reset, backend switch);
     # a worker only writes its session back if the generation is unchanged since spawn.
     gen: int = 0
+    # off while the model picker (Pro) is not loaded: the saved choice is kept, not used
+    model_choice: bool = True
 
     def model_for(self, backend):
+        if not self.model_choice:
+            return ""
         return {"claude": self.claude_model, "cursor": self.cursor_model,
                 "codex": self.codex_model}.get(backend, "")
 
@@ -65,6 +69,8 @@ class ChatState:
         setattr(self, f"{backend}_model", mid)
 
     def effort_for(self, backend):
+        if not self.model_choice:
+            return ""
         return {"claude": self.claude_effort, "cursor": self.cursor_effort,
                 "codex": self.codex_effort}.get(backend, "")
 
@@ -89,11 +95,14 @@ class Store:
         self._start_dir = start_dir
         self._default_backend = default_backend
         self._states = {}
+        self.model_choice = True
+
 
     def get(self, chat_id):
         st = self._states.get(chat_id)
         if st is None:
-            st = self._states[chat_id] = ChatState(cwd=self._start_dir)
+            st = self._states[chat_id] = ChatState(cwd=self._start_dir,
+                                                   model_choice=self.model_choice)
             if self._default_backend:
                 st.backend = self._default_backend
                 st.backend_chosen = True

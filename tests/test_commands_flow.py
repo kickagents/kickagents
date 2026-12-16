@@ -569,12 +569,15 @@ class AppHelperTests(Case):
         b._ensure_allowed_state(1, st)
         self.assertEqual((st.cwd, st.active, st.session, st.gen), (self.proj, False, None, 2))
 
-    def test_normalize_restored_state_drops_pro_models_and_bad_dirs(self):
+    def test_normalize_restored_state_keeps_pro_models_unused_and_fixes_bad_dirs(self):
         b, st = self.bot()
         st.claude_model, st.codex_effort = "opus", "high"
         st.cwd, st.active = "/definitely/not/here", True
         b._normalize_restored_state()
-        self.assertEqual((st.claude_model, st.codex_effort), ("", ""))
+        # Pro did not load: the choice is not used, but it is back when Pro is
+        self.assertEqual((st.model_for("claude"), st.effort_for("codex")), ("", ""))
+        self.assertEqual((st.claude_model, st.codex_effort), ("opus", "high"))
+        self.assertFalse(b.store.get(99).model_choice)       # a new chat too
         self.assertEqual(st.cwd, self.proj)
         self.assertFalse(st.active)
 

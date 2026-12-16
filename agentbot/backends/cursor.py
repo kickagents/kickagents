@@ -3,14 +3,25 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 
-from .base import Backend, _cmd_block, _note_paths, _emit_tool, _short_input, is_auth_error, _usage_input_tokens, _context_line, _window_from_name, _split_model_effort
+from .. import render
+from .base import Backend, _cmd_block, _note_paths, _emit_tool, _short_input, is_auth_error, _usage_input_tokens, _window_from_name, _split_model_effort
 
 
 BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
     __file__)))), "bin", "acp_bridge.py")
+
+
+def _turn_tokens_line(used, window):
+    """Cursor reports the tokens of the whole turn (every model call added up), not how
+    full the context is, so a percentage of the window would be wrong (it showed 521%)."""
+    if used is None:
+        return "📚 context: unavailable"
+    tail = f" · window {render.ktok(window)}" if window else ""
+    return f"📚 tokens this turn: {render.ktok(used)}{tail}"
 
 
 class CursorBackend(Backend):
@@ -32,12 +43,21 @@ class CursorBackend(Backend):
         return bool(getattr(cfg, "approvals", False)) and not getattr(cfg, "sandbox", False)
 
     def _model_arg(self, st):
-        model = st.cursor_model.strip()
-        if model and st.cursor_effort:
-            model = self._effort_variants.get(
-                (model, st.cursor_effort), f"{model}-{st.cursor_effort}"
-            )
+        model = st.model_for("cursor").strip()
+        effort = st.effort_for("cursor")
+        if model and effort:                # older choices: a family plus an effort
+            model = self._effort_variants.get((model, effort), f"{model}-{effort}")
         return model if model and model != "auto" else ""
+
+    @staticmethod
+    def restore_file(cfg):
+        """Where the ACP bridge remembers the owner's Cursor default model while the bot's
+        choice replaces it (see bin/acp_bridge.py); '' when the bot has no folder of its own."""
+        base = getattr(cfg, "log_path", "") or getattr(cfg, "secrets_path", "")
+        if not base:
+            return ""
+        return os.path.join(os.path.dirname(os.path.realpath(os.path.expanduser(base))),
+                            "cursor-default-model.json")
 
     @staticmethod
     def session_store(session, cwd):
@@ -67,6 +87,9 @@ class CursorBackend(Backend):
             model = self._model_arg(st)
             if model:
                 argv += ["--model", model]
+            restore = self.restore_file(cfg)
+            if restore:
+                argv += ["--restore-file", restore]
             if session:
                 argv += ["--resume", session]
             return argv + ["--", cfg.cursor_bin, "acp"]
@@ -121,6 +144,8 @@ class CursorBackend(Backend):
         effort = event.get("effort") or event.get("reasoning_effort")
         if effort:
             sink.effort = effort
+        if isinstance(event.get("fast"), bool):
+            sink.fast = event["fast"]
         usage = event.get("usage") or {}
         if usage:
             sink.usage.update(usage)
@@ -167,24 +192,27 @@ class CursorBackend(Backend):
             elif res.get("error"):
                 sink.emit(f"  ⚠️ {str(res['error'])[:200]}")
 
-    def footer_basic(self, sink, st, cfg):
-        model = sink.model or st.cursor_model or "auto"
+    def _model_line(self, sink, st, cfg):
+        model = sink.model or st.model_for("cursor") or "auto"
         effort = sink.effort or self.effort_label(cfg, st, model)
-        return [f"🧠 model: {model} · effort: {effort}"]
+        speed = " · fast" if sink.fast else ""
+        return f"🧠 model: {model} · effort: {effort}{speed}"
+
+    def footer_basic(self, sink, st, cfg):
+        return [self._model_line(sink, st, cfg)]
 
     def footer(self, sink, st, cfg):
-        model = sink.model or st.cursor_model or "auto"
-        effort = sink.effort or self.effort_label(cfg, st, model)
+        model = sink.model or st.model_for("cursor") or "auto"
         used = (sink.last_usage or {}).get("input_tokens")
         window = sink.context_window or _window_from_name(model)
-        return [f"🧠 model: {model} · effort: {effort}",
-                _context_line(used, window),
+        return [self._model_line(sink, st, cfg),
+                _turn_tokens_line(used, window),
                 # progress-bar block, falling back to the compact line then a notice
                 self.usage_report() or self.usage_line() or "📊 limits: unavailable"]
 
     def effort_label(self, cfg, st, model):
-        _base, suffix = _split_model_effort(model)
-        return st.cursor_effort or suffix or "managed by Cursor"
+        _base, suffix = _split_model_effort(re.sub(r"-fast$", "", str(model or "")))
+        return st.effort_for("cursor") or suffix or "managed by Cursor"
 
 
     def login_argv(self, cfg):
