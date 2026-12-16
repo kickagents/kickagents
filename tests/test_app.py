@@ -369,6 +369,15 @@ class OneRequestPerChatTests(unittest.TestCase):
         bot._spawn = lambda chat_id, st, user_id, prompt: spawned.append(prompt)
         return bot, started, spawned
 
+    @staticmethod
+    def _until(cond, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while not cond():
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+        return True
+
     def test_message_during_download_is_told_to_wait(self):
         release = threading.Event()
         bot, started, spawned = self._bot(release)
@@ -380,6 +389,8 @@ class OneRequestPerChatTests(unittest.TestCase):
                                 "message_id": 6, "text": "and this"})
             release.set()
             t.join(5)
+            # the download runs on its own thread: wait for it before HOME goes away
+            self.assertTrue(self._until(lambda: spawned), "the first message never started")
         self.assertEqual(len(spawned), 1)
         self.assertIn("read it", spawned[0])
         self.assertTrue(any("already running" in text for _, text in bot.tg.sent))
@@ -395,6 +406,7 @@ class OneRequestPerChatTests(unittest.TestCase):
                                 "message_id": 6, "text": "/cancel"})
             release.set()
             t.join(5)
+            self.assertTrue(self._until(lambda: not bot.store.get(1).running))
         self.assertEqual(spawned, [])
         self.assertFalse(bot.store.get(1).running)
 

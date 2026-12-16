@@ -227,7 +227,7 @@ class PromptFlow(BotTestCase):
         before = self.text()
         self.ask("[[scenario:crash]] y", "⚠️")
         self.assertNotEqual(before, self.text())
-        self.assertIn("fake crash", self.text())
+        self.expect("fake crash")            # the CLI's message can come a moment after "⚠️"
 
     def test_attachment_is_saved_and_passed_to_the_agent(self):
         self.activate("claude")

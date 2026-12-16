@@ -133,6 +133,26 @@ class BrokerTests(unittest.TestCase):
         self.assertFalse(out["r"][0])
         self.assertIn("denied", out["r"][1])
 
+    def test_a_tap_before_the_card_id_is_known_still_updates_the_card(self):
+        sent = threading.Event()
+        release = threading.Event()
+        real_send = self.tg.send_card
+
+        def slow_send(chat_id, text, markup=None):
+            real_send(chat_id, text, markup)
+            sent.set()
+            release.wait(3)                    # Telegram answers late: the id is not set yet
+            return 1
+        self.tg.send_card = slow_send
+        t, out = self.ask_async()
+        self.assertTrue(sent.wait(3))
+        self.broker.on_callback({"id": "q", "message": {"message_id": 41}}, 7, "ap:1:y")
+        release.set()
+        t.join(3)
+        self.assertEqual(out["r"], (True, ""))
+        self.assertEqual(self.tg.edits[0][0], 41)
+        self.assertTrue(self.tg.edits[0][1].startswith("✅ Allowed"))
+
     def test_always_rule_skips_the_card_for_the_same_project_only(self):
         t, out = self.ask_async()
         self.wait_card()
