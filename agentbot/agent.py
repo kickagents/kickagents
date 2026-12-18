@@ -12,6 +12,7 @@ The closed Pro package subclasses it to detach instead (see the override points)
 import collections
 import json
 import os
+import secrets
 import subprocess
 import sys
 import threading
@@ -137,12 +138,19 @@ class Runner:
         self.held_at = 0.0
         self.said = ""                          # the agent's words already sent (card mode)
         self.card = None                        # progress card (one edited message per run)
+        # the Stop button acts on this run only: a card from an earlier run or from before
+        # a restart carries another token
+        self.stop_token = secrets.token_hex(6)
+        try:
+            st.run_token = self.stop_token
+        except AttributeError:
+            pass
         if getattr(cfg, "progress", "card") == "card" and hasattr(tg, "send_card"):
             label = getattr(backend, "label", "") or backend.name.capitalize()
             where = os.path.basename(os.path.normpath(cwd)) if cwd else ""
             self.card = progress.ProgressCard(
                 tg, chat_id, f"{label} · {where}" if where else label,
-                f"r:stop:{getattr(st, 'gen', 0)}", cfg.stream_flush_sec or 2.5)
+                f"r:stop:{self.stop_token}", cfg.stream_flush_sec or 2.5)
 
     # -- override points (free edition behaviour) --
     def wait_background(self):
@@ -183,14 +191,17 @@ class Runner:
                 seen.append(what)
         items = "\n".join(f"• {w[:300]}" for w in seen[:8])
         more = f"\n• … and {len(seen) - 8} more" if len(seen) > 8 else ""
-        gen = getattr(self.st, "gen", 0)
+        # `<gen>.<random>`: the offer expires with a context change (gen) and never matches
+        # a button from an earlier offer or from before a restart (random)
+        key = f"{getattr(self.st, 'gen', 0)}.{secrets.token_hex(6)}"
         markup = {"inline_keyboard": [[
-            {"text": "✅ Allow and continue", "callback_data": f"ab:{gen}:y"},
-            {"text": "❌ Skip", "callback_data": f"ab:{gen}:n"}]]}
+            {"text": "✅ Allow and continue", "callback_data": f"ab:{key}:y"},
+            {"text": "❌ Skip", "callback_data": f"ab:{key}:n"}]]}
         text = (f"🔐 {label} was not allowed to:\n{items}{more}\n\n"
                 f"Allow and continue: the next step of {label} runs with these actions "
                 "allowed (for that one run).")
         self.st.blocked_actions = seen
+        self.st.blocked_key = key
         send = getattr(self.tg, "send_markup", None)
         if send is not None:
             send(self.chat_id, text, markup)

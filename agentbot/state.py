@@ -56,6 +56,11 @@ class ChatState:
     # bumped whenever the conversation context changes (/cd, /reset, backend switch);
     # a worker only writes its session back if the generation is unchanged since spawn.
     gen: int = 0
+    # random per-button tokens (transient, never persisted, so a button from before a
+    # restart or from an earlier run never matches): the Stop button of the current run
+    # (`r:stop:<run_token>`) and the current "Allow and continue" offer (`ab:<key>:y|n`)
+    run_token: str = ""
+    blocked_key: str = ""
     # off while the model picker (Pro) is not loaded: the saved choice is kept, not used
     model_choice: bool = True
 
