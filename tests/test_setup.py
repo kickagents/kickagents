@@ -29,7 +29,6 @@ class EnvFileTests(unittest.TestCase):
             if os.name != "nt":  # Windows: no Unix modes
                 self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
 
-    @unittest.skipIf(os.name == "nt", "secrets.env is sourced by bash only on macOS/Linux")
     def test_a_file_saved_with_a_bom_keeps_its_first_line(self):
         # PowerShell 5.1 `Set-Content -Encoding utf8` writes a BOM before TG_BOT_TOKEN
         with tempfile.TemporaryDirectory() as d:
@@ -40,6 +39,7 @@ class EnvFileTests(unittest.TestCase):
             envfile.set_vars(path, {"A": "y"})
             self.assertEqual(envfile.read(path), {"TG_BOT_TOKEN": "1:abc", "A": "y"})
 
+    @unittest.skipIf(os.name == "nt", "secrets.env is sourced by bash only on macOS/Linux")
     def test_value_survives_a_real_shell(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "s.env")
