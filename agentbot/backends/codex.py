@@ -8,6 +8,7 @@ import sys
 import time
 from datetime import datetime
 
+from .. import oscompat
 from .base import Backend, _cmd_block, _note_paths, is_auth_error, _context_line
 
 BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
@@ -27,9 +28,10 @@ class CodexBackend(Backend):
 
     def auth_status(self, cfg):
         try:
-            r = subprocess.run([cfg.codex_bin, "login", "status"],
-                               capture_output=True, text=True, timeout=20)
-        except (OSError, subprocess.SubprocessError) as e:
+            r = subprocess.run(oscompat.resolve_argv([cfg.codex_bin, "login", "status"]),
+                               capture_output=True, text=True, timeout=20,
+                               **oscompat.run_kwargs())
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
             return False, f"couldn't run {cfg.codex_bin} login status: {e}"
         out = ((r.stdout or "") + (r.stderr or "")).strip()
         return r.returncode == 0 and not is_auth_error(out), out[:300]
@@ -302,7 +304,7 @@ class CodexBackend(Backend):
         hit = cache.get(sid)
         if hit and os.path.isfile(hit):        # a session file never moves while it is in use
             return hit
-        base = os.path.expanduser("~/.codex/sessions")
+        base = os.path.join(os.path.expanduser("~"), ".codex", "sessions")   # native separators
         for root, _dirs, files in os.walk(base):
             for fn in files:
                 if fn.endswith(".jsonl") and sid in fn:
@@ -356,7 +358,7 @@ def _reset_epoch_suffix(epoch):
         reset = datetime.fromtimestamp(float(epoch))
     except (OSError, ValueError, TypeError, OverflowError):
         return ""
-    rel = reset.timestamp() - time.time()
+    rel = float(epoch) - time.time()     # not reset.timestamp(): Windows refuses early dates
     if rel <= 0:
         return f" (resets {reset.strftime('%a %H:%M')})"
     h, m = int(rel // 3600), int((rel % 3600) // 60)

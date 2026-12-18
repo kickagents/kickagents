@@ -21,7 +21,8 @@ class HardeningTests(unittest.TestCase):
             p = Persist(os.path.join(d, "x.state.json"))
             p.save_chat(1, ChatState(cwd=d))
             mode = stat.S_IMODE(os.stat(p.path).st_mode)
-            self.assertEqual(mode, 0o600)
+            if os.name != "nt":  # Windows: no Unix modes
+                self.assertEqual(mode, 0o600)
 
     def test_old_uploads_are_pruned(self):
         with tempfile.TemporaryDirectory() as d:

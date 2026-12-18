@@ -252,7 +252,7 @@ class EventTests(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as f:
                 for row in rows:
                     f.write(json.dumps(row) + "\n")
-            with mock.patch.dict(os.environ, {"HOME": home}):
+            with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
                 text = "\n".join(b.footer(s, ChatState(cwd="/repo"), cfg()))
 
         self.assertIn("model: gpt-file", text)

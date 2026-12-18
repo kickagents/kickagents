@@ -13,6 +13,7 @@ SCRIPTS = ["install.sh", "start.sh", "bin/kickagents", "tests/run.sh"] + \
 
 
 @unittest.skipUnless(shutil.which("shellcheck"), "shellcheck not installed")
+@unittest.skipIf(os.name == "nt", "shell scripts of macOS/Linux")
 class ShellCheckTests(unittest.TestCase):
     def test_scripts_are_clean(self):
         r = subprocess.run(["shellcheck", "-S", "info"] + SCRIPTS, cwd=ROOT,

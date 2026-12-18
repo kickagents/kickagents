@@ -12,13 +12,12 @@ The closed Pro package subclasses it to detach instead (see the override points)
 import collections
 import json
 import os
-import signal
 import subprocess
 import sys
 import threading
 import time
 
-from . import approvals, config, navigation, outputs, progress
+from . import approvals, config, navigation, oscompat, outputs, progress
 from .telegram import send_quiet
 from .backends import Sink, is_auth_error, is_limit_answer, is_limit_text
 
@@ -27,54 +26,9 @@ HELD_TEXT_SEC = 3          # card mode: the agent spoke, then went quiet: show i
 CLI_LAUNCH_RETRY_SEC = 1.5  # a self-updating CLI can vanish for a moment mid-swap
 
 
-def _descendants(pid):
-    """Every process started under `pid` (children, grandchildren...), from `ps`."""
-    try:
-        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True,
-                             text=True, timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
-    children = {}
-    for line in out.splitlines():
-        parts = line.split()
-        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
-            children.setdefault(int(parts[1]), []).append(int(parts[0]))
-    found, stack = [], [pid]
-    while stack:
-        for child in children.get(stack.pop(), ()):
-            if child not in found:
-                found.append(child)
-                stack.append(child)
-    return found
-
-
-def kill_tree(pid, sig=signal.SIGKILL):
-    """Stop an agent and everything it started. The agent runs in its own process group,
-    but an agent may put a background command in a group of its own (Claude's
-    `run_in_background` does), which a plain killpg missed: `sleep 60` kept running after
-    Stop. The tree is read before anything is killed, while the parent links still exist.
-    The bot's own group is never signalled."""
-    tree = _descendants(pid)
-    own = os.getpgid(0)
-    groups = set()
-    for p in [pid] + tree:
-        try:
-            g = os.getpgid(p)
-        except (ProcessLookupError, PermissionError, OSError):
-            continue
-        if g != own:
-            groups.add(g)
-    for g in groups:
-        try:
-            os.killpg(g, sig)
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
-    for p in tree:                       # a child that shares the bot's group, just in case
-        try:
-            if os.getpgid(p) == own:
-                os.kill(p, sig)
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
+# kept here for callers and tests that use agent.kill_tree / agent._descendants
+_descendants = oscompat.descendants
+kill_tree = oscompat.kill_tree
 
 
 def _reap(p, term, kill):
@@ -242,12 +196,12 @@ class Runner:
             send(self.chat_id, text, markup)
 
     # -- process helpers --
-    def killpg(self, sig=signal.SIGKILL):
+    def killpg(self, sig=oscompat.SIGKILL):
         if self.p is not None:
             kill_tree(self.p.pid, sig)
 
     def term(self):
-        self.killpg(signal.SIGTERM)
+        self.killpg(oscompat.SIGTERM)
 
     # -- streaming --
     def flush(self):
@@ -440,8 +394,10 @@ class Runner:
         tg, cfg, backend, st, chat_id = self.tg, self.cfg, self.backend, self.st, self.chat_id
         cwd, session, prompt = self.cwd, self.session, self.prompt
         send_files = getattr(cfg, "send_generated_files", False)
-        if send_files:
-            prompt += outputs.SEND_HINT          # teach the agent the [[send: path]] marker
+        if send_files and not prompt.lstrip().startswith("/"):
+            # teach the agent the [[send: path]] marker; not after the agent's own slash
+            # command (/model, /compact): it would read the note as the command's arguments
+            prompt += outputs.SEND_HINT
         argv = backend.build_argv(cfg, prompt, cwd, session, st)
         st.allow_all_once = False                # one run only, consumed by build_argv
         if self.approval_key:
@@ -453,11 +409,16 @@ class Runner:
             self.card.update(force=True)         # the card appears as soon as the run starts
         started_at = time.time()
         before = outputs.snapshot(cwd) if send_files else set()
+        try:
+            argv = oscompat.resolve_argv(argv)
+        except ValueError as e:                 # Windows: a batch file we will not run
+            return session, f"⚠️ {e} (TG_AGENT_{backend.name.upper()}_BIN in secrets.env)."
         for attempt in range(2):
             try:
                 self.p = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
                                           stderr=subprocess.PIPE, text=True,
-                                          start_new_session=True, bufsize=1)
+                                          encoding="utf-8", errors="replace",
+                                          bufsize=1, **oscompat.popen_kwargs())
                 break
             except FileNotFoundError:
                 if attempt == 0:               # CLI may be briefly gone mid auto-update
@@ -468,6 +429,7 @@ class Runner:
                     f"resend in a moment, or set its full path in secrets.env "
                     f"(TG_AGENT_{backend.name.upper()}_BIN).")
         p = self.p
+        oscompat.track(p)                       # Windows: the run's Job Object
         st.proc = p
         if st.cancelled:                       # /cancel arrived while the CLI was starting
             self.killpg()

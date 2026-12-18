@@ -62,7 +62,10 @@ def send_requests(text, cwd=""):
         p = os.path.expanduser(raw.strip().strip("`'\""))
         if not os.path.isabs(p):
             p = os.path.join(cwd or "", p)
-        p = os.path.realpath(p)
+        try:
+            p = os.path.realpath(p)
+        except OSError:              # Windows (Python 3.8): an unreachable network share
+            continue
         if p not in out:
             out.append(p)
     return out

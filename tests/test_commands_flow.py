@@ -153,7 +153,8 @@ class RunningRequestTests(Case):
         p = self._sleeper()
         st.active, st.running, st.proc, st.session, st.gen = True, True, p, "s1", 3
         self.cmd(b, "/new")
-        self.assertEqual(p.wait(timeout=5), -9)
+        # SIGKILL; Windows has no signals: the job is ended with exit code 1
+        self.assertEqual(p.wait(timeout=5), 1 if os.name == "nt" else -9)
         self.assertTrue(st.cancelled)
         self.assertIsNone(st.session)
         self.assertEqual(st.gen, 4)
@@ -467,7 +468,8 @@ class LicenseTests(Case):
         fake = FakeProDownload()
         self.run_license(b, "  KEY-123  ", fake)
         self.assertEqual(self.read_key(b), "KEY-123\n")
-        self.assertEqual(stat.S_IMODE(os.stat(b.cfg.license_file).st_mode), 0o600)
+        if os.name != "nt":  # Windows: no Unix modes
+            self.assertEqual(stat.S_IMODE(os.stat(b.cfg.license_file).st_mode), 0o600)
         self.assertEqual(fake.calls, [("KEY-123  ", b.cfg.license_server, b.cfg.pro_dir)])
         self.assertEqual(self.texts(b)[0], "⬇️ Downloading Pro...")
         self.assertIn("Key saved, but the Pro package is not installed", self.texts(b)[-1])
@@ -547,7 +549,8 @@ class AppHelperTests(Case):
             rows = [json.loads(line) for line in f]
         self.assertEqual([r["event"] for r in rows], ["x", "y"])
         self.assertIn("ts", rows[0])
-        self.assertEqual(stat.S_IMODE(os.stat(b.cfg.log_path).st_mode), 0o600)
+        if os.name != "nt":  # Windows: no Unix modes
+            self.assertEqual(stat.S_IMODE(os.stat(b.cfg.log_path).st_mode), 0o600)
 
     def test_audit_never_raises(self):
         b, _ = self.bot()

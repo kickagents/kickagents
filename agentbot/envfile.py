@@ -35,7 +35,9 @@ def read(path):
     """NAME -> value for every assignment in the file (later lines win)."""
     values = {}
     try:
-        with open(path, encoding="utf-8") as f:
+        # utf-8-sig: PowerShell 5.1 and older Notepad save UTF-8 with a BOM, which would
+        # hide the first line (often TG_BOT_TOKEN)
+        with open(path, encoding="utf-8-sig") as f:
             for line in f:
                 m = _LINE.match(line)
                 if m:
@@ -48,7 +50,7 @@ def read(path):
 def set_vars(path, values):
     """Set (or, with value None, remove) variables in the file, creating it if needed."""
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:
             lines = f.read().splitlines()
     except FileNotFoundError:
         lines = []

@@ -26,8 +26,20 @@ class EnvFileTests(unittest.TestCase):
             self.assertNotIn("TG_BOT_TOKEN", text)
             self.assertEqual(text.count("export A="), 1)
             self.assertEqual(envfile.read(path), {"A": "x y", "B": 'q"$`\\'})
-            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+            if os.name != "nt":  # Windows: no Unix modes
+                self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
 
+    def test_a_file_saved_with_a_bom_keeps_its_first_line(self):
+        # PowerShell 5.1 `Set-Content -Encoding utf8` writes a BOM before TG_BOT_TOKEN
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "secrets.env")
+            with open(path, "w", encoding="utf-8-sig") as f:
+                f.write('TG_BOT_TOKEN="1:abc"\nexport A=x\n')
+            self.assertEqual(envfile.read(path), {"TG_BOT_TOKEN": "1:abc", "A": "x"})
+            envfile.set_vars(path, {"A": "y"})
+            self.assertEqual(envfile.read(path), {"TG_BOT_TOKEN": "1:abc", "A": "y"})
+
+    @unittest.skipIf(os.name == "nt", "secrets.env is sourced by bash only on macOS/Linux")
     def test_value_survives_a_real_shell(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "s.env")
@@ -200,6 +212,21 @@ class WizardFlowTests(unittest.TestCase):
             self.assertEqual(bot.tg.edits[-1][1], 99)            # the same message, edited
             self.assertGreater(len(bot.tg.edits), edits)
             self.assertIn("notes", str(bot.tg.edits[-1][3]))
+
+    def test_a_windows_path_is_a_typed_folder_there_only(self):
+        from agentbot import oscompat
+        with tempfile.TemporaryDirectory() as d:
+            bot = setup_app(d, code="", allowed={7})
+            with mock.patch.object(wizard, "find_agents",
+                                   return_value=[("claude", "Claude Code", "/bin/claude")]):
+                bot.wiz().start(7)
+                bot.handle_callback(cbq("wz:agent:claude"))
+                with mock.patch.object(oscompat, "IS_WINDOWS", True):
+                    self.assertTrue(bot.wiz().on_text(7, "Q:\\no\\such"))
+                    self.assertTrue(bot.wiz().on_text(7, "\\\\srv\\none"))
+                with mock.patch.object(oscompat, "IS_WINDOWS", False):
+                    self.assertFalse(bot.wiz().on_text(7, "Q:\\no\\such"))
+            self.assertIn("Not a folder: Q:\\no\\such", bot.tg.sent[-2][1])
 
     def test_done_needs_a_folder(self):
         with tempfile.TemporaryDirectory() as d:
@@ -425,6 +452,18 @@ class InstallerHelperTests(unittest.TestCase):
         with mock.patch("sys.stderr", new_callable=io.StringIO):
             self.assertEqual(self.h.main(["x", "bot-username", "123:AAsecret"]), 2)
 
+
+
+class ExamplePathTests(unittest.TestCase):
+    def test_the_folder_example_looks_like_a_path_of_this_system(self):
+        with mock.patch.object(wizard.oscompat, "IS_WINDOWS", True):
+            self.assertEqual(wizard.example_path(), r"C:\Users\me\work\api")
+        with mock.patch.object(wizard.oscompat, "IS_WINDOWS", False), \
+                mock.patch.object(wizard.sys, "platform", "linux"):
+            self.assertEqual(wizard.example_path(), "/home/me/work/api")
+        with mock.patch.object(wizard.oscompat, "IS_WINDOWS", False), \
+                mock.patch.object(wizard.sys, "platform", "darwin"):
+            self.assertEqual(wizard.example_path(), "/Users/me/work/api")
 
 if __name__ == "__main__":
     unittest.main()
