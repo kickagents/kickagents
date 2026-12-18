@@ -18,6 +18,6 @@ from .pro_download import _get as http_get  # noqa: F401
 # Attributes and methods of the running App object that Pro uses.
 APP_ATTRIBUTES = ("cfg", "tg", "store", "persist", "hooks")
 APP_METHODS = ("audit", "set_menu_for", "_spawn", "_cancel_running", "_edit_callback_message",
-               "_ensure_backend_choice", "_start_resume_action")
+               "_ensure_backend_choice", "_start_resume_action", "_claim")
 TELEGRAM_METHODS = ("send", "send_markup", "send_document", "answer_cbq", "edit_message",
                     "delete_message", "call")
