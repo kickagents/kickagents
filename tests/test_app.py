@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import app, backends, hooks, intake, navigation  # noqa: E402
+from agentbot import app, backends, hooks, intake, navigation, oscompat  # noqa: E402
 from agentbot.config import Config, Project  # noqa: E402
 from agentbot.persist import Persist  # noqa: E402
 from agentbot.state import Store  # noqa: E402
@@ -348,6 +348,77 @@ class CodexAuthTests(unittest.TestCase):
         with mock.patch.object(backends.subprocess, "run", return_value=bad):
             ok2, _ = b.auth_status(cfg())
         self.assertFalse(ok2)
+
+
+class AttachmentSaveTests(unittest.TestCase):
+    """N7 (Windows file names) and N8 (over 20 MB) when an attachment is saved."""
+
+    def _bot(self, download):
+        bot = fake_app(cfg(restrict_to_project=False))
+        bot.tg.download = download
+        spawned = []
+        bot._spawn = lambda chat_id, st, user_id, prompt: spawned.append(prompt)
+        return bot, spawned
+
+    def test_windows_names_are_made_safe(self):
+        saved = []
+
+        def download(file_id, dest):
+            saved.append(os.path.basename(dest))
+            return True
+        bot, spawned = self._bot(download)
+        st = bot.store.get(1)
+        st.running = True
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}), \
+                mock.patch.object(oscompat, "IS_WINDOWS", True):
+            bot._deliver(1, st, 1, "", [("f1", 'What?.pdf'), ("f2", 'a|b:c*"<>.txt'),
+                                        ("f3", "CON.txt")])
+        self.assertEqual(saved, ["What_.pdf", "a_b_c____.txt", "_CON.txt"])
+        self.assertEqual(len(spawned), 1)
+
+    def test_safe_filename_per_os(self):
+        with mock.patch.object(oscompat, "IS_WINDOWS", False):
+            self.assertEqual(oscompat.safe_filename("What?.pdf"), "What?.pdf")
+        with mock.patch.object(oscompat, "IS_WINDOWS", True):
+            self.assertEqual(oscompat.safe_filename("x\x01y. "), "x_y")
+            self.assertEqual(oscompat.safe_filename("nul"), "_nul")
+            self.assertEqual(oscompat.safe_filename("console.txt"), "console.txt")
+            self.assertEqual(oscompat.safe_filename("..."), "")
+
+    def test_over_20_mb_says_why(self):
+        from agentbot import telegram
+
+        def download(file_id, dest):
+            raise telegram.FileTooBig()
+        bot, spawned = self._bot(download)
+        st = bot.store.get(1)
+        st.running = True
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
+            bot._deliver(1, st, 1, "read it", [("f1", "big.log")])
+        texts = [t for _c, t in bot.tg.sent]
+        self.assertEqual(len(texts), 1)
+        self.assertIn("big.log", texts[0])
+        self.assertIn("up to 20 MB", texts[0])
+        self.assertFalse(st.running)
+        self.assertEqual(spawned, [])
+
+    def test_one_too_big_among_others_still_runs(self):
+        from agentbot import telegram
+
+        def download(file_id, dest):
+            if file_id == "big":
+                raise telegram.FileTooBig()
+            return True
+        bot, spawned = self._bot(download)
+        st = bot.store.get(1)
+        st.running = True
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
+            bot._deliver(1, st, 1, "", [("big", "big.mp4"), ("ok", "a.txt")])
+        self.assertEqual(len(spawned), 1)
+        self.assertTrue(any("20 MB" in t for _c, t in bot.tg.sent))
 
 
 class OneRequestPerChatTests(unittest.TestCase):

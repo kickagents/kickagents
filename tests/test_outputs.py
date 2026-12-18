@@ -47,6 +47,74 @@ class NewFileDetectionTests(unittest.TestCase):
                                       exclude=(os.path.join(d, "uploads"),))
         self.assertEqual(files, [])
 
+    # N3: without a birth time (Linux, Windows before Python 3.12) an edited file deep in
+    # the tree or in a dot folder looked new by its modification time
+    def _no_birth(self):
+        return mock.patch.object(outputs.oscompat, "birth_time", return_value=None)
+
+    def _edit_and_create(self, d, sink_paths):
+        """Files that existed (too deep / in a dot folder) and one created by the tool;
+        the sink sees each path before the 'tool' runs, like Claude's tool_use."""
+        deep = os.path.join(d, "src", "main", "java", "com", "acme", "Foo.java")
+        ci = os.path.join(d, ".github", "workflows", "ci.yml")
+        made = os.path.join(d, "src", "main", "java", "com", "acme", "Bar.java")
+        write(deep)
+        write(ci)
+        before = outputs.snapshot(d)
+        self.assertNotIn(deep, before)                     # beyond SCAN_DEPTH
+        self.assertNotIn(ci, before)                       # dot folder
+        since = time.time()
+        sink = backends.Sink(lambda _l: None)
+        sink.cwd = d
+        for p in sink_paths(deep, ci, made):
+            backends._note_paths(sink, {"file_path": p})
+        write(deep, "edited")
+        write(ci, "edited")
+        write(made, "new")
+        return deep, ci, made, before, since, sink
+
+    def test_without_birth_time_edits_outside_the_snapshot_are_not_new(self):
+        with tempfile.TemporaryDirectory() as d, self._no_birth():
+            deep, ci, made, before, since, sink = self._edit_and_create(
+                d, lambda *paths: paths)
+            files = outputs.new_files(d, before, sink.touched, since, existed=sink.existed)
+        self.assertEqual(files, [os.path.realpath(made)])
+
+    def test_without_birth_time_relative_tool_paths_resolve_against_cwd(self):
+        with tempfile.TemporaryDirectory() as d, self._no_birth():
+            deep, ci, made, before, since, sink = self._edit_and_create(
+                d, lambda *paths: [os.path.relpath(p, d) for p in paths])
+            files = outputs.new_files(d, before, sink.touched, since, existed=sink.existed)
+        self.assertEqual(files, [os.path.realpath(made)])
+
+    def test_with_birth_time_the_old_rule_decides(self):
+        # macOS: the birth time is trusted; the existence note does not change anything
+        with tempfile.TemporaryDirectory() as d:
+            before, since = outputs.snapshot(d), time.time()
+            out = os.path.join(d, ".cache", "x.txt")
+            write(out, "new")
+            with mock.patch.object(outputs.oscompat, "birth_time", return_value=since + 1):
+                files = outputs.new_files(d, before, {out}, since, existed={out})
+        self.assertEqual(files, [os.path.realpath(out)])
+
+    def test_codex_change_kinds_decide_without_a_check(self):
+        sink = backends.Sink(lambda _l: None)
+        b = backends.get("codex")
+        b.handle_event({"type": "item.completed", "item": {"type": "file_change", "changes": [
+            {"path": "/r/new.py", "kind": "add"}, {"path": "/r/old.py", "kind": "update"},
+            {"path": "/r/unknown.py"}]}}, sink)
+        self.assertEqual(sink.touched, {"/r/new.py", "/r/old.py", "/r/unknown.py"})
+        self.assertEqual(sink.existed, {"/r/old.py"})
+
+    def test_birth_time_helper(self):
+        from agentbot import oscompat
+
+        class St:
+            st_mtime = 5.0
+        self.assertIsNone(oscompat.birth_time(St()))
+        St.st_birthtime = 3.0
+        self.assertEqual(oscompat.birth_time(St()), 3.0)
+
     @staticmethod
     def _tmp_copy(path):
         tmp = path + ".tmp"

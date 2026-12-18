@@ -15,7 +15,8 @@ Flow (the installer writes a one-time `TG_AGENT_SETUP_CODE` and prints a link
    Pro).
 
 Settings are written to `secrets.env` and applied at once, no restart. Until projects are
-chosen the bot runs no agent (setup mode). `/setup` runs steps 2-5 again.
+chosen the bot runs no agent (setup mode). `/setup` runs steps 2-5 again, with the current
+projects listed first and ticked; it does not start while a task runs in the chat.
 """
 
 from __future__ import annotations
@@ -195,7 +196,18 @@ class Wizard:
 
     # -- 2. agent --
     def start(self, chat_id):
-        self.chats[chat_id] = {"step": "agent", "agent": "", "cands": [], "sel": set()}
+        # the current projects come first and ticked: running setup again to add one must
+        # not drop the others (Done saves exactly the ticked list)
+        cands = []
+        for project in self.cfg.projects:
+            try:
+                path = os.path.realpath(project.path)
+            except OSError:            # Windows: an unreachable network share
+                path = project.path
+            if path not in cands:
+                cands.append(path)
+        self.chats[chat_id] = {"step": "agent", "agent": "", "cands": cands,
+                               "sel": set(range(len(cands))), "scanned": False}
         self._ask_agent(chat_id)
 
     def _ask_agent(self, chat_id):
@@ -217,15 +229,19 @@ class Wizard:
     # -- 3. projects --
     def _ask_projects(self, chat_id, edit_cbq=None):
         w = self.chats[chat_id]
-        if not w["cands"]:
-            w["cands"] = find_repos(self.cfg.home_dir or os.path.expanduser("~"))
+        if not w.get("scanned"):
+            w["scanned"] = True
+            w["cands"] += [p for p in find_repos(self.cfg.home_dir or os.path.expanduser("~"))
+                           if p not in w["cands"]]
         rows = [[{"text": ("☑️ " if i in w["sel"] else "⬜ ") + self._label(p),
                   "callback_data": f"wz:prj:{i}"}] for i, p in enumerate(w["cands"])]
         rows.append([{"text": "✅ Done", "callback_data": "wz:done"}])
         cap = hooks.FREE_LIMITS["projects"]
         note = "" if self.app.hooks.allows("projects", cap + 1) else \
             f" The free edition uses up to {cap}."
-        found = ("Your git projects, most recently worked on first. " if w["cands"] else
+        found = ("Your current projects are ticked; untick one to remove it. "
+                 if self.cfg.projects and w["cands"] else
+                 "Your git projects, most recently worked on first. " if w["cands"] else
                  "No git projects found in your home folder. ")
         text = (f"2/4 · Which folders may the agent work in? {found}"
                 "The bot starts agents only there. "

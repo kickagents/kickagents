@@ -11,6 +11,10 @@ $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
 $Root = $PSScriptRoot
 if ($env:KICKAGENTS_NO_BRAND -eq "1") { $NoBrand = $true }
+# Commands to print: they must work from any new PowerShell window, which opens in the
+# home folder with the Restricted execution policy (".\start.ps1" fails there).
+$StartCmd = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$Root\start.ps1`""
+$InstallCmd = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$Root\install.ps1`""
 
 function Say-Bold($t) { Write-Host $t -ForegroundColor White }
 function Say-Ok($t)   { Write-Host "  [ok] $t" -ForegroundColor Green }
@@ -83,19 +87,24 @@ Say-Ok "Python $ver ($script:Py)"
 $env:PYTHONUTF8 = "1"
 
 $found = 0
-function Check-Agent($label, $name, $hint) {
+# PATH first (a window opened before an agent was installed has an old PATH), then where
+# each installer puts it. Cursor: the same place the bot looks (config.default_cursor_bin).
+function Check-Agent($label, $name, $hint, [string[]]$extra = @()) {
     $c = Get-Command $name -ErrorAction SilentlyContinue
     $path = if ($c) { $c.Source } else { $null }
-    $local = Join-Path $env:USERPROFILE ".local\bin\$name.exe"
-    if (-not $path -and (Test-Path -LiteralPath $local)) { $path = $local }
+    foreach ($p in (@(Join-Path $env:USERPROFILE ".local\bin\$name.exe") + $extra)) {
+        if (-not $path -and $p -and (Test-Path -LiteralPath $p)) { $path = $p }
+    }
     if ($path) { Say-Ok "${label}: $path"; $script:found++ }
     else { Say-Warn "$label not found ($hint)" }
 }
+$cursorCmd = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "cursor-agent\cursor-agent.cmd" } else { "" }
 Check-Agent "Claude Code" "claude" "https://claude.com/claude-code"
-Check-Agent "Cursor" "cursor-agent" "https://cursor.com/cli"
+Check-Agent "Cursor" "cursor-agent" "https://cursor.com/cli" @($cursorCmd)
 Check-Agent "Codex" "codex" "https://developers.openai.com/codex/cli"
 if ($found -eq 0 -and -not $Brand) {
-    Say-Fail "No agent CLI found. Install and log in to at least one, then run .\install.ps1 again."
+    Say-Fail "No agent CLI found. Install and log in to at least one, then run the installer again:"
+    Write-Host "    $InstallCmd"
     exit 1
 }
 Write-Host "    Make sure each agent is logged in on this computer (claude / cursor-agent login / codex login)."
@@ -192,7 +201,7 @@ Write-Host ""
 # --- Start -----------------------------------------------------------------------------
 Say-Bold "4/4 Starting the bot"
 if ($NoStart) {
-    Say-Warn "Not started (-NoStart). Run .\start.ps1 start when ready."
+    Say-Warn "Not started (-NoStart). Start it when ready: $StartCmd start"
 } else {
     Helper -HelperArgs @("set", "TG_AGENT_START_MODE") -Stdin "daemon" | Out-Null
     # at every login, and every 5 minutes in case it ever died: a per-user scheduled task
@@ -211,7 +220,9 @@ if ($NoStart) {
     Register-ScheduledTask -TaskName $task -Action $action -Trigger @($atLogon, $every5) `
         -Settings $settings -Principal $principal -Force | Out-Null
     & (Join-Path $Root "start.ps1") restart
-    Say-Ok "Running in the background and at every login (stop: .\start.ps1 stop)"
+    Say-Ok "Running in the background and at every login"
+    Write-Host "    Stop it from any PowerShell window: $StartCmd stop"
+    Write-Host "    (also: status, logs, restart, uninstall)"
 }
 Write-Host ""
 

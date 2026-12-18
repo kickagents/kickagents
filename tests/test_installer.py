@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOKEN = "123456:AAgood-token"
@@ -350,6 +351,35 @@ class WindowsInstallerTextTests(unittest.TestCase):
         first_check = self.text.index("Check-Token $current")
         self.assertLess(warm, first_check)
         self.assertIn("https://api.telegram.org", self.text[:warm])
+
+    def test_cursor_is_looked_for_where_the_bot_runs_it(self):
+        # N9: the bot's default Cursor path on Windows must pass the installer's check too
+        sys.path.insert(0, ROOT)
+        from agentbot import config
+        with mock.patch.object(config.os, "name", "nt"):
+            bot = config.default_cursor_bin({"LOCALAPPDATA": "LAD"})
+        rel = bot.replace("/", "\\")[len("LAD\\"):]
+        self.assertEqual(rel, "cursor-agent\\cursor-agent.cmd")
+        self.assertIn(f'Join-Path $env:LOCALAPPDATA "{rel}"', self.text)
+        self.assertIn('Check-Agent "Cursor" "cursor-agent" "https://cursor.com/cli" @($cursorCmd)',
+                      self.text)
+
+
+class WindowsPrintedCommandsTests(unittest.TestCase):
+    """N5: a new PowerShell window opens in the home folder with the Restricted policy, so
+    every command the scripts print runs start.ps1 / install.ps1 by full path, Bypass."""
+
+    def test_no_relative_script_commands_are_printed(self):
+        for name in ("install.ps1", "start.ps1"):
+            with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn('$StartCmd = "powershell -NoProfile -ExecutionPolicy Bypass -File '
+                          '`"$Root\\start.ps1`""', text)
+            for line in text.splitlines():
+                if line.lstrip().startswith("#"):
+                    continue                      # the usage header
+                self.assertNotRegex(line, r"\.\\(start|install)\.ps1", f"{name}: {line}")
+            self.assertIn("$StartCmd", text.split("$StartCmd = ", 1)[1])
 
 
 if __name__ == "__main__":

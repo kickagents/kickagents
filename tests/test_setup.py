@@ -265,10 +265,12 @@ class WizardFlowTests(unittest.TestCase):
         os.makedirs(os.path.join(d, "work", "api", ".git"), exist_ok=True)
         if pro:
             bot.hooks.allows = lambda feature, n: True
+        # a second run starts with the current project ticked: keep it as it is
+        pick = () if bot.cfg.projects else ("wz:prj:0",)
         with mock.patch.object(wizard, "find_agents",
                                return_value=[("claude", "Claude Code", "/bin/claude")]):
             bot.wiz().start(7)
-            for data in ("wz:agent:claude", "wz:prj:0", "wz:done", perm, nav):
+            for data in ("wz:agent:claude", *pick, "wz:done", perm, nav):
                 bot.handle_callback(cbq(data))
         return envfile.read(os.path.join(d, "secrets.env"))
 
@@ -309,6 +311,51 @@ class WizardFlowTests(unittest.TestCase):
                 bot.handle_callback(cbq("wz:nav:off"))
             self.assertEqual(bot.wiz().chats[7]["step"], "agent")
             self.assertTrue(bot.cfg.approvals)
+
+    def test_setup_again_keeps_the_current_projects_ticked(self):
+        # N1: adding a project through setup must not drop the projects already there,
+        # including one that is not a git repo (find_repos would never list it)
+        with tempfile.TemporaryDirectory() as d:
+            notes, api = os.path.join(d, "notes"), os.path.join(d, "work", "api")
+            os.makedirs(notes)
+            os.makedirs(os.path.join(api, ".git"))
+            os.makedirs(os.path.join(d, "work", "web", ".git"))
+            bot = setup_app(d, code="", allowed={7})
+            bot.hooks.allows = lambda feature, n: True          # Pro: more than 2 projects
+            bot.cfg = dataclasses.replace(bot.cfg, projects=(
+                Project("notes", os.path.realpath(notes)), Project("api", os.path.realpath(api))))
+            with mock.patch.object(wizard, "find_agents",
+                                   return_value=[("claude", "Claude Code", "/bin/claude")]):
+                bot.wiz().start(7)
+                bot.handle_callback(cbq("wz:agent:claude"))
+                w = bot.wiz().chats[7]
+                self.assertEqual(w["cands"][:2], [os.path.realpath(notes), os.path.realpath(api)])
+                self.assertEqual(len(w["cands"]), 3)          # web added once, api not twice
+                self.assertEqual(w["sel"], {0, 1})
+                listing = str(bot.tg.markup[-1][2]) + str(bot.tg.edits[-1:])
+                self.assertIn("☑️ notes", listing)
+                web = w["cands"].index(os.path.realpath(os.path.join(d, "work", "web")))
+                for data in (f"wz:prj:{web}", "wz:done", "wz:perm:ask", "wz:nav:off"):
+                    bot.handle_callback(cbq(data))
+            self.assertEqual([p.name for p in bot.cfg.projects], ["notes", "api", "web"])
+            saved = envfile.read(os.path.join(d, "secrets.env"))["TG_AGENT_PROJECTS"]
+            self.assertEqual(saved.count("="), 3)
+
+    def test_setup_again_can_remove_a_project(self):
+        with tempfile.TemporaryDirectory() as d:
+            a, b = os.path.join(d, "a"), os.path.join(d, "b")
+            os.makedirs(a)
+            os.makedirs(b)
+            bot = setup_app(d, code="", allowed={7})
+            bot.cfg = dataclasses.replace(bot.cfg, projects=(
+                Project("a", os.path.realpath(a)), Project("b", os.path.realpath(b))))
+            with mock.patch.object(wizard, "find_agents",
+                                   return_value=[("claude", "Claude Code", "/bin/claude")]):
+                bot.wiz().start(7)
+                for data in ("wz:agent:claude", "wz:prj:0", "wz:done", "wz:perm:ask",
+                             "wz:nav:off"):
+                    bot.handle_callback(cbq(data))
+            self.assertEqual([p.name for p in bot.cfg.projects], ["b"])
 
 
 class HelpersTests(unittest.TestCase):

@@ -436,6 +436,14 @@ class UpdatesAndFilesTests(TransportCase):
         self.assertIsNone(make_tg().get_file_path("F1"))
         self.assertIn("getFile", self.stderr.getvalue())
 
+    def test_a_file_over_20_mb_raises_file_too_big(self):
+        # N8: getFile's 400 "file is too big" is told apart from other errors
+        from agentbot import telegram
+        self.net(http_error(400, b'{"ok":false,"error_code":400,'
+                                 b'"description":"Bad Request: file is too big"}'))
+        with self.assertRaises(telegram.FileTooBig):
+            make_tg().download("F1", "/nonexistent/x")
+
     def test_download_error_is_false(self):
         self.net({"ok": True, "result": {"file_path": "a"}}, urllib.error.URLError("x"))
         self.assertFalse(make_tg().download("F1", "/nonexistent/x"))

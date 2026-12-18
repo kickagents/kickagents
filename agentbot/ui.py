@@ -381,9 +381,8 @@ def on_callback(app, cbq, chat_id, st, data):
             toast = "Collecting the report..."
             app._send_diag(chat_id)
         elif action == "setup":
-            app._cancel_running(st)
-            st.active = False
-            app.wiz().start(chat_id)
+            if not app._start_setup(chat_id, st):
+                toast = "A task is running"
         elif action in ("nav:on", "nav:off"):
             on = action == "nav:on"
             if on and not app.hooks.allows("free_navigation", 1):
