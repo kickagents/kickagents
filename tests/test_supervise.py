@@ -160,6 +160,19 @@ class EnvTests(unittest.TestCase):
         self.assertEqual(env["PYTHONUTF8"], "1")
         self.assertEqual(env["TG_AGENT_SECRETS_FILE"], os.path.join(d, "secrets.env"))
 
+    def test_the_bot_is_told_whether_exiting_restarts_it(self):
+        seen = []
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(supervise, "ROOT", d), \
+                mock.patch.object(supervise, "_mode", "restart"):
+            def run():
+                seen.append(supervise.bot_env({})["KICKAGENTS_SUPERVISOR"])
+                return 0
+            supervise.main(["--once"], run=run)
+            self.assertEqual(seen, ["once"])
+            self.assertEqual(supervise.bot_env({})["KICKAGENTS_SUPERVISOR"], "once")
+            supervise._mode = "restart"
+            self.assertEqual(supervise.bot_env({})["KICKAGENTS_SUPERVISOR"], "restart")
+
     def test_runs_the_bot_and_writes_logs(self):
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(os.path.join(d, "bin"))

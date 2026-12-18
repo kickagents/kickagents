@@ -58,6 +58,9 @@ def stop_marker():
     return os.path.join(log_dir(), "stopped")
 
 
+_mode = "restart"            # main() sets "once" for --once
+
+
 def bot_env(base=None):
     """The bot's environment: this process's, plus secrets.env, plus UTF-8 output (a
     redirected Windows console is cp1252, which cannot print the bot's emoji)."""
@@ -66,6 +69,9 @@ def bot_env(base=None):
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     env.setdefault("TG_AGENT_SECRETS_FILE", os.path.join(ROOT, "secrets.env"))
+    # whether the bot exiting brings it back (Pro's "Restart now" asks): under --once
+    # (start.ps1 terminal) this supervisor ends with the bot
+    env["KICKAGENTS_SUPERVISOR"] = _mode
     return env
 
 
@@ -173,6 +179,8 @@ def main(argv=None, run=run_once, sleep=time.sleep, clock=time.monotonic):
         return 0 if stop() else 1
     if "--detach" in argv:
         oscompat.detach_session()     # closing the terminal must not end it
+    global _mode
+    _mode = "once" if "--once" in argv else "restart"
     if "--console" in argv and run is run_once:
         run = lambda: run_once(console=True)  # noqa: E731
     if "--console" not in argv and os.path.exists(stop_marker()):
