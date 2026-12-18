@@ -13,6 +13,9 @@ All notable changes to the open core are listed here. Versions follow
 - The LaunchAgent and the systemd unit set `KICKAGENTS_SUPERVISOR` (`restart`, or `once`
   with `TG_AGENT_LAUNCHD_KEEPALIVE=0`), like `bin/supervise.py`: Pro offers "Restart now"
   only when exit 75 really brings the bot back, not under `./start.sh terminal`.
+- An agent CLI that cannot start (not found, not executable, a Windows batch file) ends
+  the progress card with the error instead of leaving it at "starting..." with a Stop
+  button; any start error (not only "not found") names the TG_AGENT_*_BIN setting.
 - Setup again (/setup, "Add or remove projects") lists the current projects first and
   ticked, so adding a project no longer drops the others; untick one to remove it. It no
   longer stops a running task: it says a task is running and offers a Stop button.

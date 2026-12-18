@@ -273,3 +273,90 @@ class BackgroundTaskTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CardTG(FakeTG):
+    """A transport with progress cards: records which cards still carry a button."""
+
+    def __init__(self):
+        super().__init__()
+        self.cards = {}                       # message id -> (text, markup)
+
+    def send(self, chat_id, text, silent=False):
+        self.sent.append(text)
+
+    def send_card(self, chat_id, text, markup=None, html=False):
+        mid = len(self.cards) + 1
+        self.cards[mid] = (text, markup)
+        return mid
+
+    def edit_message(self, chat_id, message_id, text, markup=None, html=False):
+        self.cards[message_id] = (text, markup)
+        return True
+
+
+class NoStartBackend(backends.Backend):
+    name = "fake"
+
+    def __init__(self, argv):
+        self.argv = argv
+
+    def build_argv(self, cfg, prompt, cwd, session, st):
+        return list(self.argv)
+
+    def handle_event(self, o, sink):
+        pass
+
+
+class CliCannotStartTests(unittest.TestCase):
+    """N2: a CLI that never starts ends the card with the error and no Stop button."""
+
+    def run_once(self, popen_error=None, argv=("no-such-agent-cli-xyz",)):
+        tg = CardTG()
+        b = NoStartBackend(list(argv))
+        st = ChatState(cwd=TMP)
+        patches = [mock.patch.object(agent, "CLI_LAUNCH_RETRY_SEC", 0)]
+        if popen_error is not None:
+            patches.append(mock.patch.object(agent.subprocess, "Popen",
+                                             side_effect=popen_error))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        _sid, err = agent.run_stream(tg, cfg(), b, "hi", TMP, None, 1, st)
+        self.assertTrue(tg.cards)
+        for text, markup in tg.cards.values():
+            self.assertIsNone(markup, text)              # no Stop button left
+            self.assertNotIn("starting", text)
+            self.assertIn("Ended with an error", text)
+        return err
+
+    def test_cli_not_found(self):
+        with mock.patch.object(agent, "fit_command_line",
+                               side_effect=lambda b, argv, p: (argv, None, None)):
+            err = self.run_once(popen_error=FileNotFoundError(2, "No such file"))
+        self.assertIn("CLI not found", err)
+        self.assertIn("TG_AGENT_FAKE_BIN", err)
+
+    def test_other_os_error(self):
+        with mock.patch.object(agent, "fit_command_line",
+                               side_effect=lambda b, argv, p: (argv, None, None)):
+            err = self.run_once(popen_error=PermissionError(13, "Permission denied"))
+        self.assertIn("Couldn't start the 'fake' CLI", err)
+        self.assertIn("Permission denied", err)
+        self.assertIn("TG_AGENT_FAKE_BIN", err)
+
+    def test_windows_batch_refusal(self):
+        with mock.patch.object(agent, "fit_command_line",
+                               side_effect=ValueError("a .cmd file is not run")):
+            err = self.run_once()
+        self.assertIn("a .cmd file is not run", err)
+
+    def test_an_unexpected_error_still_ends_the_card(self):
+        tg = CardTG()
+        with mock.patch.object(agent, "fit_command_line",
+                               side_effect=lambda b, argv, p: (argv, None, None)), \
+                mock.patch.object(agent.subprocess, "Popen", side_effect=RuntimeError("x")):
+            with self.assertRaises(RuntimeError):
+                agent.run_stream(tg, cfg(), NoStartBackend(["x"]), "hi", TMP, None, 1,
+                                 ChatState(cwd=TMP))
+        self.assertTrue(all(m is None for _t, m in tg.cards.values()))
