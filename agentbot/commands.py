@@ -272,7 +272,8 @@ class CommandsMixin:
             self._allow_blocked(cbq, chat_id, st, data)
             return
         if data.startswith("r:stop:"):                        # Stop on a progress card
-            if st.running and data == f"r:stop:{st.gen}":
+            token = getattr(st, "run_token", "")
+            if st.running and token and data == f"r:stop:{token}":
                 self._cancel_running(st)
                 self.hooks.emit("cancel", self, chat_id, st)
                 self.tg.answer_cbq(cbq_id, "Stopping…")
@@ -331,10 +332,12 @@ class CommandsMixin:
 
     def _allow_blocked(self, cbq, chat_id, st, data):
         cbq_id = cbq.get("id")
-        _, gen, choice = (data.split(":") + ["", ""])[:3]
+        _, key, choice = (data.split(":") + ["", ""])[:3]
         actions = list(st.blocked_actions)
         msg_text = (cbq.get("message") or {}).get("text") or "🔐"
-        if gen != str(st.gen) or not actions:
+        # the key is `<gen>.<random>` of the latest offer: an earlier offer, a button from
+        # before a restart or a changed context (gen) are all expired
+        if not key or key != st.blocked_key or key.split(".")[0] != str(st.gen) or not actions:
             self.tg.answer_cbq(cbq_id, "This request has expired")
             self._edit_callback_message(cbq, msg_text + "\n\n(expired)")
             return

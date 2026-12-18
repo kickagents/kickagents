@@ -200,18 +200,26 @@ class RunningRequestTests(Case):
         self.assertEqual(stopped, [1])
         self.assertNotIn("Nothing is running.", self.texts(b))
 
-    def test_stop_button_stops_only_the_current_generation(self):
+    def test_stop_button_stops_only_the_current_run(self):
         b, st = self.bot()
         emitted = []
         b.hooks.on("cancel", lambda a, cid, s: emitted.append(cid))
-        st.running, st.gen = True, 5
-        self.assertEqual(self.tap(b, "r:stop:4"), "This task has already ended")
+        st.running, st.run_token = True, "b2"
+        self.assertEqual(self.tap(b, "r:stop:a1"), "This task has already ended")  # earlier run
         self.assertFalse(st.cancelled)
-        self.assertEqual(self.tap(b, "r:stop:5", msg_id=11), "Stopping…")
+        self.assertEqual(self.tap(b, "r:stop:b2", msg_id=11), "Stopping…")
         self.assertTrue(st.cancelled)
         self.assertEqual(emitted, [1])
         st.running = False
-        self.assertEqual(self.tap(b, "r:stop:5", msg_id=12), "This task has already ended")
+        self.assertEqual(self.tap(b, "r:stop:b2", msg_id=12), "This task has already ended")
+
+    def test_stop_button_from_before_a_restart_or_an_old_generation_does_nothing(self):
+        b, st = self.bot()
+        st.running = True                     # a run after a restart: gen is 0 again,
+        st.gen = 0                            # the old card said r:stop:0 (gen-based ids)
+        self.assertEqual(self.tap(b, "r:stop:0"), "This task has already ended")
+        self.assertEqual(self.tap(b, "r:stop:", msg_id=13), "This task has already ended")
+        self.assertFalse(st.cancelled)
 
 
 class AgentChoiceTests(Case):
@@ -385,6 +393,7 @@ class AllowBlockedTests(Case):
         self.b, self.st = self.bot(default_backend="codex")
         self.st.gen = 2
         self.st.blocked_actions = ["rm -rf build"]
+        self.st.blocked_key = "2.k2"
         self.delivered = threading.Event()
         self.args = []
 
@@ -397,26 +406,43 @@ class AllowBlockedTests(Case):
     def test_expired_generation(self):
         self.assertEqual(self.tap(self.b, "ab:1:y", text=self.msg), "This request has expired")
         self.assertTrue(self.b.tg.edits[-1][2].endswith("(expired)"))
+        self.st.gen = 3                                  # the context changed after the offer
+        self.assertEqual(self.tap(self.b, "ab:2.k2:y", text=self.msg),
+                         "This request has expired")
+        self.assertFalse(self.delivered.is_set())
+
+    def test_a_button_of_an_earlier_offer_does_not_act_on_a_later_one(self):
+        # the old format and an earlier offer in the same generation: both expired
+        self.assertEqual(self.tap(self.b, "ab:2:y", text=self.msg), "This request has expired")
+        self.assertEqual(self.tap(self.b, "ab:2.k1:y", text=self.msg, msg_id=5),
+                         "This request has expired")
+        self.assertEqual(self.st.blocked_actions, ["rm -rf build"])
+        self.assertFalse(self.delivered.is_set())
+
+    def test_a_button_from_before_a_restart_is_expired(self):
+        self.st.blocked_key = ""                         # transient: empty after a restart
+        self.assertEqual(self.tap(self.b, "ab::y", text=self.msg), "This request has expired")
+        self.assertFalse(self.st.allow_all_once)
 
     def test_nothing_blocked_is_expired(self):
         self.st.blocked_actions = []
-        self.assertEqual(self.tap(self.b, "ab:2:y"), "This request has expired")
+        self.assertEqual(self.tap(self.b, "ab:2.k2:y"), "This request has expired")
         self.assertEqual(self.b.tg.edits[-1][2], "🔐\n\n(expired)")
 
     def test_skip(self):
-        self.assertEqual(self.tap(self.b, "ab:2:n", text=self.msg), "Skipped")
+        self.assertEqual(self.tap(self.b, "ab:2.k2:n", text=self.msg), "Skipped")
         self.assertEqual(self.st.blocked_actions, [])
         self.assertEqual(self.b.tg.edits[-1][2], "🔐 Blocked\n\n❌ Skipped")
         self.assertFalse(self.st.allow_all_once)
 
     def test_allow_while_running_is_refused(self):
         self.st.running = True
-        self.assertEqual(self.tap(self.b, "ab:2:y", text=self.msg),
+        self.assertEqual(self.tap(self.b, "ab:2.k2:y", text=self.msg),
                          "A task is running: try again when it ends")
         self.assertEqual(self.st.blocked_actions, ["rm -rf build"])
 
     def test_allow_continues_with_the_blocked_actions(self):
-        self.assertEqual(self.tap(self.b, "ab:2:y", text=self.msg), "Allowed: continuing")
+        self.assertEqual(self.tap(self.b, "ab:2.k2:y", text=self.msg), "Allowed: continuing")
         self.assertTrue(self.delivered.wait(3))
         chat_id, user_id, prompt, metas = self.args[0]
         self.assertEqual((chat_id, user_id, metas), (1, 1, []))

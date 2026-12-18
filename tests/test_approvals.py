@@ -122,6 +122,11 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(len(self.tg.cards), n)
         return self.tg.cards[-1]
 
+    def rid(self, n):
+        """The request id on the buttons of the n-th card."""
+        data = self.tg.cards[n - 1][2]["inline_keyboard"][0][0]["callback_data"]
+        return data.split(":")[1]
+
     def tap(self, data, chat_id=7):
         self.broker.on_callback({"id": "q", "message": {"message_id": 1}}, chat_id, data)
 
@@ -130,13 +135,15 @@ class BrokerTests(unittest.TestCase):
         _, text, markup = self.wait_card()
         self.assertIn("git push", text)
         data = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
-        self.assertEqual(data, ["ap:1:y", "ap:1:n", "ap:1:a"])
-        self.tap("ap:1:y")
+        rid = self.rid(1)
+        self.assertRegex(rid, r"^[0-9a-f]{12}$")
+        self.assertEqual(data, [f"ap:{rid}:y", f"ap:{rid}:n", f"ap:{rid}:a"])
+        self.tap(f"ap:{self.rid(1)}:y")
         t.join(3)
         self.assertEqual(out["r"], (True, ""))
         t, out = self.ask_async()
         self.wait_card(2)
-        self.tap("ap:2:n")
+        self.tap(f"ap:{self.rid(2)}:n")
         t.join(3)
         self.assertFalse(out["r"][0])
         self.assertIn("denied", out["r"][1])
@@ -154,7 +161,8 @@ class BrokerTests(unittest.TestCase):
         self.tg.send_card = slow_send
         t, out = self.ask_async()
         self.assertTrue(sent.wait(3))
-        self.broker.on_callback({"id": "q", "message": {"message_id": 41}}, 7, "ap:1:y")
+        self.broker.on_callback({"id": "q", "message": {"message_id": 41}}, 7,
+                                f"ap:{self.rid(1)}:y")
         release.set()
         t.join(3)
         self.assertEqual(out["r"], (True, ""))
@@ -164,14 +172,14 @@ class BrokerTests(unittest.TestCase):
     def test_always_rule_skips_the_card_for_the_same_project_only(self):
         t, out = self.ask_async()
         self.wait_card()
-        self.tap("ap:1:a")
+        self.tap(f"ap:{self.rid(1)}:a")
         t.join(3)
         self.assertEqual(self.broker.ask(self.key, "Bash", {"command": "git push -f"}), (True, ""))
         self.assertEqual(len(self.tg.cards), 1)
         other = self.broker.register(7, "/var", "Claude")          # another project: asks again
         t, out = self.ask_async(key=other)
         self.wait_card(2)
-        self.tap("ap:2:n")
+        self.tap(f"ap:{self.rid(2)}:n")
         t.join(3)
 
     def test_always_on_a_chain_covers_its_parts_only(self):
@@ -181,7 +189,7 @@ class BrokerTests(unittest.TestCase):
         _, _, markup = self.wait_card()
         buttons = [b["text"] for row in markup["inline_keyboard"] for b in row]
         self.assertIn("✅ Always allow Bash: ls, python3", buttons)
-        self.tap("ap:1:a")
+        self.tap(f"ap:{self.rid(1)}:a")
         t.join(3)
         self.assertEqual(out["r"], (True, ""))
         for cmd in ("ls", "python3 other.py", "python3 x.py && ls -l"):
@@ -189,7 +197,7 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(len(self.tg.cards), 1)
         t, out = self.ask_async(tool_input={"command": "ls -la && rm -rf x"})
         self.wait_card(2)                                        # rm was never allowed
-        self.tap("ap:2:n")
+        self.tap(f"ap:{self.rid(2)}:n")
         t.join(3)
         self.assertFalse(out["r"][0])
 
@@ -201,7 +209,7 @@ class BrokerTests(unittest.TestCase):
         _, _, markup = self.wait_card()
         buttons = [b["text"] for row in markup["inline_keyboard"] for b in row]
         self.assertIn(f"✅ Always allow Read in ~{os.sep}.telegram-agent-bot-files", buttons)
-        self.tap("ap:1:a")
+        self.tap(f"ap:{self.rid(1)}:a")
         t.join(3)
         for path in ("other.csv", "sub/deep.txt"):
             self.assertEqual(self.broker.ask(self.key, "Read",
@@ -210,20 +218,20 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(len(self.tg.cards), 1)
         t, out = self.ask_async("Read", {"file_path": os.path.join(home, ".ssh", "id_ed25519")})
         self.wait_card(2)                                        # another folder: asks
-        self.tap("ap:2:n")
+        self.tap(f"ap:{self.rid(2)}:n")
         t.join(3)
         self.assertFalse(out["r"][0])
         t, out = self.ask_async("Write", {"file_path": os.path.join(uploads, "x.csv")})
         self.wait_card(3)                                        # another tool: asks
-        self.tap("ap:3:n")
+        self.tap(f"ap:{self.rid(3)}:n")
         t.join(3)
 
     def test_uncheckable_commands_have_no_always_button(self):
         t, out = self.ask_async(tool_input={"command": "echo $(cat secret)"})
         _, _, markup = self.wait_card()
         data = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
-        self.assertEqual(data, ["ap:1:y", "ap:1:n"])
-        self.tap("ap:1:a")                                       # a forged tap: allows once
+        self.assertEqual(data, [f"ap:{self.rid(1)}:y", f"ap:{self.rid(1)}:n"])
+        self.tap(f"ap:{self.rid(1)}:a")                          # a forged tap: allows once
         t.join(3)
         self.assertEqual(out["r"], (True, ""))
         self.assertEqual(self.broker.rules, {})
@@ -236,12 +244,47 @@ class BrokerTests(unittest.TestCase):
     def test_a_second_tap_and_a_foreign_chat_change_nothing(self):
         t, out = self.ask_async()
         self.wait_card()
-        self.tap("ap:1:y", chat_id=8)                        # not the run's chat
+        self.tap(f"ap:{self.rid(1)}:y", chat_id=8)               # not the run's chat
         self.assertFalse(t.join(0.2) or out)
-        self.tap("ap:1:n")
+        self.tap(f"ap:{self.rid(1)}:n")
         t.join(3)
-        self.tap("ap:1:y")
+        self.tap(f"ap:{self.rid(1)}:y")
         self.assertEqual(self.tg.cbq[-1], "This request has already been answered")
+        self.assertFalse(out["r"][0])
+
+    def test_a_button_of_an_earlier_request_does_not_act_on_a_later_one(self):
+        t, out = self.ask_async()
+        self.wait_card()
+        old = self.rid(1)
+        self.tap(f"ap:{old}:n")
+        t.join(3)
+        t, out = self.ask_async()
+        self.wait_card(2)
+        self.assertNotEqual(self.rid(2), old)
+        self.tap(f"ap:{old}:y")                                  # the stale Allow
+        self.assertEqual(self.tg.cbq[-1], "This request has already been answered")
+        self.assertFalse(t.join(0.3) or out)                     # still waiting
+        self.tap(f"ap:{self.rid(2)}:n")
+        t.join(3)
+        self.assertFalse(out["r"][0])
+
+    def test_a_button_from_before_a_restart_does_not_approve_after_it(self):
+        t, out = self.ask_async()
+        self.wait_card()
+        stale = self.rid(1)
+        self.broker.unregister(self.key)                         # the bot stops
+        t.join(3)
+        self.broker.close()
+        self.broker = approvals.ApprovalBroker(self.tg, timeout_sec=5, remind_sec=60).start()
+        self.key = self.broker.register(7, "/tmp", "Claude")    # and starts again
+        t, out = self.ask_async()
+        self.wait_card(2)
+        self.tap(f"ap:{stale}:y")
+        self.assertEqual(self.tg.cbq[-1], "This request has already been answered")
+        self.assertTrue(self.tg.edits[-1][1].endswith("(already answered)"))
+        self.assertFalse(t.join(0.3) or out)                     # the new request still waits
+        self.tap(f"ap:{self.rid(2)}:n")
+        t.join(3)
         self.assertFalse(out["r"][0])
 
     def test_ending_the_run_denies_pending_requests(self):
@@ -277,7 +320,7 @@ class BrokerTests(unittest.TestCase):
         init = rpc(1, "initialize", {"protocolVersion": "2025-06-18"})
         self.assertEqual(init["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual(rpc(2, "tools/list")["result"]["tools"][0]["name"], "approve")
-        threading.Timer(0.5, lambda: self.tap("ap:1:y")).start()
+        threading.Timer(0.5, lambda: self.wait_card() and self.tap(f"ap:{self.rid(1)}:y")).start()
         res = rpc(3, "tools/call", {"name": "approve", "arguments": {
             "tool_name": "Bash", "input": {"command": "git push"}}})
         decision = json.loads(res["result"]["content"][0]["text"])
