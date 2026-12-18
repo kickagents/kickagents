@@ -252,5 +252,23 @@ class InstallScriptTests(unittest.TestCase):
         self.assertIn("Running in the background", r.stdout)
 
 
+
+
+class WindowsInstallerTextTests(unittest.TestCase):
+    """install.ps1 cannot run here; these check what a fresh Windows needs from it."""
+
+    def setUp(self):
+        with open(os.path.join(ROOT, "install.ps1"), encoding="utf-8") as f:
+            self.text = f.read()
+
+    def test_windows_fetches_root_certificates_before_python_calls_telegram(self):
+        # Python only reads the Windows certificate store; a fresh machine lacks the root
+        # behind api.telegram.org until a Windows request downloads it
+        warm = self.text.index("\nGet-Roots\n")
+        first_check = self.text.index("Check-Token $current")
+        self.assertLess(warm, first_check)
+        self.assertIn("https://api.telegram.org", self.text[:warm])
+
+
 if __name__ == "__main__":
     unittest.main()

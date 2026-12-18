@@ -89,6 +89,17 @@ class SendMarkerTests(unittest.TestCase):
         self.assertEqual(got, [os.path.realpath("/work/plan/pic.png"),
                                os.path.realpath("/tmp/a.txt")])
 
+    def test_an_unreachable_path_is_skipped_not_raised(self):
+        real = os.path.realpath
+
+        def flaky(p):
+            if "srv" in p:
+                raise FileNotFoundError("[WinError 53] The network path was not found")
+            return real(p)
+        with mock.patch.object(outputs.os.path, "realpath", flaky):
+            got = outputs.send_requests("[[send: /srv/x.txt]]\n[[send: /work/a.txt]]", "/work")
+        self.assertEqual(got, [real("/work/a.txt")])
+
     def test_markers_are_hidden_from_the_chat(self):
         text = "Sending it now.\n[[send: /x/pic.png]]\n\nDone [[send: /y]] here."
         self.assertEqual(outputs.strip_send_markers(text), "Sending it now.\n\nDone  here.")
@@ -120,11 +131,32 @@ class SendMarkerTests(unittest.TestCase):
 
         self.assertIn("[[send:", prompts[0])                    # the agent was told how
         self.assertEqual([os.path.basename(p) for p, _ in docs], ["pic.png"])
-        self.assertEqual(docs[0][1], "📎 plan/pic.png")
+        self.assertEqual(docs[0][1], "📎 " + os.path.join("plan", "pic.png"))   # native separators
         self.assertFalse(any("[[send:" in m for m in sent))     # marker never shown
         self.assertTrue(any("Here it is again." in m for m in sent))
         self.assertTrue(any("Can't send" in m and "missing.png" in m for m in sent))
 
+
+    def test_an_agent_slash_command_gets_no_note_appended(self):
+        # "/model" + the note made Claude answer: Model '[Telegram bot note: ...' not found,
+        # and the [[send: /absolute/path]] example in that echo was then "sent"
+        prompts = []
+
+        class TG:
+            def send(self, chat_id, text):
+                pass
+
+        with tempfile.TemporaryDirectory() as d:
+            stream = ['{"type":"result","result":"ok","session_id":"s"}']
+
+            def popen(argv, *a, **k):
+                prompts.append(list(argv))
+                return FakePopen(list(stream))
+            with mock.patch.object(agent.subprocess, "Popen", popen):
+                agent.run_stream(TG(), cfg(), backends.get("claude"), "/model", d, None, 1,
+                                 ChatState(cwd=d))
+        self.assertIn("/model", prompts[0])
+        self.assertFalse(any("[[send:" in a for a in prompts[0]))
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,6 @@ server plays the bot's approvals broker. The bridge output is fed to the real Cu
 import json
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -14,24 +13,24 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from agentbot import backends  # noqa: E402
+from agentbot import backends, oscompat  # noqa: E402
 from agentbot.backends.base import is_auth_error  # noqa: E402
 from agentbot.config import Config  # noqa: E402
 from agentbot.state import ChatState  # noqa: E402
 
 BRIDGE = os.path.join(ROOT, "bin", "acp_bridge.py")
 FAKE = os.path.join(ROOT, "tests", "integration", "fake_agent.py")
+# a short path for AF_UNIX socket names (Windows uses TCP, any temp folder works)
+SHORT_TMP = None if os.name == "nt" else "/tmp"
 
 
 class FakeBroker:
     """The bot side of the approvals socket: answers `allow` and records the requests."""
 
     def __init__(self, directory, allow=True):
-        self.path = os.path.join(directory, "a.sock")
         self.allow, self.requests = allow, []
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.bind(self.path)
-        self.sock.listen(4)
+        # a Unix socket, or 127.0.0.1 TCP on Windows: the address the bridge connects to
+        self.sock, self.path = oscompat.listen(os.path.join(directory, "a.sock"))
         threading.Thread(target=self._serve, daemon=True).start()
 
     def _serve(self):
@@ -57,7 +56,7 @@ class FakeBroker:
 
 class BridgeTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="acp", dir="/tmp")    # short path for AF_UNIX
+        self.tmp = tempfile.mkdtemp(prefix="acp", dir=SHORT_TMP)
         self.work = os.path.join(self.tmp, "work")
         os.mkdir(self.work)
         self.env = dict(os.environ, FAKE_ACP_STORE=os.path.join(self.tmp, "store.json"),
@@ -277,7 +276,8 @@ class ArgvTests(unittest.TestCase):
         import tempfile
         from unittest import mock
         cursor, st = backends.get("cursor"), ChatState(cwd="/repo")
-        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
             digest = hashlib.md5(os.path.realpath("/repo").encode()).hexdigest()
             os.makedirs(os.path.join(home, ".cursor", "chats", digest, "OLD"))
             os.makedirs(os.path.join(home, ".cursor", "acp-sessions", "NEW"))

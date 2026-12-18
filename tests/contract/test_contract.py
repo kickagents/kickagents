@@ -28,7 +28,7 @@ def source_methods():
                 if name.endswith(".py"):
                     with open(os.path.join(dirpath, name), encoding="utf-8") as f:
                         text = f.read()
-                    names |= set(re.findall(r"""\.call\(\s*["']([a-z][A-Za-z]+)["']""", text))
+                    names |= set(re.findall(r"""\.(?:call|_call_retrying)\(\s*["']([a-z][A-Za-z]+)["']""", text))
                     names |= set(re.findall(r"""\bcall\(\s*token,\s*["']([a-z][A-Za-z]+)["']""", text))
                     names |= set(re.findall(r"""/(get[A-Z][A-Za-z]+|set[A-Z][A-Za-z]+)[",]""", text))
     return names

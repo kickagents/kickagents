@@ -182,6 +182,31 @@ class RetryTests(TransportCase):
                          ["HTML"] * 3 + [None] * 3)
 
 
+    def test_an_approval_card_lost_to_a_network_blip_is_sent_again(self):
+        # seen on Windows: "SSL: UNEXPECTED_EOF_WHILE_READING" lost the Allow/Deny card and
+        # the request waited forever
+        import ssl
+        net = self.net(urllib.error.URLError(ssl.SSLEOFError("EOF")),
+                       {"ok": True, "result": {"message_id": 9}})
+        self.assertEqual(make_tg().send_card(1, "Allow?", {"inline_keyboard": []}), 9)
+        self.assertEqual(len(net.calls), 2)
+        self.assertEqual(self.sleeps, [1.5])
+
+    def test_button_messages_and_edits_retry_a_network_blip_once(self):
+        net = self.net(ConnectionResetError("reset"), {"ok": True},
+                       ConnectionResetError("reset"), {"ok": True})
+        tg = make_tg()
+        tg.send_markup(1, "1/4 · Which agent?", {"inline_keyboard": []})
+        self.assertTrue(tg.edit_message(1, 5, "Allowed"))
+        self.assertEqual(net.methods(), ["sendMessage", "sendMessage",
+                                         "editMessageText", "editMessageText"])
+
+    def test_telegram_refusals_are_not_retried_as_network_errors(self):
+        net = self.net(http_error(403))
+        self.assertIsNone(make_tg().send_card(1, "x"))
+        self.assertEqual(len(net.calls), 1)
+        self.assertEqual(self.sleeps, [])
+
 class SendTests(TransportCase):
     def test_empty_text_is_sent_as_placeholder(self):
         net = self.net()
@@ -255,7 +280,9 @@ class DocumentTests(TransportCase):
 
     def test_multipart_body_has_fields_file_and_masked_caption(self):
         net = self.net({"ok": True})
-        ok = make_tg().send_document(7, self._file('we"ird.txt'), caption=f"see {GH}")
+        # Windows file names cannot hold `"`, so the quote is only exercised elsewhere
+        name = "we_ird.txt" if os.name == "nt" else 'we"ird.txt'
+        ok = make_tg().send_document(7, self._file(name), caption=f"see {GH}")
         self.assertTrue(ok)
         method, body, timeout = net.calls[0]
         self.assertEqual(method, "sendDocument")

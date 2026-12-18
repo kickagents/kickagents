@@ -19,6 +19,15 @@ def _env_any(names, default=""):
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def default_cursor_bin(environ=None):
+    """Where Cursor's installer puts its CLI: ~/.local/bin on macOS/Linux,
+    %LOCALAPPDATA%\\cursor-agent on Windows (a .cmd launcher, see oscompat.resolve_argv)."""
+    environ = os.environ if environ is None else environ
+    if os.name == "nt" and environ.get("LOCALAPPDATA"):
+        return os.path.join(environ["LOCALAPPDATA"], "cursor-agent", "cursor-agent.cmd")
+    return os.path.expanduser("~/.local/bin/cursor-agent")
+
+
 def api_base():
     """Bot API server root without a trailing slash (TG_AGENT_API_BASE: self-hosted / tests)."""
     return (_env("TG_AGENT_API_BASE").strip() or "https://api.telegram.org").rstrip("/")
@@ -40,6 +49,10 @@ def scrub_secret_env(environ=None):
     for name in SECRET_ENV:
         environ.pop(name, None)
 DEFAULT_SECRETS = os.path.join(ROOT, "secrets.env")
+
+# Like VS Code: folders that start with a dot (.github, .claude) are shown, only clutter is
+# left out. TG_AGENT_HIDE replaces the list (names or patterns like ".*"; empty shows all).
+DEFAULT_HIDE = (".git", ".DS_Store", "__pycache__", "node_modules")
 
 
 def upload_dir():
@@ -91,6 +104,7 @@ class Config:
     pro_dir: str = ""               # where the Pro package lives (downloaded into)
     secrets_path: str = ""          # secrets.env the wizard saves settings to
     setup_code: str = ""            # one-time pairing code written by the installer
+    hide: tuple = DEFAULT_HIDE      # names Folders/Files leave out (TG_AGENT_HIDE)
 
     @classmethod
     def from_env(cls):
@@ -128,7 +142,7 @@ class Config:
             )),
             claude_bin=_env_any(("TG_AGENT_CLAUDE_BIN", "TGCLAUDE_CLAUDE_BIN"), "claude"),
             cursor_bin=_env_any(("TG_AGENT_CURSOR_BIN", "TGCLAUDE_CURSOR_BIN"),
-                                os.path.expanduser("~/.local/bin/cursor-agent")),
+                                default_cursor_bin()),
             codex_bin=_env_any(("TG_AGENT_CODEX_BIN", "TGCLAUDE_CODEX_BIN"), "codex"),
             projects=projects,
             restrict_to_project=not free_navigation,
@@ -149,6 +163,8 @@ class Config:
                                             or "~/.kickagents/license.key"),
             secrets_path=os.path.expanduser(_env("TG_AGENT_SECRETS_FILE") or DEFAULT_SECRETS),
             setup_code=_env("TG_AGENT_SETUP_CODE").strip(),
+            hide=(tuple(_env("TG_AGENT_HIDE").replace(",", " ").split())
+                  if "TG_AGENT_HIDE" in os.environ else DEFAULT_HIDE),
         )
         cfg.api_base = api_base()
         cfg.api = api_url(token)

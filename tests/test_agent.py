@@ -1,5 +1,6 @@
 import os
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -9,13 +10,16 @@ from agentbot import agent, backends  # noqa: E402
 from agentbot.config import Config  # noqa: E402
 from agentbot.state import ChatState  # noqa: E402
 
+# a folder that exists on every OS ("/tmp" is not one on Windows)
+TMP = "/tmp" if os.name != "nt" else tempfile.gettempdir()
+
 
 def cfg():
     return Config(
-        bot_token="x", allowed_ids={1}, start_dir="/tmp", home_dir="/tmp",
+        bot_token="x", allowed_ids={1}, start_dir=TMP, home_dir=TMP,
         default_backend="", permission_mode="acceptEdits", allowed_tools="", disallowed_tools="",
         max_budget_usd="", timeout_sec=0, max_prompt_len=8000, stream_flush_sec=3.0,
-        tg_style="", log_path="/tmp/x.log", claude_bin="claude",
+        tg_style="", log_path=os.path.join(TMP, "x.log"), claude_bin="claude",
         cursor_bin="cursor-agent", codex_bin="codex",
         api="https://api/",
     )
@@ -59,8 +63,8 @@ class StaleFlushTests(unittest.TestCase):
     def _runner(self, flush_sec):
         c = cfg()
         c.stream_flush_sec = flush_sec
-        return agent.Runner(FakeTG(), c, backends.get("claude"), "p", "/tmp", None, 1,
-                            ChatState(cwd="/tmp"))
+        return agent.Runner(FakeTG(), c, backends.get("claude"), "p", TMP, None, 1,
+                            ChatState(cwd=TMP))
 
     def test_fresh_line_is_buffered_then_sent_once_stale(self):
         r = self._runner(0.2)
@@ -97,10 +101,10 @@ class StaleFlushTests(unittest.TestCase):
 class BackgroundDoesNotBlockTests(unittest.TestCase):
     def test_result_delivered_without_waiting_for_lingering_child(self):
         tg = FakeTG()
-        st = ChatState(cwd="/tmp")
+        st = ChatState(cwd=TMP)
         t0 = time.monotonic()
         _sid, err = agent.run_stream(tg, cfg(), BgHolderBackend(),
-                                     "hi", "/tmp", None, 1, st)
+                                     "hi", TMP, None, 1, st)
         elapsed = time.monotonic() - t0
 
         self.assertIsNone(err)
@@ -144,9 +148,9 @@ class InterleaveBackend(backends.Backend):
 class LiveStreamingTests(unittest.TestCase):
     def test_text_streams_in_place_and_result_not_duplicated(self):
         tg = FakeTG()
-        st = ChatState(cwd="/tmp")
+        st = ChatState(cwd=TMP)
         _sid, err = agent.run_stream(tg, cfg(), InterleaveBackend(),
-                                     "hi", "/tmp", None, 1, st)
+                                     "hi", TMP, None, 1, st)
         self.assertIsNone(err)
         joined = "\n".join(tg.sent)
         # order: intro, then the tool, then final
@@ -207,9 +211,9 @@ class ClaudeBgBackend(backends.ClaudeBackend):
 class BackgroundTaskTests(unittest.TestCase):
     def test_callback_streams_within_turn_not_cut_off(self):
         tg = FakeTG()
-        st = ChatState(cwd="/tmp")
+        st = ChatState(cwd=TMP)
         _sid, err = agent.run_stream(tg, cfg(), ClaudeBgBackend(_BG_COMPLETE),
-                                     "go", "/tmp", None, 1, st)
+                                     "go", TMP, None, 1, st)
         self.assertIsNone(err)
         joined = "\n".join(tg.sent)
         self.assertIn("Started in background.", joined)      # first result
@@ -221,10 +225,10 @@ class BackgroundTaskTests(unittest.TestCase):
 
     def test_free_edition_waits_for_background_task_and_never_detaches(self):
         tg = FakeTG()
-        st = ChatState(cwd="/tmp")
+        st = ChatState(cwd=TMP)
         t0 = time.monotonic()
         _sid, err = agent.run_stream(tg, cfg(), ClaudeBgBackend(_BG_SHORT_SERVER),
-                                     "go", "/tmp", None, 1, st)
+                                     "go", TMP, None, 1, st)
         elapsed = time.monotonic() - t0
         self.assertIsNone(err)
         self.assertGreaterEqual(elapsed, 2.5, "free edition waits for the task to end")

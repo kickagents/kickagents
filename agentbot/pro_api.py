@@ -6,13 +6,13 @@ ship a matching Pro first. tests/test_pro_api.py checks that every name still ex
 Extension points (commands, buttons, events, runner class) are registered in hooks.py.
 """
 
-from . import agent, backends, hooks, navigation, pro_download, redact, render  # noqa: F401
+from . import agent, backends, hooks, navigation, oscompat, pro_download, redact, render  # noqa: F401
 from .agent import Runner, _reap as reap  # noqa: F401
 from .backends import (Backend, ClaudeBackend, CodexBackend, CursorBackend, Sink,  # noqa: F401
                        _codex_model_info as codex_model_info,
                        _split_model_effort as split_model_effort)
 from .navigation import (_project_by_name as project_by_name, enter_dir,  # noqa: F401
-                         is_allowed_path, project_for_path, project_root)
+                         is_allowed_path, is_hidden, project_for_path, project_root)
 from .pro_download import _get as http_get  # noqa: F401
 
 # Attributes and methods of the running App object that Pro uses.

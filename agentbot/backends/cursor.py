@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 
-from .. import render
+from .. import oscompat, render
 from .base import Backend, _cmd_block, _note_paths, _emit_tool, _short_input, is_auth_error, _usage_input_tokens, _window_from_name, _split_model_effort
 
 
@@ -64,7 +64,7 @@ class CursorBackend(Backend):
         """Where Cursor keeps a session: 'acp' (made over ACP), 'chat' (made by `-p` or the
         IDE), or '' if unknown. The two kinds cannot load each other's history, so a
         session picked from /resume must continue the way it was made."""
-        if not session or "/" in session or session.startswith("."):
+        if not session or "/" in session or os.sep in session or session.startswith("."):
             return ""
         home = os.path.expanduser("~/.cursor")
         if os.path.isdir(os.path.join(home, "acp-sessions", session)):
@@ -222,9 +222,10 @@ class CursorBackend(Backend):
 
     def auth_status(self, cfg):
         try:
-            r = subprocess.run([cfg.cursor_bin, "status"], capture_output=True,
-                               text=True, timeout=20)
-        except (OSError, subprocess.SubprocessError) as e:
+            r = subprocess.run(oscompat.resolve_argv([cfg.cursor_bin, "status"]),
+                               capture_output=True, text=True, timeout=20,
+                               **oscompat.run_kwargs())
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
             return False, f"couldn't run {cfg.cursor_bin} status: {e}"
         out = (r.stdout or "") + (r.stderr or "")
         ok = r.returncode == 0 and not is_auth_error(out)

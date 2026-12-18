@@ -23,6 +23,10 @@ from .fake_telegram import FakeTelegram
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HERE = os.path.dirname(os.path.abspath(__file__))
+IS_WINDOWS = os.name == "nt"
+# Windows has no shebangs: the fake CLIs are .py files, which the bot runs with Python
+# (oscompat.resolve_argv)
+EXT = ".py" if IS_WINDOWS else ""
 USERS = list(range(1001, 1061))         # allowed Telegram user ids, one per test
 TOKEN = "123:TEST"
 
@@ -42,7 +46,7 @@ class BotProcess:
         with open(os.path.join(HERE, "fake_agent.py"), encoding="utf-8") as f:
             src = f.read()
         for name in ("claude", "codex", "cursor-agent"):
-            path = os.path.join(self.bindir, name)
+            path = os.path.join(self.bindir, name + EXT)
             with open(path, "w", encoding="utf-8") as f:
                 f.write(f"#!{sys.executable}\n" + src)
             os.chmod(path, 0o755)
@@ -54,9 +58,9 @@ class BotProcess:
             "TG_BOT_TOKEN": TOKEN,
             "TG_ALLOWED_USER_IDS": ",".join(str(u) for u in allowed),
             "TG_AGENT_API_BASE": self.tg.base,
-            "TG_AGENT_CLAUDE_BIN": os.path.join(self.bindir, "claude"),
-            "TG_AGENT_CODEX_BIN": os.path.join(self.bindir, "codex"),
-            "TG_AGENT_CURSOR_BIN": os.path.join(self.bindir, "cursor-agent"),
+            "TG_AGENT_CLAUDE_BIN": os.path.join(self.bindir, "claude" + EXT),
+            "TG_AGENT_CODEX_BIN": os.path.join(self.bindir, "codex" + EXT),
+            "TG_AGENT_CURSOR_BIN": os.path.join(self.bindir, "cursor-agent" + EXT),
             "TG_AGENT_LOG": os.path.join(self.tmp, "audit.log"),
             "TG_AGENT_SECRETS_FILE": os.path.join(self.tmp, "secrets.env"),
             "TG_AGENT_STREAM_FLUSH_SEC": "0.2",
@@ -68,6 +72,15 @@ class BotProcess:
             "PYTHONFAULTHANDLER": "1",           # SIGABRT on a failed test dumps every thread
             "LANG": os.environ.get("LANG", "C.UTF-8"),
         }
+        if IS_WINDOWS:
+            # Python cannot even start without SYSTEMROOT (random numbers, sockets);
+            # the home folder there is USERPROFILE, HOME is not read
+            self.env.update({k: os.environ[k] for k in (
+                "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP")
+                if k in os.environ})
+            self.env.update({"USERPROFILE": self.home, "PYTHONUTF8": "1",
+                             "APPDATA": os.path.join(self.home, "AppData", "Roaming"),
+                             "LOCALAPPDATA": os.path.join(self.home, "AppData", "Local")})
         # coverage.py measures child processes through its env vars (dev-only, see .coveragerc)
         self.env.update({k: v for k, v in os.environ.items() if k.startswith("COVERAGE_")})
         if agent_bins:
@@ -76,6 +89,9 @@ class BotProcess:
             inherited = {k: v for k, v in os.environ.items()
                          if not k.startswith(("CLAUDE_CODE_", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT"))}
             self.env = {**inherited, **self.env, "HOME": os.path.expanduser("~")}
+            for k in ("USERPROFILE", "APPDATA", "LOCALAPPDATA"):
+                if k in os.environ:
+                    self.env[k] = os.environ[k]
             for name, path in agent_bins.items():
                 key = {"claude": "TG_AGENT_CLAUDE_BIN", "codex": "TG_AGENT_CODEX_BIN",
                        "cursor": "TG_AGENT_CURSOR_BIN"}[name]
@@ -101,6 +117,9 @@ class BotProcess:
         raise AssertionError("bot did not start:\n" + self.output())
 
     def stop(self):
+        if self.proc and self.proc.poll() is None and IS_WINDOWS:
+            self.proc.terminate()                 # no process groups; the agents' jobs end with it
+            self.proc.wait(10)
         if self.proc and self.proc.poll() is None:
             try:
                 os.killpg(self.proc.pid, signal.SIGTERM)

@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 
+from . import oscompat
 from . import __version__, wizard
 
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
@@ -29,10 +30,10 @@ STATUS_ARGS = {
 
 def _run(argv, timeout=8):
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
-                           stdin=subprocess.DEVNULL)
+        p = subprocess.run(oscompat.resolve_argv(argv), capture_output=True, text=True,
+                           timeout=timeout, stdin=subprocess.DEVNULL, **oscompat.run_kwargs())
         return p.returncode, (p.stdout + p.stderr).strip()
-    except (OSError, subprocess.SubprocessError) as e:
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
         return -1, str(e)
 
 
@@ -77,6 +78,8 @@ def _uptime(started):
 
 
 def _mode(path):
+    if oscompat.IS_WINDOWS:          # no Unix modes: the user's profile is private already
+        return None if not os.path.exists(path) else "private (Windows profile)"
     try:
         return oct(stat.S_IMODE(os.stat(path).st_mode))[2:]
     except OSError:
@@ -112,7 +115,7 @@ def report(app, run=_run):
     secrets = getattr(cfg, "secrets_path", "")
     if secrets:
         mode = _mode(secrets)
-        warn = "" if mode in (None, "600", "400") else " ⚠️ run: chmod 600 secrets.env"
+        warn = "" if mode in (None, "600", "400", "private (Windows profile)") else " ⚠️ run: chmod 600 secrets.env"
         lines.append(f"secrets.env: {'mode ' + mode if mode else 'not found'}{warn}")
     log_mode = _mode(cfg.log_path)
     lines.append(f"Audit log: {'mode ' + log_mode if log_mode else 'not created yet'}")

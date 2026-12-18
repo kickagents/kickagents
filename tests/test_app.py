@@ -15,6 +15,9 @@ from agentbot.config import Config, Project  # noqa: E402
 from agentbot.persist import Persist  # noqa: E402
 from agentbot.state import Store  # noqa: E402
 
+# a folder that exists on every OS ("/tmp" is not one on Windows)
+TMP = "/tmp" if os.name != "nt" else tempfile.gettempdir()
+
 
 class FakeTG:
     def __init__(self):
@@ -57,12 +60,12 @@ class FakePersist:
 
 
 def cfg(projects=(), default_backend="", restrict_to_project=True, menu_commands=()):
-    start = projects[0].path if projects else "/tmp"
+    start = projects[0].path if projects else TMP
     return Config(
-        bot_token="x", allowed_ids={1}, start_dir=start, home_dir="/tmp",
+        bot_token="x", allowed_ids={1}, start_dir=start, home_dir=TMP,
         default_backend=default_backend, permission_mode="acceptEdits",
         allowed_tools="", disallowed_tools="", max_budget_usd="", timeout_sec=0,
-        max_prompt_len=8000, stream_flush_sec=3.0, tg_style="", log_path="/tmp/x.log",
+        max_prompt_len=8000, stream_flush_sec=3.0, tg_style="", log_path=os.path.join(TMP, "x.log"),
         claude_bin="claude", cursor_bin="cursor-agent", codex_bin="codex", api="https://api/",
         projects=projects, restrict_to_project=restrict_to_project,
         menu_commands=menu_commands,
@@ -381,7 +384,7 @@ class OneRequestPerChatTests(unittest.TestCase):
     def test_message_during_download_is_told_to_wait(self):
         release = threading.Event()
         bot, started, spawned = self._bot(release)
-        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
             t = threading.Thread(target=bot.handle_message, args=(self._doc("read it"),))
             t.start()
             self.assertTrue(started.wait(5))
@@ -398,7 +401,7 @@ class OneRequestPerChatTests(unittest.TestCase):
     def test_cancel_during_download_starts_nothing(self):
         release = threading.Event()
         bot, started, spawned = self._bot(release)
-        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
             t = threading.Thread(target=bot.handle_message, args=(self._doc("read it"),))
             t.start()
             self.assertTrue(started.wait(5))
@@ -430,7 +433,7 @@ class AlbumTests(unittest.TestCase):
         spawned = []
         bot._spawn = lambda chat_id, st, user_id, prompt: spawned.append(prompt)
         with tempfile.TemporaryDirectory() as home, \
-             mock.patch.dict(os.environ, {"HOME": home}), \
+             mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}), \
              mock.patch.object(intake, "ALBUM_WINDOW_SEC", 0.05):
             for i, cap in enumerate(["", "compare these", ""]):
                 bot.handle_message(self._msg(f"u{i}", cap))

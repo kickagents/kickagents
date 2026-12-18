@@ -8,14 +8,16 @@ Unix socket and blocks until the owner taps Allow or Deny in the chat (or the re
 out, which denies it). Standard library only; no network.
 
 Environment (set by the bot for each run):
-  KICKAGENTS_APPROVAL_SOCKET   path of the bot's Unix socket
+  KICKAGENTS_APPROVAL_SOCKET   the bot's Unix socket (tcp:127.0.0.1:<port> on Windows)
   KICKAGENTS_APPROVAL_KEY      random key that identifies the run (and so the chat)
 """
 
 import json
 import os
-import socket
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from agentbot import oscompat  # noqa: E402
 
 PROTOCOL_FALLBACK = "2025-06-18"
 TOOL = {
@@ -37,8 +39,7 @@ def ask_bot(tool_name, tool_input):
     if not path or not key:
         return {"behavior": "deny", "message": "kickagents approvals are not available"}
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-            s.connect(path)
+        with oscompat.connect(path) as s:   # Unix socket, or 127.0.0.1 on Windows
             req = {"key": key, "tool_name": tool_name, "input": tool_input}
             s.sendall((json.dumps(req) + "\n").encode("utf-8"))
             buf = b""

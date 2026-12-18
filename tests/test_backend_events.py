@@ -50,12 +50,12 @@ class IsolatedHome(unittest.TestCase):
         self._home = tempfile.TemporaryDirectory()
         self.addCleanup(self._home.cleanup)
         self.home = self._home.name
-        p = mock.patch.dict(os.environ, {"HOME": self.home})
+        p = mock.patch.dict(os.environ, {"HOME": self.home, "USERPROFILE": self.home})
         p.start()
         self.addCleanup(p.stop)
 
     def put(self, rel, text):
-        path = os.path.join(self.home, rel)
+        path = os.path.normpath(os.path.join(self.home, rel))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
@@ -292,6 +292,16 @@ class ClaudeEventTests(unittest.TestCase):
                  "status": "failed"})
         self.assertEqual(self.s.bg_active, {})
         self.assertEqual(self.lines[-2:], ["🔔 build passed", "🔔 background task failed"])
+
+    def test_a_foreground_command_reported_as_a_task_is_not_a_background_task(self):
+        # Claude's PowerShell tool on Windows: task_started with is_backgrounded false
+        self.ev({"type": "system", "subtype": "task_started", "task_id": "f1",
+                 "description": "Run python", "is_backgrounded": False, "task_type": "local_bash"})
+        self.ev({"type": "system", "subtype": "task_notification", "task_id": "f1",
+                 "status": "completed", "summary": "Run python"})
+        self.assertFalse(self.s.bg_seen)
+        self.assertEqual(self.s.bg_active, {})
+        self.assertEqual(self.lines, [])
 
     def test_background_tasks_changed_is_authoritative(self):
         self.s.bg_active = {"old": "x"}

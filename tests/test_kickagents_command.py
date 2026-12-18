@@ -10,6 +10,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+@unittest.skipIf(os.name == "nt", "bin/kickagents is a bash script")
 class KickagentsCommandTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()

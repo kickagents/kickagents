@@ -61,6 +61,20 @@ class Telegram:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)
 
+    def _call_retrying(self, method, params, timeout, retries=2):
+        """call() that tries again after a network failure (connection reset, TLS cut off).
+        Telegram's own answers (HTTPError: 400, 429...) are not retried here. A card or a
+        button message lost to one network blip would leave a request waiting forever."""
+        for attempt in range(retries):
+            try:
+                return self.call(method, params, timeout=timeout)
+            except urllib.error.HTTPError:
+                raise
+            except Exception:  # noqa: BLE001  (network blip etc.)
+                if attempt == retries - 1:
+                    raise
+                time.sleep(1.5)
+
     def _raw_send(self, chat_id, text, parse_mode, retries=3, silent=False):
         """Send one message, retrying transient failures and honoring 429 retry_after."""
         params = {"chat_id": chat_id, "text": text}
@@ -130,7 +144,7 @@ class Telegram:
         if html:
             params["parse_mode"] = "HTML"
         try:
-            self.call("sendMessage", params, timeout=30)
+            self._call_retrying("sendMessage", params, timeout=30)
         except Exception as e:  # noqa: BLE001
             if html and getattr(e, "code", None) == 400:
                 return self.send_markup(chat_id, render.strip_tags(text), markup)
@@ -198,7 +212,7 @@ class Telegram:
         if html:
             params["parse_mode"] = "HTML"
         try:
-            self.call("editMessageText", params, timeout=15)
+            self._call_retrying("editMessageText", params, timeout=15)
             return True
         except Exception as e:  # noqa: BLE001
             if _not_modified(e):                  # same screen redrawn: nothing to do
@@ -234,7 +248,7 @@ class Telegram:
         if html:
             params["parse_mode"] = "HTML"
         try:
-            r = self.call("sendMessage", params, timeout=30)
+            r = self._call_retrying("sendMessage", params, timeout=30)
             return (r.get("result") or {}).get("message_id")
         except Exception as e:  # noqa: BLE001
             if html and getattr(e, "code", None) == 400:

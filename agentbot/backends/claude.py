@@ -6,6 +6,7 @@ import re
 import subprocess
 import time
 
+from .. import oscompat
 from .. import config as _config
 from .base import Backend, _emit_tool, _usage_input_tokens, _context_line
 
@@ -143,6 +144,12 @@ class ClaudeBackend(Backend):
             if not sink.retried:                  # once per turn; retries repeat a lot
                 sink.retried = True
                 sink.emit("⏳ Anthropic API busy or unreachable - retrying…")
+        elif sub == "task_started" and o.get("is_backgrounded") is False:
+            # Claude also reports an ordinary foreground command as a task (seen with its
+            # PowerShell tool on Windows); it is not a background task the turn waits for
+            sink.fg_tasks.add(o.get("task_id"))
+        elif sub == "task_notification" and o.get("task_id") in sink.fg_tasks:
+            sink.fg_tasks.discard(o.get("task_id"))
         elif sub == "task_started":
             sink.bg_seen = True
             desc = o.get("description") or o.get("task_id") or "task"
@@ -225,9 +232,10 @@ class ClaudeBackend(Backend):
 
     def auth_status(self, cfg):
         try:
-            r = subprocess.run([cfg.claude_bin, "auth", "status", "--json"],
-                               capture_output=True, text=True, timeout=20)
-        except (OSError, subprocess.SubprocessError) as e:
+            r = subprocess.run(oscompat.resolve_argv([cfg.claude_bin, "auth", "status", "--json"]),
+                               capture_output=True, text=True, timeout=20,
+                               **oscompat.run_kwargs())
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
             return False, f"couldn't run {cfg.claude_bin} auth status: {e}"
         try:
             d = json.loads(r.stdout or "{}")

@@ -14,6 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 @unittest.skipUnless(sys.platform == "darwin", "launchd is macOS only")
+@unittest.skipIf(os.name == "nt", "macOS LaunchAgent and start.sh (bash)")
 class LaunchAgentPlistTests(unittest.TestCase):
     def install(self, env_extra=None):
         with tempfile.TemporaryDirectory() as d:
@@ -48,6 +49,7 @@ class LaunchAgentPlistTests(unittest.TestCase):
         self.assertIs(self.install({"TG_AGENT_LAUNCHD_KEEPALIVE": "0"})["KeepAlive"], False)
 
 
+@unittest.skipIf(os.name == "nt", "macOS LaunchAgent and start.sh (bash)")
 class ForegroundExitCodeTests(unittest.TestCase):
     """start.sh --foreground reports how the bot ended: launchd decides from that."""
 

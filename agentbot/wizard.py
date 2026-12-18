@@ -23,9 +23,11 @@ from __future__ import annotations
 import dataclasses
 import hmac
 import os
+import re
 import shutil
+import sys
 
-from . import envfile, hooks, keyboard
+from . import envfile, hooks, keyboard, oscompat
 from .config import Project
 
 STORE_BOT = "kickagents_bot"     # official store bot: trials, purchases, your license key
@@ -58,12 +60,21 @@ SKIP_DIRS = {"Library", "Applications", "Pictures", "Movies", "Music", "Public",
              "node_modules", "venv", "target", "build", "dist", "vendor"}
 
 
+def example_path():
+    """A project path that looks right on this system, for the folders step."""
+    if oscompat.IS_WINDOWS:
+        return r"C:\Users\me\work\api"
+    return "/Users/me/work/api" if sys.platform == "darwin" else "/home/me/work/api"
+
+
 def find_agents(cfg):
     """[(name, label, path)] for agent CLIs present on this machine."""
     found = []
     for name, label, attr in AGENTS:
         binary = os.path.expanduser(getattr(cfg, attr, "") or name)
         path = shutil.which(binary)
+        if not path and oscompat.IS_WINDOWS and os.path.isfile(binary):
+            path = binary              # a full path to a .py or .exe without PATHEXT match
         if path:
             found.append((name, label, path))
     return found
@@ -220,7 +231,7 @@ class Wizard:
                 "The bot starts agents only there. "
                 "This is not a sandbox: an agent's own commands can still reach other files. "
                 "For an OS sandbox (Cursor/Codex) set TG_AGENT_SANDBOX=1."
-                f"{note}\nTap to select, or send a full path like /Users/me/work/api.")
+                f"{note}\nTap to select, or send a full path like {example_path()}.")
         markup = {"inline_keyboard": rows}
         if edit_cbq is not None and self.app._edit_callback_message(edit_cbq, text, markup):
             return
@@ -290,12 +301,16 @@ class Wizard:
         """A typed folder path during the projects step. True if consumed."""
         w = self.chats.get(chat_id)
         t = text.strip()
-        # "/Users/me/api" is a path, "/diag" is a command
-        is_path = t.startswith("~") or (t.startswith("/") and "/" in t[1:])
+        # "/Users/me/api" is a path, "/diag" is a command; on Windows also C:\work, \\srv\x
+        is_path = t.startswith("~") or (t.startswith("/") and "/" in t[1:]) or \
+            (oscompat.IS_WINDOWS and re.match(r"^(?:[A-Za-z]:[\\/]|\\\\)", t) is not None)
         if not w or w["step"] != "projects" or not is_path:
             return False
-        real = os.path.realpath(os.path.expanduser(text.strip()))
-        if not os.path.isdir(real):
+        try:
+            real = os.path.realpath(os.path.expanduser(text.strip()))
+        except OSError:                # Windows: an unreachable network share
+            real = ""
+        if not real or not os.path.isdir(real):
             self.app.tg.send(chat_id, f"Not a folder: {text.strip()}")
             return True
         if real not in w["cands"]:

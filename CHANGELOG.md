@@ -6,6 +6,15 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+- Fixes from the live Windows E2E: the installer works on a fresh Windows (Python could not
+  verify Telegram's certificate until Windows downloaded its root); Cursor is found where
+  its installer puts it and starts without cmd.exe or PowerShell; a Claude command on
+  Windows no longer leaves the card with a Stop button as if a background task ran; the
+  setup example path matches the system; secrets.env saved with a BOM (PowerShell 5.1)
+  keeps its first line.
+- An approval card, a setup step or a card edit lost to one network blip is sent again
+  (the request waited forever). An agent's own slash command (`/model`) is passed without
+  the bot's file note, which the agent read as the command's arguments.
 - Models: the footer names the model the turn really ran on (it showed the model that
   used the most tokens in the session). Cursor's context line shows the tokens of the
   turn instead of a wrong percentage. Over "Ask me" the bot no longer changes your
@@ -25,6 +34,8 @@ All notable changes to the open core are listed here. Versions follow
 - "Always allow" works like Claude Code: a chained command needs a rule for every part, so
   "Always" on `ls && python3 x` no longer lets `ls && rm -rf y` through. An agent answer
   that contains a code block is no longer sent twice.
+- Folders and Files show dot folders like `.github` the same way and hide only clutter
+  (`.git`, `.DS_Store`, `__pycache__`, `node_modules`); `TG_AGENT_HIDE` changes the list.
 - "Always allow" for file tools covers one folder (`Read in ~/proj`), not every file on
   the Mac. Claude reads the files you send the bot without asking (`--add-dir`).
 - Setup has two more steps: permissions ("Ask me" with Allow / Deny buttons, or "Allow
