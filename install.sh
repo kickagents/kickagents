@@ -192,6 +192,14 @@ elif [[ "$(uname -s)" == "Darwin" ]]; then
 elif command -v systemctl >/dev/null 2>&1; then
   unit_dir="$HOME/.config/systemd/user"
   mkdir -p "$unit_dir"
+  # systemd starts user services with a bare PATH, without ~/.local/bin where the Claude and
+  # Cursor installers put their CLIs: give the service this shell's PATH plus ~/.local/bin.
+  # `%` is a systemd specifier, so it is doubled; quotes and backslashes are escaped.
+  unit_path="$PATH"
+  case ":$unit_path:" in *":$HOME/.local/bin:"*) ;; *) unit_path="$HOME/.local/bin:$unit_path" ;; esac
+  unit_path="${unit_path//\\/\\\\}"
+  unit_path="${unit_path//\"/\\\"}"
+  unit_path="${unit_path//%/%%}"
   cat > "$unit_dir/kickagents.service" <<UNIT
 [Unit]
 Description=kickagents Telegram bot
@@ -199,7 +207,10 @@ After=network-online.target
 
 [Service]
 WorkingDirectory=$APP_DIR
+Environment="PATH=$unit_path"
 ExecStart=/bin/bash $APP_DIR/start.sh terminal
+# start.sh exits 143 when systemd stops it (SIGTERM): that is a clean stop, not a failure
+SuccessExitStatus=143
 Restart=on-failure
 RestartSec=10
 

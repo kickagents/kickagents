@@ -240,13 +240,31 @@ class Runner:
         text = "\n\n".join(t for t in self.held if t.strip())
         self.held = []
         if text.strip():
-            self.tg.send(self.chat_id, outputs.strip_send_markers(text), silent=silent)
+            self.send_words(outputs.strip_send_markers(text), silent=silent)
             self.said += "\n" + text
         if self.card is not None:
             self.card.holding = False
             if resume and not self.st.cancelled:
                 self.card.resume()                   # time and Stop again, below the words
         return text
+
+    def send_words(self, text, silent=False):
+        """Send the agent's words; the first part goes into the empty progress card when
+        there is one (it was on screen, it must not vanish). True if it did: an edit makes
+        no sound, so the caller notifies another way."""
+        spare = self.card.take_spare() if self.card is not None else None
+        if spare is not None:
+            try:
+                return bool(self.tg.send(self.chat_id, text, silent=silent, into=spare))
+            except TypeError:                     # a transport without `into`
+                delete = getattr(self.tg, "delete_message", None)
+                if delete is not None:
+                    delete(self.chat_id, spare)
+        if silent:
+            self.tg.send(self.chat_id, text, silent=True)
+        else:
+            self.tg.send(self.chat_id, text)
+        return False
 
     def said_already(self, text):
         """True if `text` already went out as the agent's words (card mode)."""
@@ -447,7 +465,7 @@ class Runner:
                 outcome = (sink.session, None)
             else:
                 if held.strip():
-                    tg.send(chat_id, outputs.strip_send_markers(held))
+                    self.send_words(outputs.strip_send_markers(held))
                     self.said += "\n" + held
                 salvage = (sink.answer or sink.partial).strip()
                 if salvage:
@@ -469,10 +487,13 @@ class Runner:
             answer = (sink.answer or "").strip()
             if held.strip():                     # the agent's last words: notify with them
                 answered = not answer or "".join(answer.split()) in "".join(held.split())
-                tg.send(chat_id, outputs.strip_send_markers(held), silent=not answered)
+                if self.send_words(outputs.strip_send_markers(held), silent=not answered) \
+                        and answered:
+                    quiet_answer = True          # written into the card: the footer notifies
                 self.said += "\n" + held
             if answer and not self.shown(answer):
-                tg.send(chat_id, outputs.strip_send_markers(answer))
+                if self.send_words(outputs.strip_send_markers(answer)):
+                    quiet_answer = True
             elif answer and self.card is not None and not held.strip():
                 quiet_answer = True              # sent silently while the agent thought
             try:
@@ -486,6 +507,8 @@ class Runner:
                 else:
                     send_quiet(tg, chat_id, "\n".join(foot))
             outcome = (sink.session, None)
+        if self.card is not None:
+            self.card.close_spare("✅" if sink.result else "🛑" if st.cancelled else "⚠️")
 
         # Decide atomically whether the turn finished or the stream is still open,
         # so we never both reap here and in the reader thread's finally.

@@ -25,6 +25,12 @@ def all_data(markup):
 
 class UiTests(unittest.TestCase):
     def setUp(self):
+        # switching to "ask me" starts the approval broker: keep it out of the global
+        from unittest import mock
+        from agentbot import approvals
+        patch = mock.patch.object(approvals, "BROKER", object())
+        patch.start()
+        self.addCleanup(patch.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.paths = []
         for name in ("api", "web"):
@@ -148,6 +154,33 @@ class UiTests(unittest.TestCase):
         self.assertTrue(self.bot.cfg.approvals)
         self.assertEqual(self.bot.cfg.permission_mode, "acceptEdits")
         self.assertEqual(envfile.read(path), {})
+
+    def test_asking_starts_the_approval_broker_when_missing(self):
+        # a bot started in "allow everything" has no broker: switching to "ask me" must
+        # start it, or Claude's commands are refused with no Allow / Deny buttons
+        import dataclasses
+        from unittest import mock
+        from agentbot import approvals
+        self.bot.cfg = dataclasses.replace(self.bot.cfg, approvals=False, secrets_path="")
+        self.bot.audit = lambda **kw: None
+        started = []
+
+        class FakeBroker:
+            def __init__(self, tg, timeout):
+                started.append(timeout)
+
+            def start(self):
+                return self
+
+        with mock.patch.object(approvals, "BROKER", None), \
+                mock.patch.object(approvals, "ApprovalBroker", FakeBroker):
+            tap(self.bot, "h:perm:all")
+            self.assertEqual(started, [])
+            tap(self.bot, "h:perm:ask", message_id=11)
+            self.assertEqual(len(started), 1)
+            self.assertIsInstance(approvals.BROKER, FakeBroker)
+            tap(self.bot, "h:perm:ask", message_id=12)       # already running: kept
+            self.assertEqual(len(started), 1)
 
     def test_asking_keeps_a_hand_set_claude_mode(self):
         import dataclasses

@@ -339,6 +339,17 @@ class ClaudeEventTests(unittest.TestCase):
         self.assertEqual(self.s.usage["cache_read_input_tokens"], 90)
         self.assertEqual(self.s.effort, "max")
 
+    def test_the_turns_model_is_the_one_init_named_not_the_biggest_in_the_session(self):
+        # opus did most of the session, then the owner switched to sonnet
+        self.ev({"type": "system", "subtype": "init", "model": "claude-sonnet-5-5"})
+        self.ev({"type": "result", "result": "ok", "modelUsage": {
+            "claude-opus-5-5": {"inputTokens": 90000, "contextWindow": 1000000},
+            "claude-sonnet-5-5": {"inputTokens": 3000, "contextWindow": 200000}}})
+        self.assertEqual(self.s.model, "claude-sonnet-5-5")
+        self.assertEqual(self.s.context_window, 200000)
+        self.assertEqual(self.s.last_usage, {"input_tokens": 3000})
+        self.assertEqual(self.b.seen_models, {"sonnet": "claude-sonnet-5-5"})
+
     def test_result_with_odd_model_usage(self):
         self.ev({"type": "result", "model_usage": ["not", "a", "dict"],
                  "usage": {"output_tokens": 3}})

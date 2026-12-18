@@ -87,7 +87,7 @@ class CardTests(unittest.TestCase):
         card.update(force=True)                         # same text: no second edit
         self.assertEqual(len(tg.edits), 1)
 
-    def test_a_run_with_no_steps_leaves_no_empty_record(self):
+    def test_a_run_with_no_steps_keeps_the_card_for_the_answer(self):
         tg = FakeTG()
         progress.ProgressCard(tg, 1, "Cursor · x", "r:stop:1").finish("done")
         self.assertEqual(tg.sent, [])
@@ -95,7 +95,21 @@ class CardTests(unittest.TestCase):
         card.update(force=True)                      # "starting…" was shown
         shown = card.message_id
         card.finish("done")
-        self.assertEqual(tg.deleted, [shown])
+        self.assertEqual(tg.deleted, [])             # what the user saw never vanishes
+        self.assertEqual(card.take_spare(), shown)   # the answer is written into it
+        self.assertIsNone(card.take_spare())
+
+    def test_an_unused_empty_card_ends_as_a_plain_header(self):
+        tg = FakeTG()
+        card = progress.ProgressCard(tg, 1, "Cursor · x", "r:stop:1")
+        card.update(force=True)
+        shown = card.message_id
+        card.finish("done")
+        card.close_spare("✅")
+        self.assertEqual(tg.deleted, [])
+        self.assertEqual(tg.edits[-1][0], shown)
+        self.assertTrue(tg.edits[-1][1].startswith("✅ <b>Cursor · x</b>"))
+        self.assertIsNone(tg.edits[-1][2])           # no Stop button left
 
     def test_a_stop_says_so_above_the_steps(self):
         tg = FakeTG()
@@ -143,14 +157,14 @@ class SplitTests(unittest.TestCase):
         self.assertEqual(len(tg.sent), 2)
         self.assertIn("working…", tg.sent[-1][0])
 
-    def test_an_empty_card_is_removed_when_the_agent_speaks_first(self):
+    def test_an_empty_card_becomes_the_agent_text_when_it_speaks_first(self):
         tg = FakeTG()
         card = progress.ProgressCard(tg, 1, "Cursor · x", "r:stop:1")
         card.update(force=True)
         shown = card.message_id
         card.split()
-        self.assertEqual(tg.deleted, [shown])
-
+        self.assertEqual(tg.deleted, [])
+        self.assertEqual(card.take_spare(), shown)
 
 if __name__ == "__main__":
     unittest.main()

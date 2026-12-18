@@ -95,9 +95,12 @@ class Telegram:
                 return False
         return False
 
-    def send(self, chat_id, text, silent=False):
+    def send(self, chat_id, text, silent=False, into=None):
         """Send as Telegram HTML; on a markup error fall back to plain text. `silent`: no
-        notification sound (routine status lines; answers and questions do notify)."""
+        notification sound (routine status lines; answers and questions do notify).
+        `into`: the id of an empty bot message (a progress card that showed nothing yet)
+        that becomes the first part of the text instead of a new message. Returns True if
+        it did (an edit makes no sound)."""
         if not text:
             text = "(empty)"
         # mask secrets on the whole text first: masking each chunk after splitting would let a
@@ -108,11 +111,17 @@ class Telegram:
                 text = transform(text)
             except Exception as e:  # noqa: BLE001 - never lose a message over formatting
                 print(f"[warn] text transform: {e}", file=sys.stderr)
+        used = False
         for chunk in render.split_md(text):
             html = render.md_to_html(chunk)
+            if into and not used:
+                used = self.edit_message(chat_id, into, html, None, html=True)
+                if used:
+                    continue
             extra = {"silent": True} if silent else {}
             if not self._raw_send(chat_id, html, "HTML", **extra):
                 self._raw_send(chat_id, render.strip_tags(html), None, **extra)
+        return used
 
     def send_markup(self, chat_id, text, markup, html=False):
         """Message with an inline keyboard. Plain text, or Telegram HTML with `html`

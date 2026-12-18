@@ -151,8 +151,12 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(sink.answer, "history: first")
         r, events = self.bridge("x", "--resume", sid, env={"FAKE_CODEX_RESUME": "fail"})
         sink, lines = self.adapter(events)
-        self.assertNotEqual(sink.session, sid)
-        self.assertIn("could not be reopened", lines[0])
+        # failed once on CI (ubuntu, 3.13) with no lines at all and never since: if it comes
+        # back, the message shows what the bridge printed
+        why = f"events={events!r}\nstderr={r.stderr}"
+        self.assertNotEqual(sink.session, sid, why)
+        self.assertTrue(lines, why)
+        self.assertIn("could not be reopened", lines[0], why)
         self.assertIn("could not resume", r.stderr)
 
     def test_auth_errors_read_as_login_problems(self):

@@ -6,6 +6,14 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+- Models: the footer names the model the turn really ran on (it showed the model that
+  used the most tokens in the session). Cursor's context line shows the tokens of the
+  turn instead of a wrong percentage. Over "Ask me" the bot no longer changes your
+  Cursor's default model for good, and says when Cursor does not offer the chosen model
+  instead of silently using another. A model choice is no longer erased when Pro could
+  not load at startup.
+- The "starting…" progress card no longer disappears when the agent answers first: the
+  card itself becomes the answer (the end-of-turn line still notifies).
 - Fixes from the live E2E: Stop also ends the agent's background commands; a task sent
   after such a Stop is no longer lost; an answer that mentions "401" or rate limits no
   longer reads as "not logged in" or a usage limit; the context line shows the real

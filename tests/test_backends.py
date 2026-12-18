@@ -337,3 +337,23 @@ class FreeEditionBackendTests(unittest.TestCase):
             self.assertEqual(b.list_sessions("/tmp"), [])
             self.assertEqual(b.limit_reset_epoch(cfg()), 0.0)
             self.assertEqual(b.usage_report(), "")
+
+
+class CursorFooterTests(unittest.TestCase):
+    def test_turn_tokens_are_not_shown_as_a_percentage_of_the_window(self):
+        b, (s, _) = backends.get("cursor"), sink()
+        b.handle_event({"type": "system", "subtype": "init", "model": "gpt-5.6-sol",
+                        "effort": "medium", "fast": True}, s)
+        s.last_usage = {"input_tokens": 1418300}       # the sum of every call of the turn
+        s.context_window = 272000
+        with mock.patch.object(type(b), "usage_report", return_value=""), \
+                mock.patch.object(type(b), "usage_line", return_value=""):
+            foot = b.footer(s, ChatState(cwd="/repo"), cfg())
+        self.assertEqual(foot[0], "🧠 model: gpt-5.6-sol · effort: medium · fast")
+        self.assertEqual(foot[1], "📚 tokens this turn: 1418.3k · window 272.0k")
+        self.assertNotIn("%", foot[1])
+
+    def test_the_effort_of_a_fast_variant_is_read_from_its_id(self):
+        b, st = backends.get("cursor"), ChatState(cwd="/repo")
+        self.assertEqual(b.effort_label(cfg(), st, "grok-4.7-low-fast"), "low")
+

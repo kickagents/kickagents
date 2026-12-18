@@ -379,6 +379,10 @@ class ApprovalBroker:
                                      (msg.get("text") or "🔐 Request") + "\n\n(already answered)",
                                      None)
             return
+        if not req.message_id:
+            # tapped before send_card returned (a slow reply from Telegram): the card is the
+            # message the button sits on, so it still gets its "Allowed"/"Denied" text
+            req.message_id = (cbq.get("message") or {}).get("message_id")
         if choice == "a" and req.rules:
             with self.lock:
                 self.rules.setdefault((chat_id, req.run.cwd), set()).update(req.rules)
