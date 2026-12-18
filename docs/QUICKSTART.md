@@ -86,5 +86,6 @@ Useful next:
 
 - macOS: `./start.sh stop` stops and removes the LaunchAgent; `./start.sh daemon` starts
   it again.
-- Linux: `systemctl --user disable --now kickagents`; `systemctl --user enable --now
-  kickagents` starts it again.
+- Linux: `./start.sh stop` stops the service until the next login, `./start.sh daemon`
+  starts it again. To stop it for good: `systemctl --user disable --now kickagents`;
+  `systemctl --user enable --now kickagents` starts it again.

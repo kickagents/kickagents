@@ -211,6 +211,39 @@ def kill_group(pid, sig=SIGTERM):
         pass
 
 
+
+def kill_session(pid):
+    """POSIX: hard-kill a process that leads its own session (the detached supervisor) with
+    everything in its group, or the process alone if it has no group of its own."""
+    if IS_WINDOWS:
+        _kill_tree_windows(pid)
+        return
+    try:
+        os.killpg(pid, SIGKILL)
+    except OSError:
+        try:
+            os.kill(pid, SIGKILL)
+        except OSError:
+            pass
+
+
+def detach_session():
+    """POSIX: leave the terminal's session, so closing it sends no SIGHUP. No-op on Windows."""
+    if IS_WINDOWS:
+        return
+    try:
+        os.setsid()
+    except OSError:
+        pass                      # already a session leader
+
+
+def on_terminate(handler):
+    """POSIX: call `handler(signum, frame)` on SIGTERM; returns the old handler, or None on
+    Windows (no SIGTERM delivery there)."""
+    if IS_WINDOWS:
+        return None
+    return signal.signal(signal.SIGTERM, handler)
+
 # -- the approvals channel ----------------------------------------------------------------
 
 TCP_PREFIX = "tcp:"

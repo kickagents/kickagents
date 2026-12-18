@@ -129,7 +129,9 @@ so resending the message usually works.
 - `Failed to connect to bus`: run `systemctl --user` in a real login session of that user
   (for example SSH in as that user), not through `su` or `sudo`.
 - The bot stops when you log out: run `sudo loginctl enable-linger $USER` once.
-- No systemd at all: run `./start.sh terminal` inside `tmux` or `screen`.
+- No systemd at all (containers, WSL): `./start.sh daemon` runs the bot in the
+  background (logs in `logs/bot.err.log`, `./start.sh status` and `./start.sh stop` work
+  too, no start after a reboot), or run `./start.sh terminal` inside `tmux` or `screen`.
 
 ### Both
 
