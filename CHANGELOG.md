@@ -13,6 +13,26 @@ All notable changes to the open core are listed here. Versions follow
 - The LaunchAgent and the systemd unit set `KICKAGENTS_SUPERVISOR` (`restart`, or `once`
   with `TG_AGENT_LAUNCHD_KEEPALIVE=0`), like `bin/supervise.py`: Pro offers "Restart now"
   only when exit 75 really brings the bot back, not under `./start.sh terminal`.
+- Attachments: a file over 20 MB gets a clear answer (Telegram lets bots download files
+  only up to 20 MB; put it in the project folder and name its path) instead of "Couldn't
+  download the attachment". On Windows a file name with `? | : * < > "` or a device name
+  (CON, NUL) is saved under a safe name instead of failing.
+- Windows: the installer and start.ps1 print commands that work from any new PowerShell
+  window (`powershell -NoProfile -ExecutionPolicy Bypass -File "<folder>\start.ps1" stop`);
+  `.\start.ps1 stop` failed there (wrong folder, scripts disabled by default).
+- Windows: the installer finds Cursor where the bot runs it from
+  (`%LOCALAPPDATA%\cursor-agent\cursor-agent.cmd`), so a Cursor installed in an earlier
+  window (PATH not refreshed yet) no longer ends the install with "No agent CLI found".
+- Linux and Windows (Python before 3.12): a file the agent edited deeper than four folders
+  or inside a dot folder (`.github/workflows/ci.yml`) is no longer attached as a "new file"
+  after every turn. Without a file birth time, a tool-reported path counts as new only if
+  it did not exist when the tool call was seen (Codex: its change kind). macOS unchanged.
+- An agent CLI that cannot start (not found, not executable, a Windows batch file) ends
+  the progress card with the error instead of leaving it at "starting..." with a Stop
+  button; any start error (not only "not found") names the TG_AGENT_*_BIN setting.
+- Setup again (/setup, "Add or remove projects") lists the current projects first and
+  ticked, so adding a project no longer drops the others; untick one to remove it. It no
+  longer stops a running task: it says a task is running and offers a Stop button.
 - Codex: an error that merely contains "401" or "login" inside an id or path (a thread
   id like codex-sess-14012) is no longer reported as "Not logged in to Codex".
 - An old button no longer acts on a newer request: Allow/Deny on an approval card, Stop on a

@@ -352,6 +352,35 @@ def _private_acl(path):
         return False
 
 
+def birth_time(st):
+    """When the file was created, from an os.stat result, or None when the system does not
+    say. macOS and BSD: always (`st_birthtime`). Windows: Python 3.12+ only (older ones put
+    the creation time in `st_ctime`, which we do not guess from). Linux: None (statx is not
+    exposed by `os.stat`). Callers must not treat a modification time as a birth time."""
+    born = getattr(st, "st_birthtime", None)
+    return float(born) if born else None
+
+
+_BAD_NAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL"} | {f"{p}{n}" for p in ("COM", "LPT")
+                                                  for n in range(1, 10)}
+
+
+def safe_filename(name):
+    """A file name this system can create, for names that come from outside (Telegram
+    attachments). macOS and Linux: unchanged (any character but `/` and NUL is fine; the
+    caller already took the basename). Windows: `< > : " / \\ | ? *` and control
+    characters become `_` (`:` would otherwise write an NTFS alternate data stream),
+    trailing dots and spaces go, and a reserved device name (CON, NUL, COM1...) gets a
+    leading `_`."""
+    if not IS_WINDOWS:
+        return name.replace("\x00", "_")
+    name = _BAD_NAME_CHARS.sub("_", name).rstrip(". ")
+    if name.split(".", 1)[0].upper() in _RESERVED_NAMES:
+        name = "_" + name
+    return name
+
+
 # -- the Windows command line --------------------------------------------------------------
 
 # CreateProcess takes at most 32767 characters of command line. A longer one fails with

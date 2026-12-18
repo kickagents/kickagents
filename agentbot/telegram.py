@@ -11,6 +11,11 @@ import urllib.request
 from . import redact, render
 
 MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024     # getFile refuses bigger files ("file is too big")
+
+
+class FileTooBig(Exception):
+    """Telegram will not hand a bot this file: bots can download files up to 20 MB."""
 
 
 class Telegram:
@@ -24,15 +29,27 @@ class Telegram:
         self.redact_secrets = getattr(cfg, "redact_secrets", True)
 
     def get_file_path(self, file_id):
+        """The file's path on Telegram's file server, or None. Raises FileTooBig when
+        Telegram refuses the file for its size."""
         try:
             r = self.call("getFile", {"file_id": file_id}, timeout=30)
             return r.get("result", {}).get("file_path")
+        except urllib.error.HTTPError as e:
+            try:
+                body = e.read().decode("utf-8", "replace")
+            except Exception:  # noqa: BLE001
+                body = ""
+            print(f"[warn] getFile: {e} {body[:200]}", file=sys.stderr)
+            if "too big" in body.lower():
+                raise FileTooBig() from None
+            return None
         except Exception as e:  # noqa: BLE001
             print(f"[warn] getFile: {e}", file=sys.stderr)
             return None
 
     def download(self, file_id, dest):
-        """Download an attachment by file_id to dest. Returns True on success."""
+        """Download an attachment by file_id to dest. Returns True on success; raises
+        FileTooBig for a file over Telegram's 20 MB bot download limit."""
         fp = self.get_file_path(file_id)
         if not fp:
             return False

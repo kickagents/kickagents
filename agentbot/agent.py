@@ -69,7 +69,8 @@ def _reap(p, term, kill):
     return True
 
 
-def _send_new_files(tg, cfg, chat_id, cwd, before, touched, since, requested=()):
+def _send_new_files(tg, cfg, chat_id, cwd, before, touched, since, requested=(),
+                    existed=()):
     """Attach the files the agent asked for (`[[send: path]]`) and the ones it
     created this turn, up to outputs.MAX_SEND."""
     send = getattr(tg, "send_document", None)
@@ -84,7 +85,7 @@ def _send_new_files(tg, cfg, chat_id, cwd, before, touched, since, requested=())
     exclude = (config.upload_dir(),                                  # user uploads
                cfg.log_path, cfg.log_path + ".state.json")
     try:
-        files += [p for p in outputs.new_files(cwd, before, touched, since, exclude)
+        files += [p for p in outputs.new_files(cwd, before, touched, since, exclude, existed)
                   if p not in files]
     except Exception as e:  # noqa: BLE001 - never fail a turn over this
         print(f"[warn] new-file scan: {e}", file=sys.stderr)
@@ -173,6 +174,7 @@ class Runner:
         self.last_action = ""                   # most recent progress line
         self.sink = Sink(self.emit)
         self.sink.session = session
+        self.sink.cwd = cwd or ""
         self.held = []                          # the agent's latest words, not sent yet
         self.held_at = 0.0
         self.said = ""                          # the agent's words already sent (card mode)
@@ -423,6 +425,39 @@ class Runner:
         return not text.strip() or "".join(text.split()) in "".join(
             outputs.strip_send_markers(self.sink.partial).split())
 
+    def launch(self, argv, prompt):
+        """Start the CLI into self.p. Returns (argv, stdin text or None, error text or
+        None); on an error nothing runs."""
+        backend, cwd = self.backend, self.cwd
+        hint = f"TG_AGENT_{backend.name.upper()}_BIN"
+        try:
+            argv, stdin_text, too_long = fit_command_line(backend, argv, prompt)
+        except ValueError as e:                 # Windows: a batch file we will not run
+            return argv, None, f"⚠️ {e} ({hint} in secrets.env)."
+        if too_long:
+            return argv, None, too_long
+        extra = {} if stdin_text is None else {"stdin": subprocess.PIPE}
+        for attempt in range(2):
+            try:
+                self.p = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, text=True,
+                                          encoding="utf-8", errors="replace",
+                                          bufsize=1, **extra, **oscompat.popen_kwargs())
+                return argv, stdin_text, None
+            except FileNotFoundError:
+                if attempt == 0:               # CLI may be briefly gone mid auto-update
+                    time.sleep(CLI_LAUNCH_RETRY_SEC)
+                    continue
+                return argv, None, (
+                    f"⚠️ '{backend.name}' CLI not found ({argv[0]}). It may be updating - "
+                    f"resend in a moment, or set its full path in secrets.env ({hint}).")
+            except OSError as e:               # not executable, WinError 193, ...
+                return argv, None, (
+                    f"⚠️ Couldn't start the '{backend.name}' CLI ({argv[0]}): {e}. Check "
+                    f"that it runs in a terminal, or set its full path in secrets.env "
+                    f"({hint}).")
+        return argv, None, f"⚠️ '{backend.name}' CLI not found ({argv[0]})."
+
     # -- the turn --
     def run(self):
         """Run the agent and stream to the chat. Returns (new_session_id, error|None).
@@ -459,28 +494,17 @@ class Runner:
             self.card.update(force=True)         # the card appears as soon as the run starts
         started_at = time.time()
         before = outputs.snapshot(cwd) if send_files else set()
+        launched = False
         try:
-            argv, stdin_text, too_long = fit_command_line(backend, argv, prompt)
-        except ValueError as e:                 # Windows: a batch file we will not run
-            return session, f"⚠️ {e} (TG_AGENT_{backend.name.upper()}_BIN in secrets.env)."
-        if too_long:
-            return session, too_long
-        extra = {} if stdin_text is None else {"stdin": subprocess.PIPE}
-        for attempt in range(2):
-            try:
-                self.p = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
-                                          stderr=subprocess.PIPE, text=True,
-                                          encoding="utf-8", errors="replace",
-                                          bufsize=1, **extra, **oscompat.popen_kwargs())
-                break
-            except FileNotFoundError:
-                if attempt == 0:               # CLI may be briefly gone mid auto-update
-                    time.sleep(CLI_LAUNCH_RETRY_SEC)
-                    continue
-                return session, (
-                    f"⚠️ '{backend.name}' CLI not found ({argv[0]}). It may be updating - "
-                    f"resend in a moment, or set its full path in secrets.env "
-                    f"(TG_AGENT_{backend.name.upper()}_BIN).")
+            argv, stdin_text, err = self.launch(argv, prompt)
+            launched = err is None
+        finally:
+            # the CLI never started (not found, refused, an exception): the card must not
+            # keep "starting…" and a Stop button for a run that does not exist
+            if not launched and self.card is not None:
+                self.card.finish("failed")
+        if err is not None:
+            return session, err
         p = self.p
         oscompat.track(p)                       # Windows: the run's Job Object
         if stdin_text is not None:              # Windows: a prompt too long for argv
@@ -589,7 +613,8 @@ class Runner:
 
         if send_files and not st.cancelled:
             requested = outputs.send_requests(sink.partial + "\n" + (sink.answer or ""), cwd)
-            _send_new_files(tg, cfg, chat_id, cwd, before, sink.touched, started_at, requested)
+            _send_new_files(tg, cfg, chat_id, cwd, before, sink.touched, started_at, requested,
+                            sink.existed)
 
         # Flag a usage/rate-limit block so the app can react (Pro: auto-continue at reset).
         # The agent's answer only counts when the turn failed: a normal answer about

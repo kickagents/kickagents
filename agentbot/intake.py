@@ -5,7 +5,7 @@ import os
 import threading
 import time
 
-from . import backends, config, diag, keyboard, navigation, ui
+from . import backends, config, diag, keyboard, navigation, oscompat, telegram, ui
 from .agent import run_stream
 from .telegram import Telegram, send_quiet
 
@@ -250,17 +250,26 @@ class IntakeMixin:
             raise
 
     def _deliver_claimed(self, chat_id, st, user_id, text, metas):
-        paths, failed = [], 0
+        paths, failed, too_big = [], 0, []
         for meta in metas:
-            path = self._save_attachment(meta)
+            try:
+                path = self._save_attachment(meta)
+            except telegram.FileTooBig:
+                too_big.append(os.path.basename(meta[1] or "") or "attachment")
+                path = None
             if path:
                 paths.append(path)
             else:
                 failed += 1
+        if too_big:
+            self.tg.send(chat_id, f"❌ Too big to download: {', '.join(too_big)}. Telegram lets "
+                                  "bots download files only up to 20 MB. Put the file in the "
+                                  "project folder and tell me its path instead.")
         if metas and not paths:
             st.running = False
-            self.tg.send(chat_id, "❌ Couldn't download the attachment"
-                                  + ("s." if len(metas) > 1 else "."))
+            if failed > len(too_big):
+                self.tg.send(chat_id, "❌ Couldn't download the attachment"
+                                      + ("s." if len(metas) > 1 else "."))
             return
         if st.cancelled:                       # /cancel while the files were downloading
             st.running = False
@@ -285,7 +294,8 @@ class IntakeMixin:
         except OSError:
             return None
         _prune_uploads(d)
-        name = os.path.basename(filename) or "attachment"
+        # Windows: `?`, `|`, `:`... in a Telegram file name cannot be saved as they are
+        name = oscompat.safe_filename(os.path.basename(filename or "")) or "attachment"
         path = os.path.join(d, name)
         stem, ext = os.path.splitext(name)
         n = 1

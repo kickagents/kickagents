@@ -139,7 +139,10 @@ class CodexBackend(Backend):
             elif itype == "file_change":
                 changes = [c for c in (it.get("changes") or []) if isinstance(c, dict)]
                 for ch in changes:
-                    _note_paths(sink, ch)
+                    # reported after the change: "add" is a new file, update/delete an
+                    # existing one; no kind, no guess
+                    kind = ch.get("kind")
+                    _note_paths(sink, ch, existed=None if not kind else kind != "add")
                 paths = ", ".join(c.get("path", "") for c in changes)
                 sink.emit("✏️ " + paths[:120])
             elif itype == "mcp_tool_call":

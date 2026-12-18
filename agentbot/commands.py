@@ -199,6 +199,20 @@ class CommandsMixin:
         else:
             self._send_project_actions(chat_id, st)
 
+    def _start_setup(self, chat_id, st):
+        """/setup and "Add or remove projects": run the wizard again. A running task is not
+        stopped behind the owner's back: they let it finish or stop it, then come back.
+        True if the wizard started."""
+        if st.running:
+            self.tg.send_markup(
+                chat_id, "⏳ A task is still running in this chat. Let it finish or stop "
+                "it, then open the setup again (➕ Add or remove projects or /setup).",
+                {"inline_keyboard": [[{"text": "⏹ Stop the task", "callback_data": "h:cancel"}]]})
+            return False
+        st.active = False
+        self.wiz().start(chat_id)
+        return True
+
     # -- commands (returns True if handled) --
     def handle_command(self, chat_id, st, text):
         parts = text.split(maxsplit=1)
@@ -210,9 +224,7 @@ class CommandsMixin:
             pro_cmd(self, chat_id, st, arg)
             return True
         if cmd == "/setup":
-            self._cancel_running(st)
-            st.active = False
-            self.wiz().start(chat_id)
+            self._start_setup(chat_id, st)
         elif cmd == "/diag":
             self._send_diag(chat_id)
         elif cmd == "/license":                      # Pro inactive (Pro has its own)
