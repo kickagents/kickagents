@@ -5,6 +5,7 @@ import threading
 import time
 
 DOUBLE_TAP_SEC = 1.5
+_PRO_DOWNLOAD = threading.Lock()     # one /license download at a time
 
 from . import approvals, backends, diag, hooks, keyboard, navigation, pro_download, ui, wizard
 from .menus import HELP
@@ -40,18 +41,54 @@ class CommandsMixin:
         except OSError as e:
             self.tg.send(chat_id, f"⚠️ Cannot save the key: {e}")
             return
-        if not pro_download.installed():
-            self.tg.send(chat_id, "⬇️ Downloading Pro...")
+        if pro_download.installed():
+            self._license_activate(chat_id)
+            return
+        # the download (up to pro_download.MAX_SIZE) runs in the background: the polling
+        # thread must stay free for Stop, Allow/Deny and messages meanwhile
+        if not _PRO_DOWNLOAD.acquire(blocking=False):
+            self.tg.send(chat_id, "⏳ Pro is already being downloaded. I'll tell you when "
+                                  "it is done.")
+            return
+        self.tg.send(chat_id, "⬇️ Downloading Pro... This can take a few minutes; the bot "
+                              "keeps working meanwhile.")
+
+        def work():
             try:
-                version = pro_download.install(arg, self.cfg.license_server,
-                                               self.cfg.pro_dir)
+                try:
+                    version = pro_download.install(arg, self.cfg.license_server,
+                                                   self.cfg.pro_dir)
+                except pro_download.DownloadError as e:
+                    self.tg.send(chat_id, f"❌ Could not download Pro: {e}. The key is "
+                                          "saved; send /license <key> again later.")
+                    return
+                except Exception as e:  # noqa: BLE001 - disk full, damaged archive...
+                    self.tg.send(chat_id, f"❌ Could not install Pro: {e or type(e).__name__}"
+                                          ". The key is saved; send /license <key> again "
+                                          "later.")
+                    return
                 self.audit(event="pro_downloaded", version=version)
-            except pro_download.DownloadError as e:
-                self.tg.send(chat_id, f"❌ Could not download Pro: {e}. The key is saved; "
-                                      "send /license <key> again later.")
-                return
-        if hooks.load_pro(self):
-            self.apply_edition()
+                self._license_activate(chat_id)
+            except Exception as e:  # noqa: BLE001 - always answer the owner
+                self.tg.send(chat_id, f"⚠️ /license failed: {e}")
+            finally:
+                _PRO_DOWNLOAD.release()
+        try:
+            threading.Thread(target=work, daemon=True, name="pro-download").start()
+        except RuntimeError as e:          # cannot start a thread: say so, free the lock
+            _PRO_DOWNLOAD.release()
+            self.tg.send(chat_id, f"⚠️ /license failed: {e}")
+
+    def _license_activate(self, chat_id):
+        """Turn Pro on after the key is saved and the package is there; always answers."""
+        try:
+            on = hooks.load_pro(self)
+            if on:
+                self.apply_edition()
+        except Exception as e:  # noqa: BLE001
+            self.tg.send(chat_id, f"❌ Pro could not be turned on: {e}")
+            return
+        if on:
             self.tg.send(chat_id, "✅ Pro is on. " + getattr(self, "pro_status", ""))
         elif getattr(self, "pro_status", ""):
             self.tg.send(chat_id, f"❌ {self.pro_status}")
