@@ -45,7 +45,9 @@ The suite is stdlib `unittest` and hermetic: a fake Telegram transport and a fak
 needed. It includes integration tests (`tests/integration/`): the real bot runs as a
 subprocess against a local fake Bot API server and fake `claude` / `codex` /
 `cursor-agent` executables, so whole conversations are checked without spending tokens.
-CI runs everything on Linux (Python 3.8 and 3.13) and macOS (`.github/workflows/release.yml`).
+CI runs everything on Linux, macOS and Windows (`.github/workflows/ci.yml`) with the
+strict flags of `tests/run.sh` (dev mode, `ResourceWarning` as error); run that locally
+before a push.
 
 Optional live check with the real agent CLIs (one tiny prompt each, a few tokens):
 
@@ -77,6 +79,9 @@ over mocks.
   comments that explain *why*.
 - Formatting belongs in `agentbot/render.py` (pure, no I/O). Settings are read only in
   `agentbot/config.py`.
+- OS-specific calls (process groups, signals, `sys.platform`, `fcntl`/`msvcrt`,
+  `launchctl`, `taskkill`, ...) belong in `agentbot/oscompat.py`; `tests/test_os_fence.py`
+  fails on new ones anywhere else.
 - New config knobs go in the README and `templates/secrets.env.example`. New commands go
   in `app.py` menus and `config._parse_menu_commands`.
 - No em dashes in code, comments, docs or commit messages. Use a hyphen, a colon or a
