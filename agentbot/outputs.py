@@ -2,8 +2,11 @@
 
 A file counts as *new* when it did not exist in the pre-turn snapshot of the
 working directory (robust to editors that rewrite files atomically) or, for paths
-the agent's tools reported outside that tree, when it was born after the turn
-started. Edits to files that already existed are never sent.
+the agent's tools reported outside that tree (too deep, in a dot folder, outside
+cwd), when it was born after the turn started. Where the system has no birth time
+(Linux, Windows before Python 3.12) a modification time says nothing about that:
+such a path is new only if it did not exist when the tool call naming it was seen
+(`Sink.existed`). Edits to files that already existed are never sent.
 
 Any file - new or old - can also be sent on purpose: the agent puts a
 `[[send: <path>]]` line in its reply (see SEND_HINT); the bot hides the line and
@@ -12,6 +15,8 @@ attaches the file.
 
 import os
 import re
+
+from . import oscompat
 
 MAX_SEND = 10                       # files attached per turn; the rest are listed
 MAX_BYTES = 50 * 1024 * 1024        # Telegram bot upload limit
@@ -90,17 +95,28 @@ def snapshot(root):
 
 def _born(path):
     st = os.stat(path)
-    return float(getattr(st, "st_birthtime", None) or st.st_mtime)
+    born = oscompat.birth_time(st)
+    return born if born is not None else float(st.st_mtime)
 
 
-def new_files(root, before, touched, since, exclude=()):
+def touched_path(path, cwd=""):
+    """A tool-reported path as new_files compares it: relative paths join cwd."""
+    return path if os.path.isabs(path) else os.path.join(cwd or "", path)
+
+
+def new_files(root, before, touched, since, exclude=(), existed=()):
     """Files created during the turn: present now but not in `before`, plus any
-    tool-reported path outside the scanned tree born after `since`. Oldest first."""
+    tool-reported path outside the scanned tree born after `since` (`existed`: such
+    paths that were already there when the tool named them; decides where there is no
+    birth time). Oldest first."""
     cands = set(_walk(root)) - before if root and os.path.isdir(root) else set()
+    reported = set()
     for p in touched or ():
-        p = p if os.path.isabs(p) else os.path.join(root or "", p)
-        if p not in before:
+        p = touched_path(p, root)
+        if p not in before and p not in cands:
             cands.add(p)
+            reported.add(p)
+    existed = set(existed or ())
     excl = tuple(os.path.realpath(x) for x in exclude if x)
     out = []
     for p in cands:
@@ -110,6 +126,9 @@ def new_files(root, before, touched, since, exclude=()):
                     or not os.path.isfile(real) or os.path.getsize(real) == 0
                     or _born(real) < since - 1):
                 continue
+            if p in reported and p in existed and \
+                    oscompat.birth_time(os.stat(real)) is None:
+                continue          # an edit seen as "recent" only by its modification time
         except OSError:
             continue
         out.append(real)

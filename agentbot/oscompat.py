@@ -352,6 +352,15 @@ def _private_acl(path):
         return False
 
 
+def birth_time(st):
+    """When the file was created, from an os.stat result, or None when the system does not
+    say. macOS and BSD: always (`st_birthtime`). Windows: Python 3.12+ only (older ones put
+    the creation time in `st_ctime`, which we do not guess from). Linux: None (statx is not
+    exposed by `os.stat`). Callers must not treat a modification time as a birth time."""
+    born = getattr(st, "st_birthtime", None)
+    return float(born) if born else None
+
+
 # -- the Windows command line --------------------------------------------------------------
 
 # CreateProcess takes at most 32767 characters of command line. A longer one fails with

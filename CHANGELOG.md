@@ -13,6 +13,10 @@ All notable changes to the open core are listed here. Versions follow
 - The LaunchAgent and the systemd unit set `KICKAGENTS_SUPERVISOR` (`restart`, or `once`
   with `TG_AGENT_LAUNCHD_KEEPALIVE=0`), like `bin/supervise.py`: Pro offers "Restart now"
   only when exit 75 really brings the bot back, not under `./start.sh terminal`.
+- Linux and Windows (Python before 3.12): a file the agent edited deeper than four folders
+  or inside a dot folder (`.github/workflows/ci.yml`) is no longer attached as a "new file"
+  after every turn. Without a file birth time, a tool-reported path counts as new only if
+  it did not exist when the tool call was seen (Codex: its change kind). macOS unchanged.
 - An agent CLI that cannot start (not found, not executable, a Windows batch file) ends
   the progress card with the error instead of leaving it at "starting..." with a Stop
   button; any start error (not only "not found") names the TG_AGENT_*_BIN setting.

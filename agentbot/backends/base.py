@@ -5,6 +5,7 @@ import os
 import re
 
 from .. import render
+from ..outputs import touched_path as outputs_touched_path
 
 
 # --------------------------------------------------------------------------- #
@@ -21,6 +22,8 @@ class Sink:
         self.bg_active = {}              # task_id -> description of running background tasks
         self.fg_tasks = set()            # Claude: task ids of foreground commands (not background)
         self.touched = set()             # file paths named by the agent's tools
+        self.existed = set()             # ...of those, already there when first named
+        self.cwd = ""                    # the run's folder (relative tool paths)
         self.session = None              # session/thread id (kept even if interrupted)
         self.result = None               # raw result dict (claude/cursor) or truthy marker
         self.usage = {}
@@ -52,13 +55,35 @@ def _cmd_block(label, cmd):
 _PATH_KEYS = ("file_path", "path", "filePath", "target_file", "notebook_path")
 
 
-def _note_paths(sink, args):
-    """Remember file paths a tool call names (used to send files it created)."""
-    if isinstance(args, dict):
-        for k in _PATH_KEYS:
-            v = args.get(k)
-            if isinstance(v, str) and v.strip():
-                sink.touched.add(v.strip())
+_CHECK = object()
+
+
+def _note_paths(sink, args, existed=_CHECK):
+    """Remember file paths a tool call names (used to send files it created), and whether
+    each was already there the first time it was named. Claude's tool_use and Cursor's
+    "started" come before the tool runs, so a check then tells a new file from an edit
+    without a birth time (Linux). `existed`: what the agent itself said (Codex reports a
+    change after the fact, with its kind), or None when unknown."""
+    if not isinstance(args, dict):
+        return
+    for k in _PATH_KEYS:
+        v = args.get(k)
+        if not isinstance(v, str) or not v.strip():
+            continue
+        v = v.strip()
+        if v in sink.touched:
+            continue                     # the first sighting decides
+        sink.touched.add(v)
+        full = outputs_touched_path(v, getattr(sink, "cwd", ""))
+        if existed is _CHECK:
+            try:
+                there = os.path.lexists(os.path.expanduser(full))
+            except (OSError, ValueError):
+                there = False
+        else:
+            there = existed
+        if there:
+            sink.existed.add(full)
 
 
 def _emit_tool(sink, name, inp):

@@ -69,7 +69,8 @@ def _reap(p, term, kill):
     return True
 
 
-def _send_new_files(tg, cfg, chat_id, cwd, before, touched, since, requested=()):
+def _send_new_files(tg, cfg, chat_id, cwd, before, touched, since, requested=(),
+                    existed=()):
     """Attach the files the agent asked for (`[[send: path]]`) and the ones it
     created this turn, up to outputs.MAX_SEND."""
     send = getattr(tg, "send_document", None)
@@ -84,7 +85,7 @@ def _send_new_files(tg, cfg, chat_id, cwd, before, touched, since, requested=())
     exclude = (config.upload_dir(),                                  # user uploads
                cfg.log_path, cfg.log_path + ".state.json")
     try:
-        files += [p for p in outputs.new_files(cwd, before, touched, since, exclude)
+        files += [p for p in outputs.new_files(cwd, before, touched, since, exclude, existed)
                   if p not in files]
     except Exception as e:  # noqa: BLE001 - never fail a turn over this
         print(f"[warn] new-file scan: {e}", file=sys.stderr)
@@ -173,6 +174,7 @@ class Runner:
         self.last_action = ""                   # most recent progress line
         self.sink = Sink(self.emit)
         self.sink.session = session
+        self.sink.cwd = cwd or ""
         self.held = []                          # the agent's latest words, not sent yet
         self.held_at = 0.0
         self.said = ""                          # the agent's words already sent (card mode)
@@ -611,7 +613,8 @@ class Runner:
 
         if send_files and not st.cancelled:
             requested = outputs.send_requests(sink.partial + "\n" + (sink.answer or ""), cwd)
-            _send_new_files(tg, cfg, chat_id, cwd, before, sink.touched, started_at, requested)
+            _send_new_files(tg, cfg, chat_id, cwd, before, sink.touched, started_at, requested,
+                            sink.existed)
 
         # Flag a usage/rate-limit block so the app can react (Pro: auto-continue at reset).
         # The agent's answer only counts when the turn failed: a normal answer about
