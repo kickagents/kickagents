@@ -112,6 +112,45 @@ def _send_new_files(tg, cfg, chat_id, cwd, before, touched, since, requested=())
                          + ("\n…" if len(rest) > 20 else ""))
 
 
+def fit_command_line(backend, argv, prompt):
+    """(argv ready for Popen, text for its stdin or None, error text or None).
+
+    argv goes through oscompat.resolve_argv. Windows only: CreateProcess refuses a command
+    line over 32767 characters, and the prompt (TG_AGENT_MAX_PROMPT_LEN, 32000 by default,
+    plus the bot's notes) can be longer. Then the prompt goes to stdin when the CLI can
+    read it there (backend.stdin_argv), else the owner gets a clear message instead of
+    "CLI not found". On macOS and Linux nothing changes: argv as is, no stdin."""
+    resolved = oscompat.resolve_argv(argv)
+    n = oscompat.cmdline_too_long(resolved)
+    if not n:
+        return resolved, None, None
+    alt = backend.stdin_argv(list(argv), prompt)
+    if alt is not None:
+        moved = oscompat.resolve_argv(alt)
+        if not oscompat.cmdline_too_long(moved):
+            return moved, prompt, None
+    label = getattr(backend, "label", "") or backend.name
+    return None, None, (
+        f"⚠️ This message is too long for Windows: the {label} command line would be {n} "
+        f"characters, the limit is {oscompat.CMDLINE_LIMIT}. Send a shorter message, or "
+        f"save the text to a file in the project and ask the agent to read it.")
+
+
+def feed_stdin(p, text):
+    """Write the prompt to the agent's stdin as UTF-8 (bytes: text mode would turn every
+    newline into CRLF on Windows), then close it so the CLI sees the end."""
+    try:
+        p.stdin.buffer.write(text.encode("utf-8"))
+        p.stdin.buffer.flush()
+    except (OSError, ValueError):
+        pass
+    finally:
+        try:
+            p.stdin.close()
+        except (OSError, ValueError):
+            pass
+
+
 class Runner:
     """One agent turn. Override points (all no-ops / waits in the free edition):
     `wait_background`, `footer_lines`, `intercept_emit`, `is_detached`, `mark_detached`,
@@ -421,15 +460,18 @@ class Runner:
         started_at = time.time()
         before = outputs.snapshot(cwd) if send_files else set()
         try:
-            argv = oscompat.resolve_argv(argv)
+            argv, stdin_text, too_long = fit_command_line(backend, argv, prompt)
         except ValueError as e:                 # Windows: a batch file we will not run
             return session, f"⚠️ {e} (TG_AGENT_{backend.name.upper()}_BIN in secrets.env)."
+        if too_long:
+            return session, too_long
+        extra = {} if stdin_text is None else {"stdin": subprocess.PIPE}
         for attempt in range(2):
             try:
                 self.p = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
                                           stderr=subprocess.PIPE, text=True,
                                           encoding="utf-8", errors="replace",
-                                          bufsize=1, **oscompat.popen_kwargs())
+                                          bufsize=1, **extra, **oscompat.popen_kwargs())
                 break
             except FileNotFoundError:
                 if attempt == 0:               # CLI may be briefly gone mid auto-update
@@ -441,6 +483,8 @@ class Runner:
                     f"(TG_AGENT_{backend.name.upper()}_BIN).")
         p = self.p
         oscompat.track(p)                       # Windows: the run's Job Object
+        if stdin_text is not None:              # Windows: a prompt too long for argv
+            threading.Thread(target=feed_stdin, args=(p, stdin_text), daemon=True).start()
         st.proc = p
         if st.cancelled:                       # /cancel arrived while the CLI was starting
             self.killpg()

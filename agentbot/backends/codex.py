@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 
 from .. import oscompat
-from .base import Backend, _cmd_block, _note_paths, is_auth_error, _context_line
+from .base import Backend, _cmd_block, _note_paths, is_auth_error, _context_line, bridge_stdin_argv
 
 BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
     __file__)))), "bin", "codex_bridge.py")
@@ -90,6 +90,14 @@ class CodexBackend(Backend):
             argv += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
         argv += [prompt]
         return argv
+
+    def stdin_argv(self, argv, prompt):
+        """The bridge reads `--prompt-stdin`; `codex exec ... -` reads the prompt from stdin."""
+        if BRIDGE in argv:
+            return bridge_stdin_argv(argv, prompt)
+        if len(argv) > 2 and argv[1] == "exec" and argv[-1] == prompt:
+            return argv[:-1] + ["-"]
+        return None
 
     def handle_event(self, o, sink):
         self._capture_status(o, sink)
