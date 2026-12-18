@@ -15,6 +15,9 @@ label="${TG_AGENT_LAUNCHD_LABEL:-com.local.telegram-agent-bot}"
 domain="gui/$(id -u)"
 bot_pid=""
 menu_bar_pid=""
+# Linux: the systemd user unit that install.sh writes
+linux_unit="kickagents.service"
+linux_unit_file="$HOME/.config/systemd/user/$linux_unit"
 
 usage() {
   cat <<EOF
@@ -30,6 +33,14 @@ Modes:
 
 Default comes from TG_AGENT_START_MODE in secrets.env. If unset, default is ask.
 EOF
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    cat <<EOF
+
+On Linux, daemon/stop/restart/status use the systemd user service $linux_unit
+that install.sh sets up. Without systemd (containers, WSL) they run the bot in the
+background under bin/supervise.py instead (logs in logs/, no start at login).
+EOF
+  fi
 }
 
 set_start_mode() {
@@ -106,23 +117,115 @@ run_foreground() {
   exit "$status"
 }
 
+# --- Linux ------------------------------------------------------------------------
+# With a systemd user manager and the unit from install.sh: systemctl --user. Without
+# one (containers, WSL, some distros): bin/supervise.py in the background, found again
+# through its lock and pid file in logs/.
+
+linux_use_systemd() {
+  command -v systemctl >/dev/null 2>&1 || return 1
+  systemctl --user show-environment >/dev/null 2>&1 || return 1
+  [[ -f "$linux_unit_file" ]]
+}
+
+linux_supervisor_pid() {
+  python3 bin/supervise.py --status 2>/dev/null
+}
+
+linux_daemon_start() {
+  local pid _
+  if linux_use_systemd; then
+    systemctl --user start "$linux_unit"
+    echo "Started the systemd user service $linux_unit (logs: journalctl --user -u kickagents -f)"
+    return 0
+  fi
+  if pid="$(linux_supervisor_pid)"; then
+    echo "kickagents is already running in the background (pid $pid). Logs: $PWD/logs"
+    return 0
+  fi
+  mkdir -p logs
+  nohup python3 bin/supervise.py --detach >/dev/null 2>&1 </dev/null &
+  for _ in $(seq 1 50); do
+    if pid="$(linux_supervisor_pid)"; then
+      echo "kickagents is running in the background (pid $pid, no systemd). Logs: $PWD/logs"
+      echo "It does not start again after a reboot. Stop it: ./start.sh stop"
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo "kickagents did not start. See $PWD/logs/bot.err.log" >&2
+  return 1
+}
+
+linux_daemon_stop() {
+  if linux_use_systemd; then
+    systemctl --user stop "$linux_unit"
+    echo "Stopped the systemd user service $linux_unit (it starts again at the next login; start it now: ./start.sh daemon)"
+    return 0
+  fi
+  if python3 bin/supervise.py --stop; then
+    echo "kickagents stopped."
+  else
+    echo "kickagents is not running."
+  fi
+}
+
+linux_daemon_restart() {
+  if linux_use_systemd; then
+    systemctl --user restart "$linux_unit"
+    echo "Restarted the systemd user service $linux_unit"
+    return 0
+  fi
+  python3 bin/supervise.py --stop || true
+  linux_daemon_start
+}
+
+linux_daemon_status() {
+  local pid
+  if linux_use_systemd; then
+    # exit 3 means "not running": that is still a status report, not a failure
+    systemctl --user --no-pager status "$linux_unit" || true
+    echo "Logs: journalctl --user -u kickagents -f"
+    return 0
+  fi
+  if pid="$(linux_supervisor_pid)"; then
+    echo "kickagents is running in the background (pid $pid, no systemd). Logs: $PWD/logs"
+  else
+    echo "kickagents is not running. Start it: ./start.sh daemon (or ./start.sh terminal)"
+  fi
+}
+
+# --- macOS: the launchd LaunchAgent. Anything else goes to the Linux functions above ---
+
 run_daemon() {
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    linux_daemon_start
+    return
+  fi
   bash bin/install-macos-launchagent.sh
 }
 
 stop_daemon() {
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    linux_daemon_stop
+    return
+  fi
   bash bin/uninstall-macos-launchagent.sh
 }
 
 restart_daemon() {
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    linux_daemon_restart
+    return
+  fi
   stop_daemon || true
   run_daemon
 }
 
 daemon_status() {
   if [[ "$(uname -s)" != "Darwin" ]]; then
-    echo "Daemon status is macOS launchd-only."
-    return 1
+    linux_daemon_status
+    return
   fi
   if launchctl print "$domain/$label" >/dev/null 2>&1; then
     echo "LaunchAgent is loaded: $label"

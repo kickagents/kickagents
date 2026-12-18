@@ -189,7 +189,11 @@ elif [[ "$(uname -s)" == "Darwin" ]]; then
   else
     ok "Running in the background and at every login (stop: ./start.sh stop)"
   fi
-elif command -v systemctl >/dev/null 2>&1; then
+elif command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+  # (a systemctl without a running user manager, as in many containers and WSL, is skipped)
+  case "$APP_DIR" in
+    *$'\n'*) fail "The install folder name contains a line break; systemd cannot use it. Move it."; exit 1 ;;
+  esac
   unit_dir="$HOME/.config/systemd/user"
   mkdir -p "$unit_dir"
   # systemd starts user services with a bare PATH, without ~/.local/bin where the Claude and
@@ -200,15 +204,27 @@ elif command -v systemctl >/dev/null 2>&1; then
   unit_path="${unit_path//\\/\\\\}"
   unit_path="${unit_path//\"/\\\"}"
   unit_path="${unit_path//%/%%}"
+  # The install folder may hold spaces or special characters, and the two settings quote
+  # differently (systemd.syntax, systemd.exec, systemd.service):
+  # - WorkingDirectory= takes the rest of the line as the path, without quote removal, so
+  #   it is written bare; only the `%` specifier is doubled.
+  # - ExecStart= splits on spaces and unquotes, so the script path is double-quoted with
+  #   `\` and `"` escaped, `%` doubled, and `$` doubled (it would expand a variable).
+  unit_workdir="${APP_DIR//%/%%}"
+  unit_start="$APP_DIR/start.sh"
+  unit_start="${unit_start//\\/\\\\}"
+  unit_start="${unit_start//\"/\\\"}"
+  unit_start="${unit_start//%/%%}"
+  unit_start="${unit_start//\$/\$\$}"
   cat > "$unit_dir/kickagents.service" <<UNIT
 [Unit]
 Description=kickagents Telegram bot
 After=network-online.target
 
 [Service]
-WorkingDirectory=$APP_DIR
+WorkingDirectory=$unit_workdir
 Environment="PATH=$unit_path"
-ExecStart=/bin/bash $APP_DIR/start.sh terminal
+ExecStart=/bin/bash "$unit_start" terminal
 # start.sh exits 143 when systemd stops it (SIGTERM): that is a clean stop, not a failure
 SuccessExitStatus=143
 Restart=on-failure
@@ -232,7 +248,9 @@ UNIT
   fi
   echo "    To keep it running after you log out: sudo loginctl enable-linger ${USER:-$(id -un)}"
 else
-  warn "No launchd or systemd found. Run ./start.sh terminal inside tmux or screen."
+  warn "No launchd or systemd user service found (a container or WSL?)."
+  echo "    Start it in the background: ./start.sh daemon (not again after a reboot),"
+  echo "    or run ./start.sh terminal inside tmux or screen."
 fi
 echo
 

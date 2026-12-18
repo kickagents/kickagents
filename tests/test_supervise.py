@@ -51,6 +51,103 @@ class RestartRuleTests(unittest.TestCase):
             self.assertEqual(supervise.main(["--once"], run=lambda: 3), 3)
 
 
+@unittest.skipIf(os.name == "nt", "POSIX stop and status (start.sh on Linux without systemd)")
+class StopTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        patcher = mock.patch.object(supervise, "log_dir", return_value=self.tmp.name)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(setattr, supervise, "_stopping", False)
+
+    def write_pid(self, pid):
+        with open(os.path.join(self.tmp.name, "supervisor.pid"), "w") as f:
+            f.write(str(pid))
+
+    def test_running_pid_goes_by_the_lock(self):
+        self.write_pid(4242)
+        self.assertIsNone(supervise.running_pid())          # stale file, nobody holds the lock
+        self.assertEqual(supervise.main(["--status"]), 1)
+        self.assertFalse(supervise.stop())
+        held = supervise.oscompat.lock_single(os.path.join(self.tmp.name, "supervisor.lock"))
+        try:
+            self.assertEqual(supervise.running_pid(), 4242)
+            self.write_pid("garbage")
+            self.assertIsNone(supervise.running_pid())
+        finally:
+            held.close()
+
+    def test_stop_signals_and_waits_for_the_lock(self):
+        self.write_pid(4242)
+        held = supervise.oscompat.lock_single(os.path.join(self.tmp.name, "supervisor.lock"))
+        kills = []
+
+        def fake_kill(pid, sig):
+            kills.append((pid, sig))
+            held.close()                                     # the supervisor exits
+
+        with mock.patch.object(supervise.os, "kill", fake_kill):
+            self.assertTrue(supervise.stop(sleep=lambda s: None))
+        self.assertEqual(kills, [(4242, supervise.signal.SIGTERM)])
+
+    def test_stop_kills_the_session_when_it_hangs(self):
+        self.write_pid(4242)
+        held = supervise.oscompat.lock_single(os.path.join(self.tmp.name, "supervisor.lock"))
+        self.addCleanup(held.close)
+        clock = iter(range(0, 100)).__next__
+        with mock.patch.object(supervise.os, "kill") as kill, \
+                mock.patch.object(supervise.os, "killpg") as killpg:
+            self.assertTrue(supervise.stop(wait=3, sleep=lambda s: None, clock=clock))
+        kill.assert_called_once_with(4242, supervise.signal.SIGTERM)
+        killpg.assert_called_once_with(4242, supervise.signal.SIGKILL)
+
+    def test_sigterm_stops_the_bot_and_does_not_restart_it(self):
+        child = mock.Mock()
+        child.poll.return_value = None
+
+        def run():
+            supervise._child = child
+            try:
+                supervise._on_sigterm(supervise.signal.SIGTERM, None)
+                return -15
+            finally:
+                supervise._child = None
+
+        before = supervise.signal.getsignal(supervise.signal.SIGTERM)
+        self.assertEqual(supervise.main([], run=run, sleep=self.fail), 0)
+        child.terminate.assert_called_once_with()
+        self.assertIs(supervise.signal.getsignal(supervise.signal.SIGTERM), before)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "supervisor.pid")))
+
+    def test_detached_start_waits_out_a_status_probe(self):
+        # start.sh polls --status (which holds the lock for a moment) while this starts
+        held = supervise.oscompat.lock_single(os.path.join(self.tmp.name, "supervisor.lock"))
+        sleeps = []
+
+        def sleep(sec):
+            sleeps.append(sec)
+            if len(sleeps) == 2:
+                held.close()
+
+        with mock.patch.object(supervise.os, "setsid") as setsid:
+            self.assertEqual(supervise.main(["--detach", "--once"], run=lambda: 5,
+                                            sleep=sleep), 5)
+        setsid.assert_called_once_with()
+        self.assertEqual(len(sleeps), 2)
+
+    def test_detached_start_gives_up_when_another_copy_runs(self):
+        held = supervise.oscompat.lock_single(os.path.join(self.tmp.name, "supervisor.lock"))
+        self.addCleanup(held.close)
+        with mock.patch.object(supervise.os, "setsid"):
+            self.assertEqual(supervise.main(["--detach"], run=self.fail,
+                                            sleep=lambda s: None), 0)
+
+    def test_sigterm_while_waiting_after_a_crash_exits_at_once(self):
+        with self.assertRaises(SystemExit):
+            supervise._on_sigterm(supervise.signal.SIGTERM, None)
+
+
 class EnvTests(unittest.TestCase):
     def test_secrets_and_utf8_output(self):
         with tempfile.TemporaryDirectory() as d:

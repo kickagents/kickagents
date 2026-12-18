@@ -212,8 +212,13 @@ machine. The essentials (details in **[SECURITY.md](SECURITY.md)**):
 Set `TG_AGENT_START_MODE="terminal"` or `"daemon"` in `secrets.env` to skip the question.
 The LaunchAgent starts at login and starts the bot again after a crash or a requested
 restart (a Pro update), but not after you quit it. `TG_AGENT_LAUNCHD_KEEPALIVE="1"`
-restarts it after quits too, `"0"` never. On Linux use a
-`systemd --user` service or `tmux`.
+restarts it after quits too, `"0"` never.
+
+On Linux, `daemon`, `stop`, `restart` and `status` drive the `systemd --user` service
+`kickagents.service` that `install.sh` sets up (`stop` stops it until the next login).
+Without a systemd user manager (containers, WSL) they run the bot in the background under
+`bin/supervise.py` instead: it restarts the bot after a crash, keeps its logs in `logs/`,
+and does not start again after a reboot.
 
 **macOS menu bar indicator.** When `swift` is available, `start.sh` also starts a small
 status-bar icon that shows the bot is running (`Hide Icon`, `Quit kickagents`). It runs no
