@@ -51,6 +51,15 @@ class EnvFileTests(unittest.TestCase):
             self.assertEqual(out, tricky)
 
 
+def _wait(pred, timeout=5.0):
+    """/license downloads Pro in a background thread: wait for it to answer."""
+    import time
+    end = time.monotonic() + timeout
+    while time.monotonic() < end and not pred():
+        time.sleep(0.01)
+    return pred()
+
+
 def setup_app(d, code="pair-code-123", allowed=frozenset()):
     c = dataclasses.replace(cfg(), allowed_ids=set(allowed), setup_code=code,
                             secrets_path=os.path.join(d, "secrets.env"), home_dir=d,
@@ -165,14 +174,18 @@ class WizardFlowTests(unittest.TestCase):
             bot = setup_app(d, code="", allowed={7})
             bot.cfg = dataclasses.replace(bot.cfg, license_server="",
                                           license_file=os.path.join(d, "license.key"))
+            from agentbot import commands
+            done = lambda: not commands._PRO_DOWNLOAD.locked()  # noqa: E731
             with mock.patch.object(pro_download, "installed", return_value=False):
                 bot.handle_command(7, bot.store.get(7), "/license KEY")
+                self.assertTrue(_wait(lambda: len(bot.tg.sent) >= 2 and done()))
             self.assertIn("Downloading Pro", bot.tg.sent[-2][1])
             self.assertIn("Could not download Pro: Pro download is off", bot.tg.sent[-1][1])
             with mock.patch.object(pro_download, "installed", return_value=False), \
                     mock.patch.object(pro_download, "install", return_value="1.0") as inst, \
                     mock.patch("agentbot.hooks.load_pro", return_value=None):
                 bot.handle_command(7, bot.store.get(7), "/license KEY2")
+                self.assertTrue(_wait(lambda: inst.called and done()))
             inst.assert_called_once_with("KEY2", "", bot.cfg.pro_dir)
 
     def test_license_without_key_in_free_edition_offers_the_store(self):
