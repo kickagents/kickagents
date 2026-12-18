@@ -224,6 +224,8 @@ After=network-online.target
 [Service]
 WorkingDirectory=$unit_workdir
 Environment="PATH=$unit_path"
+# Restart=on-failure starts it again after exit 75 (Pro's "Restart now")
+Environment="KICKAGENTS_SUPERVISOR=restart"
 ExecStart=/bin/bash "$unit_start" terminal
 # start.sh exits 143 when systemd stops it (SIGTERM): that is a clean stop, not a failure
 SuccessExitStatus=143

@@ -44,6 +44,14 @@ class LaunchAgentPlistTests(unittest.TestCase):
     def test_default_restarts_after_a_crash_only(self):
         self.assertEqual(self.install()["KeepAlive"], {"SuccessfulExit": False})
 
+    def test_tells_pro_whether_exit_75_brings_the_bot_back(self):
+        def mode(keep_alive=None):
+            extra = {"TG_AGENT_LAUNCHD_KEEPALIVE": keep_alive} if keep_alive else None
+            return self.install(extra)["EnvironmentVariables"]["KICKAGENTS_SUPERVISOR"]
+        self.assertEqual(mode(), "restart")
+        self.assertEqual(mode("1"), "restart")
+        self.assertEqual(mode("0"), "once")             # KeepAlive off: nothing restarts it
+
     def test_explicit_settings_still_work(self):
         self.assertIs(self.install({"TG_AGENT_LAUNCHD_KEEPALIVE": "1"})["KeepAlive"], True)
         self.assertIs(self.install({"TG_AGENT_LAUNCHD_KEEPALIVE": "0"})["KeepAlive"], False)
