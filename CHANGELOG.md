@@ -6,6 +6,8 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+- Codex: an error that merely contains "401" or "login" inside an id or path (a thread
+  id like codex-sess-14012) is no longer reported as "Not logged in to Codex".
 - An old button no longer acts on a newer request: Allow/Deny on an approval card, Stop on a
   progress card and "Allow and continue" carry a random id instead of a counter that
   restarted with the bot or stayed the same from one run to the next. A stale tap is

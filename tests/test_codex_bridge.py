@@ -214,5 +214,20 @@ class ArgvTests(unittest.TestCase):
             self.cfg(approvals=True), sandbox=True)))           # the bridge keeps the sandbox
 
 
+class AuthErrorTests(unittest.TestCase):
+    def test_a_number_inside_an_id_is_not_a_login_problem(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("codex_bridge_mod", BRIDGE)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        # failed on CI when the fake thread id was codex-sess-<pid> with "401" in the pid
+        self.assertFalse(mod.is_auth({"error": {
+            "message": "no rollout found for thread id codex-sess-14012"}}))
+        self.assertTrue(mod.is_auth({"error": {"message": "401 Unauthorized: please log in"}}))
+        self.assertTrue(mod.is_auth({"error": {"message": "HTTP 401"}}))
+        self.assertTrue(mod.is_auth({"error": {"message": "Run codex login"}}))
+        self.assertTrue(mod.is_auth({"error": {"codexErrorInfo": "unauthorized"}}))
+
+
 if __name__ == "__main__":
     unittest.main()
