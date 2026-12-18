@@ -148,6 +148,28 @@ class RunningRequestTests(Case):
         self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait()))
         return p
 
+    def test_setup_while_running_asks_instead_of_killing(self):
+        # N1: /setup and "Add or remove projects" leave a running task alone and offer Stop
+        b, st = self.bot(default_backend="claude")
+        p = self._sleeper()
+        st.active, st.running, st.proc = True, True, p
+        with mock.patch("agentbot.wizard.find_agents", return_value=[]):
+            self.cmd(b, "/setup")
+            b.handle_callback(self.cbq("h:setup"))
+        self.assertIsNone(p.poll())
+        self.assertFalse(st.cancelled)
+        self.assertTrue(st.active)
+        self.assertFalse(b.wiz().active(1))
+        self.assertEqual(len(b.tg.markup), 2)
+        for _c, text, markup in b.tg.markup:
+            self.assertIn("still running", text)
+            self.assertIn("h:cancel", json.dumps(markup))
+        st.running = False                            # the task ended: setup opens
+        with mock.patch("agentbot.wizard.find_agents", return_value=[]):
+            b.handle_callback(self.cbq("h:setup", msg_id=11))
+        self.assertTrue(b.wiz().active(1))
+        self.assertFalse(st.active)
+
     def test_new_while_running_kills_the_agent_and_clears_the_session(self):
         b, st = self.bot(default_backend="claude")
         p = self._sleeper()
