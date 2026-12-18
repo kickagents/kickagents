@@ -13,6 +13,10 @@ All notable changes to the open core are listed here. Versions follow
 - The LaunchAgent and the systemd unit set `KICKAGENTS_SUPERVISOR` (`restart`, or `once`
   with `TG_AGENT_LAUNCHD_KEEPALIVE=0`), like `bin/supervise.py`: Pro offers "Restart now"
   only when exit 75 really brings the bot back, not under `./start.sh terminal`.
+- Attachments: a file over 20 MB gets a clear answer (Telegram lets bots download files
+  only up to 20 MB; put it in the project folder and name its path) instead of "Couldn't
+  download the attachment". On Windows a file name with `? | : * < > "` or a device name
+  (CON, NUL) is saved under a safe name instead of failing.
 - Windows: the installer and start.ps1 print commands that work from any new PowerShell
   window (`powershell -NoProfile -ExecutionPolicy Bypass -File "<folder>\start.ps1" stop`);
   `.\start.ps1 stop` failed there (wrong folder, scripts disabled by default).
