@@ -28,6 +28,7 @@ Standard library only.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -363,10 +364,14 @@ def error_text(resp, where):
     return f"Codex {where} failed: {err.get('message') or 'error'}"
 
 
+_AUTH = re.compile(r"unauthorized|not logged in|\blog ?in\b|\b401\b|auth token|access token")
+
+
 def is_auth(resp):
+    # whole words only: a thread id or path that merely contains "401" (codex-sess-14012)
+    # is not a login problem
     text = json.dumps(resp.get("error") or {}).lower()
-    return any(m in text for m in ("unauthorized", "not logged in", "login", "401",
-                                   "auth token", "access token"))
+    return bool(_AUTH.search(text))
 
 
 def read_stdin_prompt(stream=None):

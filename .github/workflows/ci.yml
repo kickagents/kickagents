@@ -1,0 +1,84 @@
+name: ci
+
+# One test matrix for every system the bot runs on, and the release job behind it: a tag
+# can only release when Linux, macOS and Windows are all green. Check names stay
+# "test (<os>, <python>)" so required checks keep matching.
+on:
+  push:
+    branches: [main, "windows*"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            python: "3.8"               # the oldest Python the core promises
+          - os: ubuntu-22.04
+            python: "3.13"
+          - os: macos-latest            # the bot's main platform (launchd install), Apple Silicon
+            python: "3.13"
+          - os: macos-15-intel          # setup-python has no 3.8 for Apple Silicon, only x64
+            python: "3.8"
+          - os: windows-latest
+            python: "3.8"
+          - os: windows-latest
+            python: "3.13"
+          - os: windows-11-arm          # native ARM64 Python exists from 3.11 on
+            python: "3.13"
+    env:
+      # Windows only, like production (install.ps1 and bin/supervise.py set it): a redirected
+      # Windows console is cp1252. Empty elsewhere, and Python ignores an empty value.
+      PYTHONUTF8: ${{ startsWith(matrix.os, 'windows') && '1' || '' }}
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: PowerShell scripts parse
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bad = 0
+          foreach ($f in "install.ps1", "start.ps1") {
+            $tokens = $null; $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$tokens, [ref]$errs)
+            foreach ($e in $errs) { Write-Host "$f line $($e.Extent.StartLineNumber): $($e.Message)"; $bad++ }
+          }
+          if ($bad) { exit 1 }
+      # The flags of tests/run.sh (dev mode, ResourceWarning as error), spelled out so the
+      # same line runs in PowerShell on Windows; tests/test_ci.py keeps the two in sync.
+      # POSIX-only tests (launchd, bash scripts, process groups) skip themselves on Windows;
+      # the Windows branches are also covered on every system by tests/test_oscompat.py.
+      - name: Tests
+        run: python -X dev -W error::ResourceWarning -m unittest discover -s tests -v
+      - name: No agent processes left behind
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $left = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "fake_agent|bot\.py|supervise\.py" }
+          if ($left) { $left | Format-Table ProcessId, CommandLine -AutoSize | Out-String -Width 300; exit 1 }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      # only tracked files: secrets.env, state and logs can never end up in the archive
+      - run: git archive --format=tar.gz --prefix="kickagents-${GITHUB_REF_NAME#v}/" -o kickagents.tar.gz HEAD
+      - run: sha256sum kickagents.tar.gz > SHA256SUMS
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5  # v3.0.6
+        with:
+          files: |
+            kickagents.tar.gz
+            SHA256SUMS
