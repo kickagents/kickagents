@@ -6,6 +6,14 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+- Fixes from the live Windows E2E: the installer works on a fresh Windows (Python could not
+  verify Telegram's certificate until Windows downloaded its root); Cursor is found where
+  its installer puts it and starts without cmd.exe or PowerShell; a Claude command on
+  Windows no longer leaves the card with a Stop button as if a background task ran; the
+  setup example path matches the system.
+- An approval card, a setup step or a card edit lost to one network blip is sent again
+  (the request waited forever). An agent's own slash command (`/model`) is passed without
+  the bot's file note, which the agent read as the command's arguments.
 - Models: the footer names the model the turn really ran on (it showed the model that
   used the most tokens in the session). Cursor's context line shows the tokens of the
   turn instead of a wrong percentage. Over "Ask me" the bot no longer changes your

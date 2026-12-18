@@ -201,5 +201,14 @@ class SafeDefaultTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "")
 
 
+    def test_cursor_default_is_where_its_installer_puts_it(self):
+        from agentbot import config
+        with mock.patch.object(config.os, "name", "nt"):
+            self.assertEqual(config.default_cursor_bin({"LOCALAPPDATA": "/L"}),
+                             os.path.join("/L", "cursor-agent", "cursor-agent.cmd"))
+        with mock.patch.object(config.os, "name", "posix"):
+            self.assertEqual(config.default_cursor_bin({}),
+                             os.path.expanduser("~/.local/bin/cursor-agent"))
+
 if __name__ == "__main__":
     unittest.main()

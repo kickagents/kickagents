@@ -294,6 +294,9 @@ def resolve_argv(argv):
     found = shutil.which(argv[0]) or argv[0]
     if not found.lower().endswith((".cmd", ".bat")):
         return [found] + list(argv[1:])
+    cursor = _cursor_launch(found)
+    if cursor:
+        return cursor + list(argv[1:])
     script = _shim_script(found)
     if script is None:
         raise ValueError(f"{found} is a batch file; set the agent's .exe path instead")
@@ -301,6 +304,37 @@ def resolve_argv(argv):
     if not os.path.isfile(node):
         node = shutil.which("node") or "node"
     return [node, script] + list(argv[1:])
+
+
+# Cursor's Windows install: %LOCALAPPDATA%\cursor-agent\{cursor-agent,agent}.cmd start
+# PowerShell, which runs versions\<newest>\node.exe index.js. The same is done here without
+# cmd.exe or PowerShell (version names: 2026.12.15-abc123 or 2026.12.15-10-20-30-abc123).
+_CURSOR_VERSION = re.compile(r"^(\d{4})\.(\d{1,2})\.(\d{1,2})(?:-(\d{2})-(\d{2})-(\d{2}))?-[a-f0-9]+$")
+
+
+def _cursor_launch(cmd_path):
+    """[node.exe, index.js] of the newest Cursor CLI behind its .cmd launcher, else None."""
+    base = os.path.dirname(cmd_path)
+    if not os.path.isfile(os.path.join(base, "cursor-agent.ps1")):
+        return None
+    if os.path.isfile(os.path.join(base, "node.exe")):
+        return [os.path.join(base, "node.exe"), os.path.join(base, "index.js")]
+    newest = None
+    try:
+        names = os.listdir(os.path.join(base, "versions"))
+    except OSError:
+        return None
+    for name in names:
+        m = _CURSOR_VERSION.match(name)
+        folder = os.path.join(base, "versions", name)
+        if not m or not os.path.isfile(os.path.join(folder, "node.exe")):
+            continue
+        key = tuple(int(g or 0) for g in m.groups())
+        if newest is None or key > newest[0]:
+            newest = (key, folder)
+    if newest is None:
+        return None
+    return [os.path.join(newest[1], "node.exe"), os.path.join(newest[1], "index.js")]
 
 
 def _shim_script(cmd_path):

@@ -112,6 +112,18 @@ function Check-Token([string]$token) {
     }
 }
 
+# Python checks HTTPS with the root certificates Windows already has, but only Windows' own
+# requests download a missing root. On a fresh machine the root behind api.telegram.org is
+# often missing ("CERTIFICATE_VERIFY_FAILED"), so Windows fetches each host once first.
+function Get-Roots {
+    $old = $ProgressPreference; $ProgressPreference = "SilentlyContinue"
+    foreach ($url in @("https://api.telegram.org", "https://license.kickagents.com")) {
+        try { Invoke-WebRequest -UseBasicParsing -Uri $url -Method Head -TimeoutSec 15 | Out-Null } catch { }
+    }
+    $ProgressPreference = $old
+}
+Get-Roots
+
 $username = ""
 $newToken = $false
 $current = Helper -HelperArgs @("get", "TG_BOT_TOKEN")

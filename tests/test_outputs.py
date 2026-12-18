@@ -137,6 +137,27 @@ class SendMarkerTests(unittest.TestCase):
         self.assertTrue(any("Can't send" in m and "missing.png" in m for m in sent))
 
 
+    def test_an_agent_slash_command_gets_no_note_appended(self):
+        # "/model" + the note made Claude answer: Model '[Telegram bot note: ...' not found,
+        # and the [[send: /absolute/path]] example in that echo was then "sent"
+        prompts = []
+
+        class TG:
+            def send(self, chat_id, text):
+                pass
+
+        with tempfile.TemporaryDirectory() as d:
+            stream = ['{"type":"result","result":"ok","session_id":"s"}']
+
+            def popen(argv, *a, **k):
+                prompts.append(list(argv))
+                return FakePopen(list(stream))
+            with mock.patch.object(agent.subprocess, "Popen", popen):
+                agent.run_stream(TG(), cfg(), backends.get("claude"), "/model", d, None, 1,
+                                 ChatState(cwd=d))
+        self.assertIn("/model", prompts[0])
+        self.assertFalse(any("[[send:" in a for a in prompts[0]))
+
 if __name__ == "__main__":
     unittest.main()
 

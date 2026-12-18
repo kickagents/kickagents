@@ -144,6 +144,12 @@ class ClaudeBackend(Backend):
             if not sink.retried:                  # once per turn; retries repeat a lot
                 sink.retried = True
                 sink.emit("⏳ Anthropic API busy or unreachable - retrying…")
+        elif sub == "task_started" and o.get("is_backgrounded") is False:
+            # Claude also reports an ordinary foreground command as a task (seen with its
+            # PowerShell tool on Windows); it is not a background task the turn waits for
+            sink.fg_tasks.add(o.get("task_id"))
+        elif sub == "task_notification" and o.get("task_id") in sink.fg_tasks:
+            sink.fg_tasks.discard(o.get("task_id"))
         elif sub == "task_started":
             sink.bg_seen = True
             desc = o.get("description") or o.get("task_id") or "task"

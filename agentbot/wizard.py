@@ -25,6 +25,7 @@ import hmac
 import os
 import re
 import shutil
+import sys
 
 from . import envfile, hooks, keyboard, oscompat
 from .config import Project
@@ -57,6 +58,13 @@ MAX_PAIR_FAILURES_TOTAL = 200          # all accounts together: bounds memory an
 MAX_CANDIDATES = 8
 SKIP_DIRS = {"Library", "Applications", "Pictures", "Movies", "Music", "Public",
              "node_modules", "venv", "target", "build", "dist", "vendor"}
+
+
+def example_path():
+    """A project path that looks right on this system, for the folders step."""
+    if oscompat.IS_WINDOWS:
+        return r"C:\Users\me\work\api"
+    return "/Users/me/work/api" if sys.platform == "darwin" else "/home/me/work/api"
 
 
 def find_agents(cfg):
@@ -223,7 +231,7 @@ class Wizard:
                 "The bot starts agents only there. "
                 "This is not a sandbox: an agent's own commands can still reach other files. "
                 "For an OS sandbox (Cursor/Codex) set TG_AGENT_SANDBOX=1."
-                f"{note}\nTap to select, or send a full path like /Users/me/work/api.")
+                f"{note}\nTap to select, or send a full path like {example_path()}.")
         markup = {"inline_keyboard": rows}
         if edit_cbq is not None and self.app._edit_callback_message(edit_cbq, text, markup):
             return

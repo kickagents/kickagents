@@ -19,6 +19,15 @@ def _env_any(names, default=""):
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def default_cursor_bin(environ=None):
+    """Where Cursor's installer puts its CLI: ~/.local/bin on macOS/Linux,
+    %LOCALAPPDATA%\\cursor-agent on Windows (a .cmd launcher, see oscompat.resolve_argv)."""
+    environ = os.environ if environ is None else environ
+    if os.name == "nt" and environ.get("LOCALAPPDATA"):
+        return os.path.join(environ["LOCALAPPDATA"], "cursor-agent", "cursor-agent.cmd")
+    return os.path.expanduser("~/.local/bin/cursor-agent")
+
+
 def api_base():
     """Bot API server root without a trailing slash (TG_AGENT_API_BASE: self-hosted / tests)."""
     return (_env("TG_AGENT_API_BASE").strip() or "https://api.telegram.org").rstrip("/")
@@ -133,7 +142,7 @@ class Config:
             )),
             claude_bin=_env_any(("TG_AGENT_CLAUDE_BIN", "TGCLAUDE_CLAUDE_BIN"), "claude"),
             cursor_bin=_env_any(("TG_AGENT_CURSOR_BIN", "TGCLAUDE_CURSOR_BIN"),
-                                os.path.expanduser("~/.local/bin/cursor-agent")),
+                                default_cursor_bin()),
             codex_bin=_env_any(("TG_AGENT_CODEX_BIN", "TGCLAUDE_CODEX_BIN"), "codex"),
             projects=projects,
             restrict_to_project=not free_navigation,

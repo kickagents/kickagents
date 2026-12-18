@@ -19,6 +19,7 @@ class Sink:
         self.retried = False             # API-retry notice shown once (avoid spam)
         self.bg_seen = False             # backend emitted native background-task events
         self.bg_active = {}              # task_id -> description of running background tasks
+        self.fg_tasks = set()            # Claude: task ids of foreground commands (not background)
         self.touched = set()             # file paths named by the agent's tools
         self.session = None              # session/thread id (kept even if interrupted)
         self.result = None               # raw result dict (claude/cursor) or truthy marker

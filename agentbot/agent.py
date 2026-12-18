@@ -394,8 +394,10 @@ class Runner:
         tg, cfg, backend, st, chat_id = self.tg, self.cfg, self.backend, self.st, self.chat_id
         cwd, session, prompt = self.cwd, self.session, self.prompt
         send_files = getattr(cfg, "send_generated_files", False)
-        if send_files:
-            prompt += outputs.SEND_HINT          # teach the agent the [[send: path]] marker
+        if send_files and not prompt.lstrip().startswith("/"):
+            # teach the agent the [[send: path]] marker; not after the agent's own slash
+            # command (/model, /compact): it would read the note as the command's arguments
+            prompt += outputs.SEND_HINT
         argv = backend.build_argv(cfg, prompt, cwd, session, st)
         st.allow_all_once = False                # one run only, consumed by build_argv
         if self.approval_key:

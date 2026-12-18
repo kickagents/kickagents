@@ -443,5 +443,17 @@ class InstallerHelperTests(unittest.TestCase):
             self.assertEqual(self.h.main(["x", "bot-username", "123:AAsecret"]), 2)
 
 
+
+class ExamplePathTests(unittest.TestCase):
+    def test_the_folder_example_looks_like_a_path_of_this_system(self):
+        with mock.patch.object(wizard.oscompat, "IS_WINDOWS", True):
+            self.assertEqual(wizard.example_path(), r"C:\Users\me\work\api")
+        with mock.patch.object(wizard.oscompat, "IS_WINDOWS", False), \
+                mock.patch.object(wizard.sys, "platform", "linux"):
+            self.assertEqual(wizard.example_path(), "/home/me/work/api")
+        with mock.patch.object(wizard.oscompat, "IS_WINDOWS", False), \
+                mock.patch.object(wizard.sys, "platform", "darwin"):
+            self.assertEqual(wizard.example_path(), "/Users/me/work/api")
+
 if __name__ == "__main__":
     unittest.main()

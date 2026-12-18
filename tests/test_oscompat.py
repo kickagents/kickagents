@@ -67,6 +67,30 @@ class WindowsArgvTests(unittest.TestCase):
         with mock.patch.object(oscompat, "IS_WINDOWS", True):
             self.assertEqual(oscompat.resolve_argv([script, "-p"]), [sys.executable, script, "-p"])
 
+    def test_cursor_launcher_runs_the_newest_version_with_node(self):
+        # Cursor's .cmd runs PowerShell; the bot starts node.exe + index.js itself
+        cmd = self._file("cursor-agent/cursor-agent.cmd", "@echo off\r\npowershell ...\r\n")
+        self._file("cursor-agent/cursor-agent.ps1", "")
+        for ver in ("2026.12.9-aaa111", "2026.12.15-bbb222", "2026.12.15-10-20-30-ccc333"):
+            self._file(f"cursor-agent/versions/{ver}/node.exe", "")
+            self._file(f"cursor-agent/versions/{ver}/index.js", "")
+        self._file("cursor-agent/versions/promote-staged.cmd", "")
+        newest = os.path.join(self.dir, "cursor-agent", "versions", "2026.12.15-10-20-30-ccc333")
+        task = 'fix it & del /q *'
+        with mock.patch.object(oscompat, "IS_WINDOWS", True), \
+                mock.patch("shutil.which", return_value=cmd):
+            argv = oscompat.resolve_argv([cmd, "acp", task])
+        self.assertEqual(argv, [os.path.join(newest, "node.exe"),
+                                os.path.join(newest, "index.js"), "acp", task])
+
+    def test_cursor_launcher_without_versions_is_refused(self):
+        cmd = self._file("cursor-agent/agent.cmd", "@echo off\r\n")
+        self._file("cursor-agent/cursor-agent.ps1", "")
+        with mock.patch.object(oscompat, "IS_WINDOWS", True), \
+                mock.patch("shutil.which", return_value=cmd):
+            with self.assertRaises(ValueError):
+                oscompat.resolve_argv([cmd, "acp"])
+
     def test_exe_is_found_with_pathext(self):
         with mock.patch.object(oscompat, "IS_WINDOWS", True), \
                 mock.patch("shutil.which", return_value=r"C:\Users\me\.local\bin\claude.exe"):

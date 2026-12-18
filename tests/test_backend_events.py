@@ -293,6 +293,16 @@ class ClaudeEventTests(unittest.TestCase):
         self.assertEqual(self.s.bg_active, {})
         self.assertEqual(self.lines[-2:], ["🔔 build passed", "🔔 background task failed"])
 
+    def test_a_foreground_command_reported_as_a_task_is_not_a_background_task(self):
+        # Claude's PowerShell tool on Windows: task_started with is_backgrounded false
+        self.ev({"type": "system", "subtype": "task_started", "task_id": "f1",
+                 "description": "Run python", "is_backgrounded": False, "task_type": "local_bash"})
+        self.ev({"type": "system", "subtype": "task_notification", "task_id": "f1",
+                 "status": "completed", "summary": "Run python"})
+        self.assertFalse(self.s.bg_seen)
+        self.assertEqual(self.s.bg_active, {})
+        self.assertEqual(self.lines, [])
+
     def test_background_tasks_changed_is_authoritative(self):
         self.s.bg_active = {"old": "x"}
         self.ev({"type": "system", "subtype": "background_tasks_changed", "tasks": [
