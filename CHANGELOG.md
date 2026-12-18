@@ -10,6 +10,14 @@ All notable changes to the open core are listed here. Versions follow
   progress card and "Allow and continue" carry a random id instead of a counter that
   restarted with the bot or stayed the same from one run to the next. A stale tap is
   answered "already answered", "already ended" or "expired" and changes nothing.
+- Windows hardening: `start.ps1 stop` ends the bot only when the saved pid is still its
+  supervisor (Windows reuses pids) and the bot stays stopped until `start.ps1 start` (the
+  login task no longer brings it back within 5 minutes); `start` runs through the login
+  task when there is one, so the bot outlives the window or SSH session that started it.
+  A message too long for the Windows command line (32767 characters) goes to the agent on
+  stdin (Claude, Codex, Cursor with live approvals) or gets a clear "too long for Windows"
+  message instead of "CLI not found". Installed outside the user's folder, secrets.env and
+  the bot's state get an owner-only ACL and the installer warns about the folder.
 - Fixes from the live Windows E2E: the installer works on a fresh Windows (Python could not
   verify Telegram's certificate until Windows downloaded its root); Cursor is found where
   its installer puts it and starts without cmd.exe or PowerShell; a Claude command on

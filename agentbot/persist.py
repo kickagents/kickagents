@@ -9,6 +9,8 @@ import json
 import os
 import threading
 
+from . import oscompat
+
 _FIELDS = ("cwd", "backend", "session", "active",
            "claude_model", "cursor_model", "codex_model",
            "claude_effort", "cursor_effort", "codex_effort",
@@ -40,7 +42,7 @@ class Persist:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # holds prompts
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(self.data, f)
-            os.chmod(tmp, 0o600)
+            oscompat.make_private(tmp, 0o600)
             os.replace(tmp, self.path)
         except OSError:
             pass

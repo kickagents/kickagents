@@ -54,6 +54,13 @@ class ClaudeBackend(Backend):
             argv += ["--max-budget-usd", cfg.max_budget_usd.strip()]
         return argv
 
+    def stdin_argv(self, argv, prompt):
+        """`claude -p` without a prompt argument reads the prompt from stdin."""
+        for i in range(len(argv) - 1):
+            if argv[i] == "-p" and argv[i + 1] == prompt:
+                return argv[:i + 1] + argv[i + 2:]
+        return None
+
     def handle_event(self, o, sink):
         if o.get("session_id"):
             sink.session = o["session_id"]
