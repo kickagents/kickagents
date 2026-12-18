@@ -33,6 +33,14 @@ xml_escape() {
     | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'
 }
 
+# what Pro's "Restart now" reads (KICKAGENTS_SUPERVISOR): does exit 75 bring the bot back?
+supervisor_mode() {
+  case "$1" in
+    0|false|False|no|No|off|Off) echo "once" ;;
+    *) echo "restart" ;;
+  esac
+}
+
 keep_alive_xml() {
   case "$1" in
     1|true|True|yes|Yes|on|On) echo "<true/>" ;;
@@ -78,6 +86,8 @@ cat > "$plist" <<PLIST
     <dict>
         <key>PATH</key>
         <string>$(xml_escape "$launchd_path")</string>
+        <key>KICKAGENTS_SUPERVISOR</key>
+        <string>$(supervisor_mode "$keep_alive")</string>
     </dict>
 
     <key>RunAtLoad</key>

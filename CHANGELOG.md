@@ -6,6 +6,13 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+- `/license <key>` in the free edition downloads Pro in the background: Stop, Allow/Deny
+  and new messages keep working during the download (up to 200 MB), a second `/license`
+  meanwhile is told one is running, and every failure (disk full, damaged archive, an
+  error while turning Pro on) gets an answer instead of silence.
+- The LaunchAgent and the systemd unit set `KICKAGENTS_SUPERVISOR` (`restart`, or `once`
+  with `TG_AGENT_LAUNCHD_KEEPALIVE=0`), like `bin/supervise.py`: Pro offers "Restart now"
+  only when exit 75 really brings the bot back, not under `./start.sh terminal`.
 - Codex: an error that merely contains "401" or "login" inside an id or path (a thread
   id like codex-sess-14012) is no longer reported as "Not logged in to Codex".
 - An old button no longer acts on a newer request: Allow/Deny on an approval card, Stop on a

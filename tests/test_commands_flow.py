@@ -458,25 +458,33 @@ class FakeProDownload:
     class DownloadError(Exception):
         pass
 
-    def __init__(self, installed=False, error=None, version="1.2.3"):
+    def __init__(self, installed=False, error=None, version="1.2.3", gate=None):
         self._installed, self.error, self.version = installed, error, version
-        self.calls = []
+        self.calls, self.gate = [], gate
 
     def installed(self):
         return self._installed
 
     def install(self, key, server, pro_dir):
         self.calls.append((key, server, pro_dir))
+        if self.gate is not None:
+            self.gate.wait(5)
+        if isinstance(self.error, BaseException):
+            raise self.error
         if self.error:
             raise self.DownloadError(self.error)
         return self.version
 
 
 class LicenseTests(Case):
-    def run_license(self, b, arg, fake, load_pro=lambda a: None):
+    def run_license(self, b, arg, fake, load_pro=lambda a: None, answers=1):
+        """Send /license; a download answers from its thread: wait for `answers` more."""
         with mock.patch.object(commands, "pro_download", fake), \
                 mock.patch.object(commands.hooks, "load_pro", load_pro):
             self.cmd(b, "/license" + (" " + arg if arg else ""))
+            if not fake._installed and arg.strip() and answers:
+                self.assertTrue(wait_until(lambda: len(self.texts(b)) >= 1 + answers))
+                self.assertTrue(wait_until(lambda: not commands._PRO_DOWNLOAD.locked()))
 
     def read_key(self, b):
         with open(b.cfg.license_file, encoding="utf-8") as f:
@@ -497,7 +505,7 @@ class LicenseTests(Case):
         if os.name != "nt":  # Windows: no Unix modes
             self.assertEqual(stat.S_IMODE(os.stat(b.cfg.license_file).st_mode), 0o600)
         self.assertEqual(fake.calls, [("KEY-123  ", b.cfg.license_server, b.cfg.pro_dir)])
-        self.assertEqual(self.texts(b)[0], "⬇️ Downloading Pro...")
+        self.assertTrue(self.texts(b)[0].startswith("⬇️ Downloading Pro..."))
         self.assertIn("Key saved, but the Pro package is not installed", self.texts(b)[-1])
         with open(b.cfg.log_path, encoding="utf-8") as f:
             ev = json.loads(f.readline())
@@ -533,6 +541,43 @@ class LicenseTests(Case):
         self.assertEqual(self.texts(b), ["✅ Pro is on. valid until 2027"])
         self.assertEqual({cid for cid, _ in b.tg.menus}, {1, 2})
 
+    def test_download_runs_off_the_polling_thread(self):
+        b, _ = self.bot()
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        fake = FakeProDownload(gate=gate)
+        with mock.patch.object(commands, "pro_download", fake), \
+                mock.patch.object(commands.hooks, "load_pro", lambda a: None):
+            self.cmd(b, "/license K")                     # returns while the download waits
+            self.assertTrue(wait_until(lambda: fake.calls))
+            self.assertEqual(len(self.texts(b)), 1)
+            self.assertIn("the bot keeps working", self.texts(b)[0])
+            self.cmd(b, "/license K2")                    # a second one does not start
+            self.assertIn("already being downloaded", self.texts(b)[-1])
+            self.assertEqual(len(fake.calls), 1)
+            gate.set()
+            self.assertTrue(wait_until(lambda: "Key saved" in self.texts(b)[-1]))
+            self.assertTrue(wait_until(lambda: not commands._PRO_DOWNLOAD.locked()))
+
+    def test_any_install_failure_is_answered(self):
+        for error in (OSError(28, "No space left on device"),
+                      __import__("tarfile").ReadError("not a gzip file")):
+            b, _ = self.bot()
+            self.run_license(b, "K", FakeProDownload(error=error))
+            self.assertTrue(self.texts(b)[-1].startswith("❌ Could not install Pro:"),
+                            self.texts(b))
+            self.assertIn("key is saved", self.texts(b)[-1])
+            self.assertEqual(self.read_key(b), "K\n")
+
+    def test_activation_failure_is_answered(self):
+        b, _ = self.bot()
+
+        def boom(a):
+            raise RuntimeError("menu refresh failed")
+        self.run_license(b, "K", FakeProDownload(), boom)
+        self.assertEqual(self.texts(b)[-1], "❌ Pro could not be turned on: menu refresh failed")
+        self.assertFalse(commands._PRO_DOWNLOAD.locked())
+
     def test_unwritable_key_location(self):
         b, _ = self.bot()
         blocker = os.path.join(self.dir, "afile")
@@ -540,7 +585,8 @@ class LicenseTests(Case):
             f.write("x")
         b.cfg = dataclasses.replace(b.cfg, license_file=os.path.join(blocker, "license.key"))
         fake = FakeProDownload()
-        self.run_license(b, "K", fake)
+        self.run_license(b, "K", fake, answers=0)         # answered at once, nothing started
+        self.assertEqual(len(self.texts(b)), 1)
         self.assertTrue(self.texts(b)[0].startswith("⚠️ Cannot save the key:"))
         self.assertEqual(fake.calls, [])
         self.assertNotIn("K\n", self.texts(b)[0])
