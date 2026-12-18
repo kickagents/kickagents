@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Keep the bot running where there is no launchd or systemd (Windows).
+"""Keep the bot running where there is no launchd or systemd (Windows, and Linux without a
+systemd user manager: containers, WSL, some distros).
 
 What launchd's KeepAlive and start.sh do on macOS, in plain Python:
 
@@ -15,11 +16,18 @@ What launchd's KeepAlive and start.sh do on macOS, in plain Python:
 
 Windows runs it with pythonw.exe (no console window) from a per-user scheduled task that
 install.ps1 registers: at login and every 5 minutes, so it comes back if it ever dies. Usage: pythonw bin/supervise.py [--once] [--console]
+
+On Linux without systemd, `./start.sh daemon` runs it in the background with `--detach`
+(its own session, so closing the terminal does not end it). There it stops cleanly on
+SIGTERM: the bot is stopped first, then the supervisor exits without a restart.
+`--status` prints the running supervisor's pid (exit 1: not running) and `--stop` stops
+it; both go by the lock, so a stale pid file never names an unrelated process.
 """
 
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -33,6 +41,10 @@ CRASH_PAUSE_SEC = 10         # like launchd's ThrottleInterval
 MAX_PAUSE_SEC = 300          # a bot that keeps crashing is retried every 5 minutes
 STABLE_SEC = 120             # a run this long resets the pause
 MAX_LOG_BYTES = 5_000_000
+STOP_WAIT_SEC = 15           # how long --stop waits for a clean exit before SIGKILL
+
+_child = None                # the running bot (POSIX SIGTERM handler stops it)
+_stopping = False
 
 
 def log_dir():
@@ -76,9 +88,14 @@ def run_once(python=None, console=False):
     _rotate(out_path)
     _rotate(err_path)
     with open(out_path, "a", encoding="utf-8") as out, open(err_path, "a", encoding="utf-8") as err:
+        global _child
         p = subprocess.Popen(argv, cwd=ROOT, env=bot_env(), stdout=out, stderr=err,
                              stdin=subprocess.DEVNULL, **oscompat.run_kwargs())
-        return p.wait()
+        _child = p
+        try:
+            return p.wait()
+        finally:
+            _child = None
 
 
 def next_pause(code, ran_sec, pause):
@@ -92,18 +109,100 @@ def next_pause(code, ran_sec, pause):
     return False, min(max(pause * 2, CRASH_PAUSE_SEC), MAX_PAUSE_SEC)
 
 
+def _on_sigterm(_signum, _frame):
+    """POSIX stop: end the bot, then let the loop return instead of restarting it. With no
+    bot running (a crash pause), exit right away."""
+    global _stopping
+    _stopping = True
+    child = _child
+    if child is None or child.poll() is not None:
+        raise SystemExit(0)
+    try:
+        child.terminate()
+    except OSError:
+        pass
+
+
+def _pid_path():
+    return os.path.join(log_dir(), "supervisor.pid")
+
+
+def running_pid():
+    """The pid of the running supervisor, or None. The lock decides whether one runs; the
+    pid file only says which process it is."""
+    lock = oscompat.lock_single(os.path.join(log_dir(), "supervisor.lock"))
+    if lock is not None:
+        lock.close()
+        return None
+    try:
+        with open(_pid_path(), encoding="utf-8") as f:
+            pid = int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+    return pid if pid > 0 else None
+
+
+def stop(wait=STOP_WAIT_SEC, sleep=time.sleep, clock=time.monotonic):
+    """POSIX: stop the running supervisor and its bot. Returns False if none was running."""
+    pid = running_pid()
+    if pid is None:
+        return False
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return True
+    deadline = clock() + wait
+    while clock() < deadline:
+        if running_pid() is None:
+            return True
+        sleep(0.2)
+    # did not stop in time: end its whole session (supervisor, bot and the bot's group)
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    return True
+
+
 def main(argv=None, run=run_once, sleep=time.sleep, clock=time.monotonic):
     argv = sys.argv[1:] if argv is None else argv
+    if "--status" in argv:
+        pid = running_pid()
+        if pid is None:
+            return 1
+        print(pid)
+        return 0
+    if "--stop" in argv:
+        return 0 if stop() else 1
+    if "--detach" in argv and not oscompat.IS_WINDOWS:
+        try:
+            os.setsid()           # no controlling terminal: closing it sends no SIGHUP
+        except OSError:
+            pass                  # already a session leader
     if "--console" in argv and run is run_once:
         run = lambda: run_once(console=True)  # noqa: E731
     if "--console" not in argv and os.path.exists(stop_marker()):
         return 0                      # stopped by the owner: the login task must not restart it
     lock = oscompat.lock_single(os.path.join(log_dir(), "supervisor.lock"))
+    if lock is None and "--detach" in argv:
+        # start.sh polls --status while this starts, and each poll holds the lock for a
+        # moment: try again briefly before deciding that another copy runs
+        for _ in range(20):
+            sleep(0.05)
+            lock = oscompat.lock_single(os.path.join(log_dir(), "supervisor.lock"))
+            if lock is not None:
+                break
     if lock is None:                  # already running (the login task fires every 5 min)
         return 0
-    pid_path = os.path.join(log_dir(), "supervisor.pid")
+    pid_path = _pid_path()
     with open(pid_path, "w", encoding="utf-8") as f:
         f.write(str(os.getpid()))
+    old_handler = None
+    if not oscompat.IS_WINDOWS and "--console" not in argv:
+        old_handler = signal.signal(signal.SIGTERM, _on_sigterm)
     pause = 0
     try:
         while True:
@@ -111,12 +210,16 @@ def main(argv=None, run=run_once, sleep=time.sleep, clock=time.monotonic):
             code = run()
             if "--once" in argv:
                 return code
-            stop, pause = next_pause(code, clock() - started, pause)
-            if stop:
+            if _stopping:
+                return 0
+            done, pause = next_pause(code, clock() - started, pause)
+            if done:
                 return 0
             if pause:
                 sleep(pause)
     finally:
+        if old_handler is not None:
+            signal.signal(signal.SIGTERM, old_handler)
         try:
             os.remove(pid_path)
         except OSError:

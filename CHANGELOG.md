@@ -20,6 +20,11 @@ All notable changes to the open core are listed here. Versions follow
   stdin (Claude, Codex, Cursor with live approvals) or gets a clear "too long for Windows"
   message instead of "CLI not found". Installed outside the user's folder, secrets.env and
   the bot's state get an owner-only ACL and the installer warns about the folder.
+- Linux: `./start.sh daemon | stop | restart | status` work (they were macOS only): with
+  the systemd user service they call `systemctl --user`, without systemd (containers,
+  WSL) they run the bot in the background under `bin/supervise.py`. The systemd unit now
+  works from a folder whose path holds spaces, `%`, `$` or quotes, and `install.sh` no
+  longer fails where `systemctl` exists but no user manager runs. macOS is unchanged.
 - Fixes from the live Windows E2E: the installer works on a fresh Windows (Python could not
   verify Telegram's certificate until Windows downloaded its root); Cursor is found where
   its installer puts it and starts without cmd.exe or PowerShell; a Claude command on
