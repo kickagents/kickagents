@@ -13,6 +13,12 @@ All notable changes to the open core are listed here. Versions follow
 - The LaunchAgent and the systemd unit set `KICKAGENTS_SUPERVISOR` (`restart`, or `once`
   with `TG_AGENT_LAUNCHD_KEEPALIVE=0`), like `bin/supervise.py`: Pro offers "Restart now"
   only when exit 75 really brings the bot back, not under `./start.sh terminal`.
+- Windows: the installer and start.ps1 print commands that work from any new PowerShell
+  window (`powershell -NoProfile -ExecutionPolicy Bypass -File "<folder>\start.ps1" stop`);
+  `.\start.ps1 stop` failed there (wrong folder, scripts disabled by default).
+- Windows: the installer finds Cursor where the bot runs it from
+  (`%LOCALAPPDATA%\cursor-agent\cursor-agent.cmd`), so a Cursor installed in an earlier
+  window (PATH not refreshed yet) no longer ends the install with "No agent CLI found".
 - Linux and Windows (Python before 3.12): a file the agent edited deeper than four folders
   or inside a dot folder (`.github/workflows/ci.yml`) is no longer attached as a "new file"
   after every turn. Without a file birth time, a tool-reported path counts as new only if

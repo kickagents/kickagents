@@ -17,13 +17,16 @@ $StopFile = Join-Path $Logs "stopped"    # supervise.py exits at once while this
 $PyFile = Join-Path $Root ".python-path"
 $Supervisor = Join-Path $Root "bin\supervise.py"
 $TaskName = if ($env:KICKAGENTS_TASK_NAME) { $env:KICKAGENTS_TASK_NAME } else { "kickagents" }
+# What to type in any new PowerShell window: ".\start.ps1" needs this folder and an
+# execution policy that allows scripts (Windows clients default to Restricted).
+$StartCmd = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$Root\start.ps1`""
 
 function Get-Python {
     if (Test-Path -LiteralPath $PyFile) {
         $p = (Get-Content -LiteralPath $PyFile -Raw).Trim()
         if ($p -and (Test-Path -LiteralPath $p)) { return $p }
     }
-    throw "Python not found. Run .\install.ps1 first."
+    throw "Python not found. Run the installer first: powershell -NoProfile -ExecutionPolicy Bypass -File `"$Root\install.ps1`""
 }
 
 function Get-Pythonw {
@@ -92,11 +95,11 @@ function Stop-Bot {
     New-Item -ItemType Directory -Force -Path $Logs | Out-Null
     Set-Content -LiteralPath $StopFile -Value "stopped by start.ps1 stop; start.ps1 start removes this" -Encoding ASCII
     $id = Get-SupervisorPid
-    if (-not $id) { Write-Host "  kickagents is not running (it stays stopped until .\start.ps1 start)."; return }
+    if (-not $id) { Write-Host "  kickagents is not running (it stays stopped until: $StartCmd start)."; return }
     # /T: the bot, its agents and every command they started
     & taskkill.exe /PID $id /T /F | Out-Null
     Remove-Item -LiteralPath $PidFile -ErrorAction SilentlyContinue
-    Write-Host "  kickagents stopped (it stays stopped until .\start.ps1 start)."
+    Write-Host "  kickagents stopped (it stays stopped until: $StartCmd start)."
 }
 
 switch ($Command.ToLower()) {
@@ -105,9 +108,9 @@ switch ($Command.ToLower()) {
     "restart"  { Stop-Bot; Start-Sleep -Seconds 1; Start-Bot }
     "status"   {
         $id = Get-SupervisorPid
-        if ($id) { Write-Host "  kickagents is running (pid $id). Logs: $Logs" }
-        elseif (Test-Path -LiteralPath $StopFile) { Write-Host "  kickagents is stopped (start.ps1 stop). Start it: .\start.ps1 start" }
-        else { Write-Host "  kickagents is not running. Start it: .\start.ps1 start" }
+        if ($id) { Write-Host "  kickagents is running (pid $id). Logs: $Logs"; Write-Host "  Stop it: $StartCmd stop" }
+        elseif (Test-Path -LiteralPath $StopFile) { Write-Host "  kickagents is stopped (start.ps1 stop). Start it: $StartCmd start" }
+        else { Write-Host "  kickagents is not running. Start it: $StartCmd start" }
     }
     "logs"     {
         foreach ($f in @("bot.out.log", "bot.err.log")) {
@@ -127,5 +130,9 @@ switch ($Command.ToLower()) {
         Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
         Write-Host "  Removed the login task. Delete $Root to remove kickagents completely."
     }
-    default    { Get-Content -LiteralPath $PSCommandPath -TotalCount 9 | Select-Object -Skip 1; exit 2 }
+    default    {
+        Get-Content -LiteralPath $PSCommandPath -TotalCount 9 | Select-Object -Skip 1
+        Write-Host "From any PowerShell window: $StartCmd <command>"
+        exit 2
+    }
 }
