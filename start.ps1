@@ -1,7 +1,7 @@
 # kickagents on Windows: start, stop and check the bot (start.sh does this on macOS/Linux).
 #
 #   .\start.ps1 start      start in the background (also runs at every login after install.ps1)
-#   .\start.ps1 stop       stop the bot and everything its agents started
+#   .\start.ps1 stop       stop the bot and everything its agents started (until start)
 #   .\start.ps1 restart    stop, then start
 #   .\start.ps1 status     running or not, and where the logs are
 #   .\start.ps1 logs       show the last lines of the logs
@@ -13,7 +13,10 @@ Set-Location -LiteralPath $PSScriptRoot
 $Root = $PSScriptRoot
 $Logs = Join-Path $Root "logs"
 $PidFile = Join-Path $Logs "supervisor.pid"
+$StopFile = Join-Path $Logs "stopped"    # supervise.py exits at once while this exists
 $PyFile = Join-Path $Root ".python-path"
+$Supervisor = Join-Path $Root "bin\supervise.py"
+$TaskName = if ($env:KICKAGENTS_TASK_NAME) { $env:KICKAGENTS_TASK_NAME } else { "kickagents" }
 
 function Get-Python {
     if (Test-Path -LiteralPath $PyFile) {
@@ -30,31 +33,70 @@ function Get-Pythonw {
     return $py
 }
 
+# The pid in supervisor.pid counts only while that process is still this folder's
+# supervisor: after a crash or a reboot Windows may give the number to any other program,
+# and `stop` must never end someone else's process tree.
+function Test-OurSupervisor([int]$id) {
+    try {
+        $p = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction Stop
+    } catch { return $false }
+    if (-not $p -or -not $p.CommandLine) { return $false }
+    return $p.CommandLine.ToLowerInvariant().Contains($Supervisor.ToLowerInvariant())
+}
+
 function Get-SupervisorPid {
     if (-not (Test-Path -LiteralPath $PidFile)) { return $null }
     $id = (Get-Content -LiteralPath $PidFile -Raw).Trim()
-    if (-not $id) { return $null }
-    $proc = Get-Process -Id ([int]$id) -ErrorAction SilentlyContinue
-    if ($proc) { return [int]$id }
+    $n = 0
+    if (-not $id -or -not [int]::TryParse($id, [ref]$n)) { return $null }
+    if (-not (Get-Process -Id $n -ErrorAction SilentlyContinue)) { return $null }
+    if (Test-OurSupervisor $n) { return $n }
+    return $null
+}
+
+function Get-LoginTask {
+    return Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+}
+
+function Wait-Supervisor([int]$Seconds) {
+    for ($i = 0; $i -lt $Seconds; $i++) {
+        Start-Sleep -Seconds 1
+        $id = Get-SupervisorPid
+        if ($id) { return $id }
+    }
     return $null
 }
 
 function Start-Bot {
+    Remove-Item -LiteralPath $StopFile -ErrorAction SilentlyContinue
     if (Get-SupervisorPid) { Write-Host "  kickagents is already running."; return }
+    # Through the login task when there is one: it runs in the user's own session, so the
+    # bot keeps running after this window (or an SSH session) closes. Without a desktop
+    # login the task cannot run; then start it from here.
+    $task = Get-LoginTask
+    if ($task) {
+        try { Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop } catch { }
+        if (Wait-Supervisor 5) { Write-Host "  kickagents is running in the background (logs: $Logs)."; return }
+    }
     $w = Get-Pythonw
-    Start-Process -FilePath $w -ArgumentList @("`"$Root\bin\supervise.py`"") -WorkingDirectory $Root -WindowStyle Hidden
-    Start-Sleep -Seconds 2
-    if (Get-SupervisorPid) { Write-Host "  kickagents is running in the background (logs: $Logs)." }
+    Start-Process -FilePath $w -ArgumentList @("`"$Supervisor`"") -WorkingDirectory $Root -WindowStyle Hidden
+    if (Wait-Supervisor 3) {
+        Write-Host "  kickagents is running in the background (logs: $Logs)."
+        if ($env:SSH_CONNECTION) { Write-Host "  Started from SSH without a desktop login: it stops when this SSH session closes." }
+    }
     else { Write-Host "  kickagents did not start. See $Logs\bot.err.log"; exit 1 }
 }
 
 function Stop-Bot {
+    # first the marker, so the login task (at login, every 5 minutes) leaves it stopped
+    New-Item -ItemType Directory -Force -Path $Logs | Out-Null
+    Set-Content -LiteralPath $StopFile -Value "stopped by start.ps1 stop; start.ps1 start removes this" -Encoding ASCII
     $id = Get-SupervisorPid
-    if (-not $id) { Write-Host "  kickagents is not running."; return }
+    if (-not $id) { Write-Host "  kickagents is not running (it stays stopped until .\start.ps1 start)."; return }
     # /T: the bot, its agents and every command they started
     & taskkill.exe /PID $id /T /F | Out-Null
     Remove-Item -LiteralPath $PidFile -ErrorAction SilentlyContinue
-    Write-Host "  kickagents stopped."
+    Write-Host "  kickagents stopped (it stays stopped until .\start.ps1 start)."
 }
 
 switch ($Command.ToLower()) {
@@ -64,6 +106,7 @@ switch ($Command.ToLower()) {
     "status"   {
         $id = Get-SupervisorPid
         if ($id) { Write-Host "  kickagents is running (pid $id). Logs: $Logs" }
+        elseif (Test-Path -LiteralPath $StopFile) { Write-Host "  kickagents is stopped (start.ps1 stop). Start it: .\start.ps1 start" }
         else { Write-Host "  kickagents is not running. Start it: .\start.ps1 start" }
     }
     "logs"     {
@@ -77,12 +120,11 @@ switch ($Command.ToLower()) {
     }
     "terminal" {
         $py = Get-Python
-        & $py "$Root\bin\supervise.py" --once --console
+        & $py $Supervisor --once --console
     }
     "uninstall" {
         Stop-Bot
-        $task = if ($env:KICKAGENTS_TASK_NAME) { $env:KICKAGENTS_TASK_NAME } else { "kickagents" }
-        Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
         Write-Host "  Removed the login task. Delete $Root to remove kickagents completely."
     }
     default    { Get-Content -LiteralPath $PSCommandPath -TotalCount 9 | Select-Object -Skip 1; exit 2 }
