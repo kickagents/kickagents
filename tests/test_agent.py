@@ -98,6 +98,41 @@ class StaleFlushTests(unittest.TestCase):
         self.assertEqual(r.tg.sent, ["starting the test suite"])
 
 
+class ButtonTokenTests(unittest.TestCase):
+    """Stop and "Allow and continue" buttons carry random tokens, not the chat generation
+    (it restarts at 0 with the bot and stays the same across runs in one context)."""
+
+    class MarkupTG(FakeTG):
+        def __init__(self):
+            super().__init__()
+            self.markups = []
+
+        def send_markup(self, chat_id, text, markup):
+            self.markups.append(markup)
+
+    def test_each_run_gets_its_own_stop_token(self):
+        st = ChatState(cwd=TMP)
+        r1 = agent.Runner(FakeTG(), cfg(), backends.get("claude"), "p", TMP, None, 1, st)
+        first = st.run_token
+        r2 = agent.Runner(FakeTG(), cfg(), backends.get("claude"), "p", TMP, None, 1, st)
+        self.assertRegex(first, r"^[0-9a-f]{12}$")
+        self.assertNotEqual(first, st.run_token)
+        self.assertEqual((r1.stop_token, r2.stop_token), (first, st.run_token))
+
+    def test_each_offer_gets_its_own_key(self):
+        st = ChatState(cwd=TMP, gen=3)
+        tg = self.MarkupTG()
+        r = agent.Runner(tg, cfg(), backends.get("codex"), "p", TMP, None, 1, st)
+        r.offer_blocked(["rm -rf build"])
+        first = st.blocked_key
+        r.offer_blocked(["rm -rf dist"])
+        self.assertRegex(first, r"^3\.[0-9a-f]{12}$")
+        self.assertNotEqual(first, st.blocked_key)
+        data = [b["callback_data"] for b in tg.markups[-1]["inline_keyboard"][0]]
+        self.assertEqual(data, [f"ab:{st.blocked_key}:y", f"ab:{st.blocked_key}:n"])
+        self.assertLess(len(data[0].encode()), 64)
+
+
 class BackgroundDoesNotBlockTests(unittest.TestCase):
     def test_result_delivered_without_waiting_for_lingering_child(self):
         tg = FakeTG()

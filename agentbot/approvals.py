@@ -29,6 +29,7 @@ from . import oscompat
 BROKER = None                     # the app's broker (set by App.run); None in unit tests
 REMIND_AFTER_SEC = 120
 PREVIEW_CHARS = 700
+REQUEST_ID_BYTES = 6              # `ap:<12 hex>:y`: unique across restarts, far below 64 bytes
 
 
 # Like Claude Code: a rule names one program (`Bash: git push`), and a chained command
@@ -214,7 +215,6 @@ class ApprovalBroker:
         self.runs = {}                # key -> Run
         self.requests = {}            # id -> Request (pending only)
         self.rules = {}               # (chat_id, cwd) -> set of rules
-        self.counter = 0
         self.dir = tempfile.mkdtemp(prefix="kickagents-")
         oscompat.make_private(self.dir, 0o700)
         self.path = os.path.join(self.dir, "approve.sock")
@@ -300,8 +300,7 @@ class ApprovalBroker:
             req = Request(None, run, tool, tool_input)
             if req.rules and all(covered(r, rules) for r in req.rules):
                 return True, ""
-            self.counter += 1
-            req.id = str(self.counter)
+            req.id = self._new_id()
             self.requests[req.id] = req
         self._send_card(req)
         self._set_waiting(run, True)
@@ -319,6 +318,14 @@ class ApprovalBroker:
                 break
         self._set_waiting(run, bool(self.pending_for(run.chat_id)))
         return req.allow, req.reason
+
+    def _new_id(self):
+        """A random id for the `ap:<id>:...` buttons (called under the lock). A counter would
+        restart at 1 with the bot, so an old card's button could answer a new request."""
+        while True:
+            rid = secrets.token_hex(REQUEST_ID_BYTES)
+            if rid not in self.requests:
+                return rid
 
     def _send_card(self, req):
         run = req.run

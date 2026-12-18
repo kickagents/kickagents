@@ -6,6 +6,10 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+- An old button no longer acts on a newer request: Allow/Deny on an approval card, Stop on a
+  progress card and "Allow and continue" carry a random id instead of a counter that
+  restarted with the bot or stayed the same from one run to the next. A stale tap is
+  answered "already answered", "already ended" or "expired" and changes nothing.
 - Fixes from the live Windows E2E: the installer works on a fresh Windows (Python could not
   verify Telegram's certificate until Windows downloaded its root); Cursor is found where
   its installer puts it and starts without cmd.exe or PowerShell; a Claude command on
