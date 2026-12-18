@@ -157,13 +157,7 @@ def stop(wait=STOP_WAIT_SEC, sleep=time.sleep, clock=time.monotonic):
             return True
         sleep(0.2)
     # did not stop in time: end its whole session (supervisor, bot and the bot's group)
-    try:
-        os.killpg(pid, signal.SIGKILL)
-    except OSError:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except OSError:
-            pass
+    oscompat.kill_session(pid)
     return True
 
 
@@ -177,11 +171,8 @@ def main(argv=None, run=run_once, sleep=time.sleep, clock=time.monotonic):
         return 0
     if "--stop" in argv:
         return 0 if stop() else 1
-    if "--detach" in argv and not oscompat.IS_WINDOWS:
-        try:
-            os.setsid()           # no controlling terminal: closing it sends no SIGHUP
-        except OSError:
-            pass                  # already a session leader
+    if "--detach" in argv:
+        oscompat.detach_session()     # closing the terminal must not end it
     if "--console" in argv and run is run_once:
         run = lambda: run_once(console=True)  # noqa: E731
     if "--console" not in argv and os.path.exists(stop_marker()):
@@ -201,8 +192,8 @@ def main(argv=None, run=run_once, sleep=time.sleep, clock=time.monotonic):
     with open(pid_path, "w", encoding="utf-8") as f:
         f.write(str(os.getpid()))
     old_handler = None
-    if not oscompat.IS_WINDOWS and "--console" not in argv:
-        old_handler = signal.signal(signal.SIGTERM, _on_sigterm)
+    if "--console" not in argv:
+        old_handler = oscompat.on_terminate(_on_sigterm)
     pause = 0
     try:
         while True:
