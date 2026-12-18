@@ -246,12 +246,99 @@ def connect(address, timeout=None):
 # -- files --------------------------------------------------------------------------------
 
 def make_private(path, mode=0o600):
-    """Owner-only access. On Windows chmod only sets read-only, so it is skipped: files
-    under the user's profile (%USERPROFILE%, %LOCALAPPDATA%) are private to that user by
-    default."""
+    """Owner-only access. macOS/Linux: chmod. On Windows chmod only sets read-only, so the
+    file (or folder) gets an owner-only ACL instead: this user and SYSTEM, nothing
+    inherited. Under the user's profile (%USERPROFILE%) that is already the default and
+    nothing is run; a manual install elsewhere (C:\\kickagents) would otherwise let other
+    local users read secrets.env. Never raises on Windows: a failure is logged."""
     if IS_WINDOWS:
+        if not _in_profile(path):
+            _private_acl(path)
         return
     os.chmod(path, mode)
+
+
+_SYSTEM_SID = "*S-1-5-18"
+_USER = []                                    # cached "*<SID>" or "DOMAIN\\user"
+
+
+def _in_profile(path):
+    profile = os.environ.get("USERPROFILE", "")
+    if not profile:
+        return False
+    try:
+        p = os.path.normcase(os.path.abspath(path))
+        base = os.path.normcase(os.path.abspath(profile)).rstrip("\\/")
+    except (OSError, ValueError):
+        return False
+    return p.startswith(base + os.sep) or p.startswith(base + "/")
+
+
+def _current_user():
+    """The account to grant, as `*<SID>` (independent of the system language), from
+    `whoami /user`; else DOMAIN\\user from the environment; else None."""
+    if _USER:
+        return _USER[0]
+    who = None
+    try:
+        out = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True,
+                             text=True, timeout=10, **run_kwargs()).stdout
+        m = re.search(r'"(S-1-[0-9-]+)"', out or "")
+        if m:
+            who = "*" + m.group(1)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if who is None:
+        name = os.environ.get("USERNAME", "")
+        domain = os.environ.get("USERDOMAIN", "")
+        if name:
+            who = f"{domain}\\{name}" if domain else name
+    if who:
+        _USER.append(who)
+    return who
+
+
+def _private_acl(path):
+    """icacls: drop inherited entries, full control for this user and SYSTEM only."""
+    try:
+        user = _current_user()
+        if not user:
+            raise OSError("cannot tell the current user")
+        inherit = "(OI)(CI)" if os.path.isdir(path) else ""
+        r = subprocess.run(["icacls", path, "/inheritance:r",
+                            "/grant:r", f"{user}:{inherit}(F)", f"{_SYSTEM_SID}:{inherit}(F)"],
+                           capture_output=True, text=True, timeout=15, **run_kwargs())
+        if r.returncode != 0:
+            raise OSError((r.stderr or r.stdout or "").strip() or f"exit {r.returncode}")
+        return True
+    except Exception as e:  # noqa: BLE001 - never stop the bot over this
+        try:
+            sys.stderr.write(f"kickagents: could not make {path} private (icacls): {e}\n")
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+
+# -- the Windows command line --------------------------------------------------------------
+
+# CreateProcess takes at most 32767 characters of command line. A longer one fails with
+# "The filename or extension is too long" (WinError 206), which Python raises as
+# FileNotFoundError: it read as "CLI not found". A little room is kept.
+CMDLINE_LIMIT = 32000
+
+
+def cmdline_length(argv):
+    """Length of the command line Windows builds from argv (quoting included)."""
+    return len(subprocess.list2cmdline([str(a) for a in argv]))
+
+
+def cmdline_too_long(argv):
+    """On Windows: the command line length when it is over CMDLINE_LIMIT, else 0.
+    Elsewhere always 0 (argv is passed as is, the limits are far higher)."""
+    if not IS_WINDOWS:
+        return 0
+    n = cmdline_length(argv)
+    return n if n > CMDLINE_LIMIT else 0
 
 
 # -- one copy only -------------------------------------------------------------------------

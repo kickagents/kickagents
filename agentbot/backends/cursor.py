@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 from .. import oscompat, render
-from .base import Backend, _cmd_block, _note_paths, _emit_tool, _short_input, is_auth_error, _usage_input_tokens, _window_from_name, _split_model_effort
+from .base import Backend, _cmd_block, _note_paths, _emit_tool, _short_input, is_auth_error, _usage_input_tokens, _window_from_name, _split_model_effort, bridge_stdin_argv
 
 
 BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
@@ -108,6 +108,10 @@ class CursorBackend(Backend):
         if session:
             argv += ["--resume", session]
         return argv
+
+    def stdin_argv(self, argv, prompt):
+        """Only the ACP bridge (`--prompt-stdin`); `cursor-agent -p` needs its argument."""
+        return bridge_stdin_argv(argv, prompt) if BRIDGE in argv else None
 
     @staticmethod
     def approval_argv(argv, socket_path, key):

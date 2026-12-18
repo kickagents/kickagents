@@ -61,6 +61,15 @@ if ($me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -and $e
     exit 1
 }
 Say-Bold "1/4 Checking the machine"
+# Files under the user's profile are private to this user. Anywhere else (C:\kickagents)
+# other local users may read secrets.env (the bot token) or change the code the bot runs.
+$profileDir = [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\') + '\'
+if (-not ([IO.Path]::GetFullPath($Root) + '\').StartsWith($profileDir, [StringComparison]::OrdinalIgnoreCase)) {
+    Say-Warn "kickagents is outside your user folder ($Root)."
+    Write-Host "    Other users of this computer may be able to read its secrets.env or change its code."
+    Write-Host "    Move it under $env:USERPROFILE, or make the folder yours only:"
+    Write-Host "      icacls `"$Root`" /inheritance:r /grant:r `"${env:USERNAME}:(OI)(CI)F`" `"*S-1-5-18:(OI)(CI)F`""
+}
 $script:Py = Find-Python
 if (-not $script:Py) {
     Say-Fail "Python 3.8+ not found."

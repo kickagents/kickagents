@@ -9,7 +9,7 @@ the approvals Unix socket (the same protocol as bin/approval_mcp.py) and prints 
 as Cursor `stream-json` lines, so the bot's Cursor adapter reads it unchanged.
 
 Usage:
-  acp_bridge.py --cwd DIR --prompt TEXT [--resume SID] [--model M] [--auto-allow]
+  acp_bridge.py --cwd DIR (--prompt TEXT | --prompt-stdin) [--resume SID] [--model M] [--auto-allow]
                 [--restore-file PATH]
                 [--approval-socket PATH --approval-key KEY] -- cursor-agent acp
 
@@ -531,6 +531,12 @@ def clear_restore(path):
             pass
 
 
+def read_stdin_prompt(stream=None):
+    """The prompt as UTF-8 bytes on stdin (the bot writes it so on every system)."""
+    stream = sys.stdin.buffer if stream is None else stream
+    return stream.read().decode("utf-8", "replace")
+
+
 def parse(argv):
     if "--" in argv:
         i = argv.index("--")
@@ -540,6 +546,7 @@ def parse(argv):
     ap = argparse.ArgumentParser(prog="acp_bridge")
     ap.add_argument("--cwd", default="")
     ap.add_argument("--prompt", default=None)
+    ap.add_argument("--prompt-stdin", action="store_true")   # Windows: too long for argv
     ap.add_argument("--resume", default="")
     ap.add_argument("--model", default="")
     ap.add_argument("--restore-file", default="")
@@ -547,7 +554,9 @@ def parse(argv):
     ap.add_argument("--approval-socket", default="")
     ap.add_argument("--approval-key", default="")
     args = ap.parse_args(own)
-    if args.prompt is None:
+    if args.prompt_stdin:
+        args.prompt = read_stdin_prompt()
+    elif args.prompt is None:
         args.prompt = os.environ.get("KICKAGENTS_PROMPT", "")
     return args, agent or ["cursor-agent", "acp"]
 

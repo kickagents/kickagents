@@ -11,6 +11,8 @@ import os
 import re
 import tempfile
 
+from . import oscompat
+
 _LINE = re.compile(r'^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$')
 
 
@@ -74,7 +76,7 @@ def set_vars(path, values):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write("\n".join(out) + "\n")
-        os.chmod(tmp, 0o600)
+        oscompat.make_private(tmp, 0o600)       # Windows outside the profile: an ACL
         os.replace(tmp, path)
     except BaseException:
         try:

@@ -169,6 +169,15 @@ def _split_model_effort(model):
     return (base, match.group(1).lower()) if base else (text, "")
 
 
+def bridge_stdin_argv(argv, prompt):
+    """bin/acp_bridge.py and bin/codex_bridge.py: `--prompt TEXT` -> `--prompt-stdin`."""
+    end = argv.index("--") if "--" in argv else len(argv)
+    for i in range(end - 1):
+        if argv[i] == "--prompt" and argv[i + 1] == prompt:
+            return argv[:i] + ["--prompt-stdin"] + argv[i + 2:]
+    return None
+
+
 # --------------------------------------------------------------------------- #
 # Base interface
 # --------------------------------------------------------------------------- #
@@ -179,6 +188,12 @@ class Backend:
 
     def build_argv(self, cfg, prompt, cwd, session, st):
         raise NotImplementedError
+
+    def stdin_argv(self, argv, prompt):
+        """The same run with `prompt` read from stdin instead of argv, or None when this
+        CLI cannot take it there. Only used on Windows when the command line would be
+        longer than CreateProcess allows (oscompat.CMDLINE_LIMIT)."""
+        return None
 
     def bin(self, cfg):
         raise NotImplementedError

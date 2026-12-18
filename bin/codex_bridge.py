@@ -17,7 +17,7 @@ rollout lands in ~/.codex/sessions like `codex exec` (checked with codex-cli 0.1
 `--resume` works for sessions made either way.
 
 Usage:
-  codex_bridge.py --cwd DIR --prompt TEXT [--resume ID] [--model M] [--effort E]
+  codex_bridge.py --cwd DIR (--prompt TEXT | --prompt-stdin) [--resume ID] [--model M] [--effort E]
                   [--auto-allow] [--approval-socket PATH --approval-key KEY]
                   -- codex app-server
 
@@ -369,6 +369,12 @@ def is_auth(resp):
                                    "auth token", "access token"))
 
 
+def read_stdin_prompt(stream=None):
+    """The prompt as UTF-8 bytes on stdin (the bot writes it so on every system)."""
+    stream = sys.stdin.buffer if stream is None else stream
+    return stream.read().decode("utf-8", "replace")
+
+
 def parse(argv):
     if "--" in argv:
         i = argv.index("--")
@@ -378,6 +384,7 @@ def parse(argv):
     ap = argparse.ArgumentParser(prog="codex_bridge")
     ap.add_argument("--cwd", default="")
     ap.add_argument("--prompt", default=None)
+    ap.add_argument("--prompt-stdin", action="store_true")   # Windows: too long for argv
     ap.add_argument("--resume", default="")
     ap.add_argument("--model", default="")
     ap.add_argument("--effort", default="")
@@ -385,7 +392,9 @@ def parse(argv):
     ap.add_argument("--approval-socket", default="")
     ap.add_argument("--approval-key", default="")
     args = ap.parse_args(own)
-    if args.prompt is None:
+    if args.prompt_stdin:
+        args.prompt = read_stdin_prompt()
+    elif args.prompt is None:
         args.prompt = os.environ.get("KICKAGENTS_PROMPT", "")
     return args, agent or ["codex", "app-server"]
 

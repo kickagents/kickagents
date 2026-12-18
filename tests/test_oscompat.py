@@ -130,9 +130,14 @@ class WindowsProcessTests(unittest.TestCase):
             self.assertIsNone(oscompat.track(object()))
 
     def test_private_files_skip_chmod_on_windows(self):
-        with mock.patch.object(oscompat, "IS_WINDOWS", True), mock.patch("os.chmod") as chmod:
+        # chmod only sets read-only there; outside the profile an ACL is set instead
+        # (tests/test_windows_hardening.py)
+        with mock.patch.object(oscompat, "IS_WINDOWS", True), mock.patch("os.chmod") as chmod, \
+                mock.patch.object(oscompat, "_private_acl") as acl, \
+                mock.patch.dict(os.environ, {"USERPROFILE": os.path.abspath(".")}):
             oscompat.make_private("x")
         chmod.assert_not_called()
+        acl.assert_not_called()
 
 
 class ChannelTests(unittest.TestCase):

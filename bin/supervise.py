@@ -8,7 +8,10 @@ What launchd's KeepAlive and start.sh do on macOS, in plain Python:
   after a short pause when it crashed, never after a clean exit 0 (Quit, `start.ps1 stop`);
 - writes the bot's output to logs/bot.out.log and logs/bot.err.log;
 - keeps its own pid in logs/supervisor.pid so start.ps1 can stop it;
-- runs once: a second copy exits at once (logs/supervisor.lock).
+- runs once: a second copy exits at once (logs/supervisor.lock);
+- stays stopped after `start.ps1 stop`: that writes logs/stopped, and while it exists the
+  scheduled task's runs (at login, every 5 minutes) exit at once; `start.ps1 start`
+  removes it. The console run (`start.ps1 terminal`, --console) ignores it.
 
 Windows runs it with pythonw.exe (no console window) from a per-user scheduled task that
 install.ps1 registers: at login and every 5 minutes, so it comes back if it ever dies. Usage: pythonw bin/supervise.py [--once] [--console]
@@ -36,6 +39,11 @@ def log_dir():
     d = os.path.join(ROOT, "logs")
     os.makedirs(d, exist_ok=True)
     return d
+
+
+def stop_marker():
+    """logs/stopped: written by `start.ps1 stop`, removed by `start.ps1 start`."""
+    return os.path.join(log_dir(), "stopped")
 
 
 def bot_env(base=None):
@@ -88,6 +96,8 @@ def main(argv=None, run=run_once, sleep=time.sleep, clock=time.monotonic):
     argv = sys.argv[1:] if argv is None else argv
     if "--console" in argv and run is run_once:
         run = lambda: run_once(console=True)  # noqa: E731
+    if "--console" not in argv and os.path.exists(stop_marker()):
+        return 0                      # stopped by the owner: the login task must not restart it
     lock = oscompat.lock_single(os.path.join(log_dir(), "supervisor.lock"))
     if lock is None:                  # already running (the login task fires every 5 min)
         return 0
