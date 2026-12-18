@@ -44,6 +44,10 @@ sys.exit(code if cmd == "bot-username" else 0)
 
 FAKE_SYSTEMCTL = r'''#!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG"
+if [[ "$*" == *show-environment* ]]; then
+  [[ "${FAKE_NO_USER_BUS:-0}" == "1" ]] && exit 1
+  exit 0
+fi
 if [[ "$*" == *is-active* ]]; then
   [[ "${FAKE_ACTIVE:-0}" == "1" ]] && exit 0
   exit 3
@@ -68,12 +72,45 @@ def _exe(path, text):
     os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
+def systemd_exec_argv(value):
+    """ExecStart= as systemd reads it (systemd.service "Command lines"): `%%` is a literal
+    `%`, words split on spaces, double quotes group, `\\` and `\"` escape, `$$` is `$`."""
+    value = value.replace("%%", "\0")
+    no_lone_percent = "%" not in value
+    words, cur, quoted, i, in_word = [], "", False, 0, False
+    while i < len(value):
+        c = value[i]
+        if c == "\\" and i + 1 < len(value):
+            cur += value[i + 1]
+            i += 2
+            in_word = True
+            continue
+        if c == '"':
+            quoted = not quoted
+            in_word = True
+        elif c == " " and not quoted:
+            if in_word:
+                words.append(cur)
+            cur, in_word = "", False
+        else:
+            cur += c
+            in_word = True
+        i += 1
+    if in_word:
+        words.append(cur)
+    assert no_lone_percent and not quoted, value
+    return [w.replace("$$", "\1").replace("$", "\2").replace("\1", "$")
+            .replace("\0", "%") for w in words]
+
+
 @unittest.skipIf(sys.platform.startswith("win") or not shutil.which("bash"), "needs bash")
 class InstallScriptTests(unittest.TestCase):
+    APP_NAME = "app"
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         d = self.tmp.name
-        self.app = os.path.join(d, "app")
+        self.app = os.path.join(d, self.APP_NAME)
         os.makedirs(os.path.join(self.app, "bin"))
         os.makedirs(os.path.join(self.app, "templates"))
         shutil.copy(os.path.join(ROOT, "install.sh"), self.app)
@@ -98,7 +135,7 @@ class InstallScriptTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_install(self, env_vars=None, codes=(), stdin="", uname="Linux", active=False,
-                    loaded=False, args=("--no-brand",), app=False):
+                    loaded=False, args=("--no-brand",), app=False, user_bus=True):
         with open(self.state, "w") as f:
             json.dump({"env": dict(env_vars or {}), "codes": list(codes), "checked": []}, f)
         if loaded:
@@ -107,7 +144,8 @@ class InstallScriptTests(unittest.TestCase):
         env.update(PATH=self.fakebin + os.pathsep + os.environ.get("PATH", ""),
                    HOME=self.home, STUB_STATE=self.state, FAKE_LOG=self.log,
                    FAKE_UNAME=uname, FAKE_ACTIVE="1" if active else "0",
-                   FAKE_LOADED=self.loaded, KICKAGENTS_APP="1" if app else "0")
+                   FAKE_LOADED=self.loaded, KICKAGENTS_APP="1" if app else "0",
+                   FAKE_NO_USER_BUS="0" if user_bus else "1")
         r = subprocess.run(["bash", os.path.join(self.app, "install.sh")] + list(args),
                            input=stdin, capture_output=True, text=True, env=env, timeout=60)
         with open(self.state) as f:
@@ -199,6 +237,31 @@ class InstallScriptTests(unittest.TestCase):
                         calls.index("--user restart kickagents.service"))
         self.assertIn("Restarted the systemd user service", r.stdout)
 
+    def read_unit(self):
+        unit = os.path.join(self.home, ".config", "systemd", "user", "kickagents.service")
+        with open(unit) as f:
+            lines = f.read().splitlines()
+        return {l.split("=", 1)[0]: l.split("=", 1)[1] for l in lines if "=" in l}
+
+    def test_systemd_unit_paths(self):
+        r, _, _ = self.run_install({"TG_BOT_TOKEN": TOKEN, "TG_ALLOWED_USER_IDS": "7"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        unit = self.read_unit()
+        app = os.path.realpath(self.app)
+        self.assertEqual(unit["WorkingDirectory"].replace("%%", "%"), app)
+        self.assertEqual(systemd_exec_argv(unit["ExecStart"]),
+                         ["/bin/bash", app + "/start.sh", "terminal"])
+
+    def test_no_user_systemd_falls_back_to_start_sh(self):
+        # containers and WSL: systemctl is there, but no user manager answers
+        r, _, calls = self.run_install({"TG_BOT_TOKEN": TOKEN, "TG_ALLOWED_USER_IDS": "7"},
+                                       user_bus=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(calls, ["--user show-environment"])
+        self.assertIn("./start.sh daemon", r.stdout)
+        self.assertFalse(os.path.exists(
+            os.path.join(self.home, ".config", "systemd", "user", "kickagents.service")))
+
     # --- macOS: launchd --------------------------------------------------------------
 
     def _launchctl(self, calls):
@@ -251,7 +314,23 @@ class InstallScriptTests(unittest.TestCase):
         self.assertIn("Could not build the kickagents app", r.stdout)
         self.assertIn("Running in the background", r.stdout)
 
+    def test_launchd_never_asks_systemd(self):
+        r, _, calls = self.run_install({"TG_BOT_TOKEN": TOKEN, "TG_ALLOWED_USER_IDS": "7"},
+                                       uname="Darwin")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse([c for c in calls if c.startswith("--user")], calls)
 
+
+class InstallScriptOddPathTests(InstallScriptTests):
+    """The same install from a folder whose name systemd would misread unescaped: spaces,
+    its `%` specifiers, `$` variables, quotes and a backslash."""
+    APP_NAME = 'my kick agents 100% $HOME "q" \\x'
+
+    def test_systemd_unit_paths(self):
+        super().test_systemd_unit_paths()
+        unit = self.read_unit()
+        self.assertIn(" 100%% $HOME ", unit["WorkingDirectory"])
+        self.assertIn(' 100%% $$HOME \\"q\\" \\\\x/start.sh" terminal', unit["ExecStart"])
 
 
 class WindowsInstallerTextTests(unittest.TestCase):
