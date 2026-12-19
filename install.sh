@@ -56,8 +56,8 @@ if ! command -v python3 >/dev/null 2>&1; then
   fi
   exit 1
 fi
-if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)'; then
-  fail "Python 3.8+ is required, found $(python3 -V 2>&1)."
+if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)'; then
+  fail "Python 3.9+ is required, found $(python3 -V 2>&1)."
   exit 1
 fi
 ok "$(python3 -V 2>&1)"

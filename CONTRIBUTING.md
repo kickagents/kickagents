@@ -64,7 +64,7 @@ over mocks.
 
 - **Standard library only.** No pip dependencies, ever. Networking is `urllib`, JSON is
   `json`, concurrency is `threading`.
-- **Python 3.8+.** Use `from __future__ import annotations` for `str | None` hints; no
+- **Python 3.9+.** Use `from __future__ import annotations` for `str | None` hints; no
   3.10+ only syntax at runtime.
 - **English only** in code, comments, log lines and user-facing strings.
 - **No secrets** in code, tests, logs or issues. `secrets.env` and `*.state.json` are
@@ -92,7 +92,7 @@ over mocks.
 ## Pull request checklist
 
 - `python3 -m unittest discover -s tests` is green, with new tests for your change.
-- Standard library only, English only, Python 3.8+ compatible, no secrets.
+- Standard library only, English only, Python 3.9+ compatible, no secrets.
 - README and `templates/secrets.env.example` updated if you added config or commands.
 - No Pro feature code in the core.
 

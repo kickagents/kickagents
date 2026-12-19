@@ -5,7 +5,7 @@
 ## Checklist
 
 - [ ] `python3 -m unittest discover -s tests` is green, with new tests for this change.
-- [ ] Standard library only; English only; Python 3.8+ compatible.
+- [ ] Standard library only; English only; Python 3.9+ compatible.
 - [ ] No secrets, tokens or personal data in code, tests or this description.
 - [ ] README / `templates/secrets.env.example` updated if config or commands changed.
 - [ ] No Pro feature code in the core.
