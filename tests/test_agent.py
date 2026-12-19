@@ -308,6 +308,44 @@ class NoStartBackend(backends.Backend):
         pass
 
 
+QUICK_SCRIPT = ("import sys\n"
+                "sys.stdout.write('{\"type\": \"result\", \"result\": \"done\"}\\n')\n")
+
+
+class RunJournalTests(unittest.TestCase):
+    """The restart journal learns the live card and the agent's pid while the run goes on,
+    so a restart can name the run and remove its dead Stop button."""
+
+    def test_card_and_pid_reach_the_journal(self):
+        tg, st, notes = CardTG(), ChatState(cwd=TMP), []
+        st.journal = lambda **kw: notes.append(kw)
+        b = NoStartBackend([sys.executable, "-c", QUICK_SCRIPT])
+        b.handle_event = lambda o, sink: (setattr(sink, "result", o),
+                                          setattr(sink, "answer", o.get("result")))
+        _sid, err = agent.run_stream(tg, cfg(), b, "hi", TMP, None, 1, st)
+        self.assertIsNone(err)
+        self.assertEqual(notes[0], {"card": 1})            # sent before the CLI starts
+        self.assertIsInstance(notes[1]["pid"], int)
+
+    def test_a_failing_journal_never_fails_the_run(self):
+        tg, st = CardTG(), ChatState(cwd=TMP)
+
+        def broken(**kw):
+            raise RuntimeError("disk gone")
+        st.journal = broken
+        b = NoStartBackend([sys.executable, "-c", QUICK_SCRIPT])
+        b.handle_event = lambda o, sink: (setattr(sink, "result", o),
+                                          setattr(sink, "answer", o.get("result")))
+        with mock.patch("sys.stderr"):
+            _sid, err = agent.run_stream(tg, cfg(), b, "hi", TMP, None, 1, st)
+        self.assertIsNone(err)
+
+    def test_no_journal_is_fine(self):
+        r = agent.Runner(CardTG(), cfg(), backends.get("claude"), "p", TMP, None, 1,
+                         ChatState(cwd=TMP))
+        r.journal(pid=5)                                   # st.journal is None: nothing
+
+
 class CliCannotStartTests(unittest.TestCase):
     """N2: a CLI that never starts ends the card with the error and no Stop button."""
 

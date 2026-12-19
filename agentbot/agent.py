@@ -196,6 +196,17 @@ class Runner:
             self.card = progress.ProgressCard(
                 tg, chat_id, f"{label} · {where}" if where else label,
                 f"r:stop:{self.stop_token}", cfg.stream_flush_sec or 2.5)
+            self.card.on_live = lambda mid: self.journal(card=mid)
+
+    def journal(self, **fields):
+        """Tell the restart journal (persist.py) the live card or the agent's pid, so a
+        bot restart mid-run can name the run and remove its dead Stop button."""
+        note = getattr(self.st, "journal", None)
+        if callable(note):
+            try:
+                note(**fields)
+            except Exception as e:  # noqa: BLE001 - never fail a run over this
+                print(f"[warn] run journal: {e}", file=sys.stderr)
 
     # -- override points (free edition behaviour) --
     def wait_background(self):
@@ -511,6 +522,7 @@ class Runner:
             return session, err
         p = self.p
         oscompat.track(p)                       # Windows: the run's Job Object
+        self.journal(pid=getattr(p, "pid", None))
         if stdin_text is not None:              # Windows: a prompt too long for argv
             threading.Thread(target=feed_stdin, args=(p, stdin_text), daemon=True).start()
         st.proc = p

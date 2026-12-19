@@ -315,7 +315,8 @@ class IntakeMixin:
             if not st.running:                 # direct call (Pro auto-continue), not claimed
                 st.cancelled = False
             st.running = True
-        self.persist.inflight_set(chat_id, text)
+        self.persist.inflight_set(chat_id, text, backend=backend.name, cwd=cwd)
+        st.journal = lambda **fields: self.persist.inflight_update(chat_id, **fields)
         if getattr(self.cfg, "progress", "card") != "card":      # the card says it instead
             self.tg.send(chat_id, f"🤔 thinking… ({st.backend}; streaming; /cancel to stop)")
         threading.Thread(target=self._work,
@@ -351,4 +352,5 @@ class IntakeMixin:
             st.proc = None
             st.running = False
             st.cancelled = False
+            st.journal = None
             self.persist.inflight_clear(chat_id)

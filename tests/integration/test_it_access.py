@@ -117,8 +117,12 @@ class Resilience(BotTestCase):
         self.activate("claude")
         self.say("[[scenario:slow]] p-interrupted")
         self.tg.wait_for(lambda: self.calls("p-interrupted"), 10, "slow agent start")
+        self.tg.wait_for(lambda: self.tg.find_button(self.uid, "r:stop:"), 10, "the live card")
         self.bot.restart()
-        self.expect("bot restarted while your request was running")
+        self.expect("The bot restarted while Claude was working in proj")
+        self.expect("The agent may still finish, but its answer will not come here.")
+        # the old card's Stop button belonged to the dead bot process: it is gone
+        self.assertFalse(self.tg.find_button(self.uid, "r:stop:"))
 
     def test_telegram_5xx_and_429_are_retried(self):
         self.activate("claude")

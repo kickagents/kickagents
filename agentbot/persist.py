@@ -2,12 +2,14 @@
 
 Survives restarts (e.g. launchd KeepAlive killing the process mid-request): chat
 context (cwd/backend/session/models) is restored, and any request that was running
-when the process died is reported to the user on startup instead of vanishing.
+when the process died is reported to the user on startup instead of vanishing (with the
+agent, the folder and the live card, so the dead Stop button can be removed).
 """
 
 import json
 import os
 import threading
+import time
 
 from . import oscompat
 
@@ -17,6 +19,10 @@ _FIELDS = ("cwd", "backend", "session", "active",
            "pending_continue",             # armed auto-continue survives a restart
            "setup_prompted",              # no repeated setup prompt after each restart
            "keyboard")                    # the quick-button layout already sent
+
+# in-flight journal: fields added while the run goes on; entries older than this are stale
+_INFLIGHT_LATE = ("card", "pid")
+INFLIGHT_MAX_AGE_SEC = 24 * 3600
 
 
 class Persist:
@@ -69,9 +75,27 @@ class Persist:
             st.running = False
             st.cancelled = False
 
-    def inflight_set(self, chat_id, prompt):
+    def inflight_set(self, chat_id, prompt, backend="", cwd=""):
+        """A run started: remember enough to tell the owner about it after a restart."""
         with self._lock:
-            self.data["inflight"][str(chat_id)] = prompt[:200]
+            self.data["inflight"][str(chat_id)] = {
+                "prompt": str(prompt)[:200], "backend": str(backend or ""),
+                "cwd": str(cwd or ""), "started": time.time()}
+            self._write()
+
+    def inflight_update(self, chat_id, **fields):
+        """Add what is known later (the live card's message id `card`, the agent's `pid`)
+        to the running entry. Nothing happens when the run already ended."""
+        fields = {k: v for k, v in fields.items() if k in _INFLIGHT_LATE and _positive_int(v)}
+        if not fields:
+            return
+        with self._lock:
+            entry = self.data["inflight"].get(str(chat_id))
+            if not isinstance(entry, dict):
+                return
+            if all(entry.get(k) == v for k, v in fields.items()):
+                return
+            entry.update(fields)
             self._write()
 
     def inflight_clear(self, chat_id):
@@ -79,16 +103,47 @@ class Persist:
             if self.data["inflight"].pop(str(chat_id), None) is not None:
                 self._write()
 
-    def pop_pending(self):
+    def pop_pending(self, max_age=INFLIGHT_MAX_AGE_SEC, now=None):
+        """The runs that were still going when the bot stopped, as dicts (chat_id, prompt,
+        backend, cwd, started, card, pid; unknown ones empty), and forget them. Entries
+        older than `max_age` and damaged ones are dropped silently. An entry from an older
+        version (just the prompt text) is kept with the rest unknown."""
         with self._lock:
             pending = list(self.data.get("inflight", {}).items())
             if pending:
                 self.data["inflight"] = {}
                 self._write()
+        now = time.time() if now is None else now
         out = []
-        for c, p in pending:
+        for c, entry in pending:
             try:
-                out.append((int(c), str(p)))
-            except (ValueError, TypeError):
-                continue                          # a damaged journal entry: drop it
+                item = _pending_entry(int(c), entry, now, max_age)
+            except (ValueError, TypeError, OverflowError):
+                item = None                       # a damaged journal entry: drop it
+            if item is not None:
+                out.append(item)
         return out
+
+
+def _pending_entry(chat_id, entry, now, max_age):
+    if isinstance(entry, str):                    # older versions: the prompt only
+        entry = {"prompt": entry}
+    if not isinstance(entry, dict):
+        return None
+    started = entry.get("started")
+    if started is not None:
+        started = float(started)
+        if not now - max_age <= started <= now + 60:
+            return None                           # too old (or a clock far off): skip
+    item = {"chat_id": chat_id, "started": started}
+    for key in ("prompt", "backend", "cwd"):
+        value = entry.get(key)
+        item[key] = value if isinstance(value, str) else ""
+    for key in _INFLIGHT_LATE:
+        value = entry.get(key)
+        item[key] = value if _positive_int(value) else None
+    return item
+
+
+def _positive_int(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0

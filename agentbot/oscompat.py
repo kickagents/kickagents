@@ -5,7 +5,8 @@ exactly what the code did before (process groups, `ps`, Unix sockets, chmod); Wi
 its own branch:
 
 - starting an agent: its own process group, no console window;
-- Stop: `taskkill /T /F` ends the agent and everything it started;
+- Stop: the run's Job Object (else `taskkill /T /F`) ends the agent and everything it
+  started; a bot crash or restart leaves the agents running, as on macOS and Linux;
 - the approvals channel: Unix socket, or on Windows 127.0.0.1 TCP (every request still
   carries the run's random key);
 - npm shims (`codex.cmd`): run `node <script>` directly, never through cmd.exe, so a task
@@ -67,13 +68,12 @@ def descendants(pid):
     return found
 
 
-# Windows: each agent run gets a Job Object with "kill on job close". Everything the agent
-# starts stays in the job (no breakaway), so Stop ends the whole tree even when a parent
-# already exited (taskkill /T misses those), and if the bot itself dies Windows closes the
-# job and ends the agents with it. taskkill stays as the fallback.
+# Windows: each agent run gets a Job Object. Everything the agent starts stays in the job
+# (no breakaway), so Stop ends the whole tree even when a parent already exited (taskkill /T
+# misses those). The job has no "kill on job close": if the bot itself dies or restarts,
+# the agents keep running and may finish, as on macOS and Linux (their own session there).
+# taskkill stays as the fallback.
 _JOBS = {}                                    # pid -> (Popen, job handle)
-_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
-_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 
 
 def _kernel32():
@@ -82,48 +82,17 @@ def _kernel32():
 
 
 def _new_job():
-    import ctypes
+    """A plain job, no limits: it only groups the run's processes for Stop."""
     from ctypes import wintypes
-
-    class Basic(ctypes.Structure):
-        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
-                    ("PerJobUserTimeLimit", ctypes.c_int64),
-                    ("LimitFlags", wintypes.DWORD),
-                    ("MinimumWorkingSetSize", ctypes.c_size_t),
-                    ("MaximumWorkingSetSize", ctypes.c_size_t),
-                    ("ActiveProcessLimit", wintypes.DWORD),
-                    ("Affinity", ctypes.c_size_t),
-                    ("PriorityClass", wintypes.DWORD),
-                    ("SchedulingClass", wintypes.DWORD)]
-
-    class Io(ctypes.Structure):
-        _fields_ = [(n, ctypes.c_uint64) for n in ("ReadOperationCount", "WriteOperationCount",
-                                                    "OtherOperationCount", "ReadTransferCount",
-                                                    "WriteTransferCount", "OtherTransferCount")]
-
-    class Extended(ctypes.Structure):
-        _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", Io),
-                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
-                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
-
     k = _kernel32()
     k.CreateJobObjectW.restype = wintypes.HANDLE
-    job = k.CreateJobObjectW(None, None)
-    if not job:
-        return None
-    info = Extended()
-    info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    if not k.SetInformationJobObject(wintypes.HANDLE(job), _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
-                                     ctypes.byref(info), ctypes.sizeof(info)):
-        k.CloseHandle(wintypes.HANDLE(job))
-        return None
-    return job
+    return k.CreateJobObjectW(None, None) or None
 
 
 def track(proc):
     """Put a just-started agent (Popen) into its own job (Windows; elsewhere nothing to do:
-    the process group does this job). Best effort: without a job Stop uses taskkill."""
+    the process group does this job). Best effort: without a job Stop uses taskkill.
+    Closing the job handle (run finished, bot exits) does not end the processes in it."""
     if not IS_WINDOWS:
         return
     for pid, (p, job) in list(_JOBS.items()):         # finished runs: free their jobs
@@ -150,15 +119,15 @@ def _close_job(pid, terminate=False):
         k = _kernel32()
         if terminate:
             k.TerminateJobObject(wintypes.HANDLE(entry[1]), 1)
-        k.CloseHandle(wintypes.HANDLE(entry[1]))      # kill on close: the rest goes too
+        k.CloseHandle(wintypes.HANDLE(entry[1]))      # no kill on close: only Stop ends it
     except Exception:  # noqa: BLE001
         return False
     return True
 
 
 def _kill_tree_windows(pid):
-    """The run's job ends the whole tree; without one, taskkill /T follows the parent links Windows keeps, /F does not wait for the
-    process to agree (console agents have no window to close)."""
+    """Without the run's job: taskkill /T follows the parent links Windows keeps, /F does
+    not wait for the process to agree (console agents have no window to close)."""
     try:
         subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
                        timeout=15, **run_kwargs())
@@ -198,6 +167,55 @@ def kill_tree(pid, sig=SIGKILL):
                 os.kill(p, sig)
         except (ProcessLookupError, PermissionError, OSError):
             pass
+
+
+_STILL_ACTIVE = 259
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_ERROR_INVALID_PARAMETER = 87                 # OpenProcess on a pid that does not exist
+
+
+def pid_alive(pid):
+    """True if a process with this pid exists, False if it surely does not, None when the
+    system does not say. Read-only: never signals or ends anything (on Windows
+    `os.kill(pid, 0)` would END the process, so it is not used there). A True may be
+    another process that got the same pid later."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    if IS_WINDOWS:
+        return _pid_alive_windows(pid)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True                           # exists, another user's
+    except OSError:
+        return None
+    return True
+
+
+def _pid_alive_windows(pid):
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k = _kernel32()
+        k.OpenProcess.restype = wintypes.HANDLE
+        h = k.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not h:
+            return False if ctypes.get_last_error() == _ERROR_INVALID_PARAMETER else None
+        try:
+            code = wintypes.DWORD()
+            if not k.GetExitCodeProcess(wintypes.HANDLE(h), ctypes.byref(code)):
+                return None
+            return code.value == _STILL_ACTIVE
+        finally:
+            k.CloseHandle(wintypes.HANDLE(h))
+    except Exception:  # noqa: BLE001 - a question, never a failure
+        return None
 
 
 def kill_group(pid, sig=SIGTERM):
