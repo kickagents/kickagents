@@ -5,11 +5,18 @@ modes, and is safe to share. If the bot does not answer at all, look at the logs
 
 - macOS: `launchd.err` and `launchd.out` in the kickagents folder; `./start.sh status`.
 - Linux: `journalctl --user -u kickagents -f`; `systemctl --user status kickagents`.
+- Windows: `bot.err.log` and `bot.out.log` in the `logs` folder of the kickagents folder;
+  `start.ps1 status` or `start.ps1 logs`.
 - Who was served or denied: the audit log, `~/.telegram-agent-bot-audit.log` by default
   (`TG_AGENT_LOG`).
 
 To see errors directly, stop the service and run the bot in a terminal:
-`./start.sh terminal`.
+`./start.sh terminal` (Windows: `start.ps1 stop`, then `start.ps1 terminal`).
+
+On Windows, run `start.ps1` and `install.ps1` from any PowerShell window as
+`powershell -NoProfile -ExecutionPolicy Bypass -File "<folder>\start.ps1" <command>`:
+a plain `.\start.ps1` fails outside that folder or where scripts are disabled (the
+default).
 
 Never post your bot token or `secrets.env` when asking for help.
 
@@ -21,6 +28,12 @@ Never post your bot token or `secrets.env` when asking for help.
 - Linux: install `python3` with your package manager (e.g. `sudo apt install python3`).
 - Check with `python3 -V`. The bot uses whatever `python3` is first on `PATH`, both in
   the installer and in `start.sh`.
+- Windows: Python 3.9+ from `winget install Python.Python.3.13` or
+  [python.org](https://www.python.org/downloads/windows/), then open a new PowerShell
+  window. Typing `python` opens the Microsoft Store instead? That is a Windows stub, not
+  Python; the installer skips it, so install a real Python (or turn the stub off in
+  Settings, Apps, Advanced app settings, App execution aliases). The installer saves the
+  Python it found to `.python-path`; run it again after installing another one.
 
 ## Bot token rejected
 
@@ -38,6 +51,12 @@ network, DNS, proxy, firewall, blocked in your region, or Telegram returned a se
 error). Your token is kept: fix the connection and press Enter to retry with the same
 token, or Ctrl+C to quit. Test with `curl -sS https://api.telegram.org` from the same
 machine. Behind a proxy, export `HTTPS_PROXY` before running `./install.sh`.
+
+**Windows: `CERTIFICATE_VERIFY_FAILED`.** Python uses the root certificates Windows already
+has, and a fresh Windows downloads a missing root only for its own requests.
+`install.ps1` makes Windows fetch `api.telegram.org` once first, so just run it again. If it
+persists, open `https://api.telegram.org` once in Edge, or run
+`Invoke-WebRequest -UseBasicParsing https://api.telegram.org`, then retry.
 
 **Token stopped working later** (the log shows `getUpdates: HTTP Error 401: Unauthorized`):
 run `./install.sh` again. It notices that the saved token does not work and asks for a new
@@ -128,12 +147,32 @@ so resending the message usually works.
   `./install.sh` again (for example after an update) restarts an active service itself.
 - `Failed to connect to bus`: run `systemctl --user` in a real login session of that user
   (for example SSH in as that user), not through `su` or `sudo`.
-- The bot stops when you log out: run `sudo loginctl enable-linger $USER` once.
+- The bot stops when you log out (a headless server, SSH only): run
+  `sudo loginctl enable-linger $USER` once, so the user service keeps running.
 - No systemd at all (containers, WSL): `./start.sh daemon` runs the bot in the
   background (logs in `logs/bot.err.log`, `./start.sh status` and `./start.sh stop` work
   too, no start after a reboot), or run `./start.sh terminal` inside `tmux` or `screen`.
 
-### Both
+### Windows (scheduled task)
+
+- `start.ps1 status` shows whether it runs; `start.ps1 logs` (or `logs\bot.err.log`)
+  shows why not. The scheduled task `kickagents` (Task Scheduler, no admin rights) starts
+  the supervisor at every login and every 5 minutes; it restarts the bot after a crash.
+- `start.ps1 stop` keeps it stopped (also after a login) until `start.ps1 start`.
+- `Please run this in a normal (not Administrator) PowerShell window`: the bot and its
+  files must belong to your own account. Open PowerShell without "Run as administrator".
+- Started over SSH without a desktop login, the bot stops when the SSH session closes.
+  Log in to the desktop once, or run `start.ps1 start` after logging in.
+- Moved the kickagents folder? Run `install.ps1` again from the new folder.
+- Installed outside your user folder (for example `C:\kickagents`): other users of the
+  computer could read `secrets.env`. The installer warns, and the bot gives `secrets.env`
+  and its state files an owner-only ACL (you and SYSTEM). Better: keep it under your user
+  folder (the default `%LOCALAPPDATA%\kickagents`).
+- `This message is too long for Windows`: the Windows command line holds 32767
+  characters. Long messages go to Claude, Codex and Cursor (with live approvals) on stdin;
+  otherwise save the text to a file in the project and ask the agent to read it.
+
+### All systems
 
 - `[fatal] TG_BOT_TOKEN is not set`: `secrets.env` has no token; run `./install.sh`.
 - `[fatal] TG_AGENT_PROJECTS path is not a directory: ...`: a project folder was moved or

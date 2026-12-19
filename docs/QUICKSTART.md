@@ -6,6 +6,9 @@ From zero to your first task in about five minutes. For the full reference see t
 ## 1. Check the machine
 
 - macOS or Linux with Python 3.9 or newer: `python3 -V`.
+- Or Windows 10/11 with Python 3.9 or newer: `py -3 -V`. Missing? `winget install
+  Python.Python.3.13`, then open a new PowerShell window. Use a normal (not
+  Administrator) PowerShell.
 - At least one agent CLI installed **and logged in on this computer**:
 
   | Agent | On PATH as | Log in with |
@@ -27,8 +30,17 @@ brew install kickagents/tap/kickagents && kickagents setup   # Homebrew, then st
 git clone https://github.com/kickagents/kickagents.git && cd kickagents   # then ./install.sh
 ```
 
-The first two put the bot in `~/kickagents`. With Homebrew, run `kickagents setup` again
-after `brew upgrade kickagents`; your settings stay. `kickagents start`, `stop`, `restart`
+On Windows, in PowerShell:
+
+```powershell
+irm https://kickagents.com/install.ps1 | iex     # downloads, checks SHA256, runs step 4
+```
+
+It puts the bot in `%LOCALAPPDATA%\kickagents`. From a download or clone, run step 4
+yourself.
+
+The first two macOS/Linux ways put the bot in `~/kickagents`. With Homebrew, run
+`kickagents setup` again after `brew upgrade kickagents`; your settings stay. `kickagents start`, `stop`, `restart`
 and `status` control the background service.
 
 ## 3. Create your bot
@@ -56,6 +68,13 @@ It will:
 
 Use `./install.sh --no-start` to configure without starting. The installer is safe to run
 again.
+
+On Windows the installer is `install.ps1`, with the same steps; it starts the bot through
+the scheduled task `kickagents` (at every login, no admin rights):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1    # -NoStart, -NoBrand
+```
 
 ## 5. Pair your phone
 
@@ -89,3 +108,7 @@ Useful next:
 - Linux: `./start.sh stop` stops the service until the next login, `./start.sh daemon`
   starts it again. To stop it for good: `systemctl --user disable --now kickagents`;
   `systemctl --user enable --now kickagents` starts it again.
+- Windows: `powershell -NoProfile -ExecutionPolicy Bypass -File "<folder>\start.ps1" stop`
+  stops the bot and its agents; it stays stopped, also after a login, until `start`.
+  `status`, `restart` and `logs` work the same way; `uninstall` also removes the login
+  task. The installer prints the exact command with your folder.

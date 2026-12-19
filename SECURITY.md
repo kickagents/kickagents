@@ -40,7 +40,7 @@ This document says what protects you, what does not, and what you should do abou
 | Pairing | The installer writes a random one-time code (16 characters) and prints a `t.me/<bot>?start=<code>` link in your terminal. While the whitelist is empty, only a message with that code makes its sender the owner; the code is then deleted. Wrong codes are logged and a sender is ignored after 5 of them. Without a code nobody can pair. |
 | Private chats only | Messages from groups and channels are dropped, so output never leaks to other members. |
 | Your Telegram account | Whoever controls your Telegram account controls the bot. Turn on Telegram two-step verification and review active sessions. |
-| Bot token | Stored in `secrets.env` (`chmod 600`, git-ignored). A leaked token lets someone read the messages sent to the bot and send messages as it, but **not** run commands: commands are accepted only from whitelisted user ids. If it leaks, revoke it in @BotFather (`/revoke`). |
+| Bot token | Stored in `secrets.env` (`chmod 600`; on Windows private to your user, git-ignored). A leaked token lets someone read the messages sent to the bot and send messages as it, but **not** run commands: commands are accepted only from whitelisted user ids. If it leaks, revoke it in @BotFather (`/revoke`). |
 
 ## What the agent can reach
 
