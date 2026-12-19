@@ -34,9 +34,12 @@ All notable changes to the open core are listed here. Versions follow
   again (or /resume in Pro). If the agent is already gone the notice says so. The old
   progress card loses its dead Stop button. Nothing is killed; runs older than 24 hours
   and a damaged state file are skipped silently.
-- Windows: agents now keep running when the bot crashes or restarts, as on macOS and
-  Linux (their Job Object no longer has "kill on job close"). Stop still ends the agent
-  and everything it started.
+- Agents that are still working keep running when the bot stops or restarts, on every
+  OS, as on macOS: Windows (their Job Object no longer has "kill on job close", and
+  `start.ps1 stop`/`restart` end only the verified supervisor and bot instead of the whole
+  process tree) and Linux (the systemd unit sets `KillMode=process`; run the installer
+  again to update an existing unit). Stop in Telegram still ends the agent and
+  everything it started.
 - `/license <key>` in the free edition downloads Pro in the background: Stop, Allow/Deny
   and new messages keep working during the download (up to 200 MB), a second `/license`
   meanwhile is told one is running, and every failure (disk full, damaged archive, an

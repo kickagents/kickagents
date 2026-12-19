@@ -229,6 +229,8 @@ class InstallScriptTests(unittest.TestCase):
         # Restart=on-failure brings it back after exit 75: Pro's "Restart now" may offer it
         self.assertIn('Environment="KICKAGENTS_SUPERVISOR=restart"', text)
         self.assertIn("Restart=on-failure", text)
+        # stop/restart end only start.sh (and with it the bot): working agents keep running
+        self.assertIn("\nKillMode=process\n", text)
 
     def test_systemd_reinstall_restarts_running_service(self):
         r, _, calls = self.run_install({"TG_BOT_TOKEN": TOKEN, "TG_ALLOWED_USER_IDS": "7"},
