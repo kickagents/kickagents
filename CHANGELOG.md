@@ -10,6 +10,15 @@ All notable changes to the open core are listed here. Versions follow
   `pyproject.toml` check for 3.9+, and CI tests 3.9 as the oldest version on Linux, macOS
   and Windows. The Pro add-on is built only for 3.9+. macOS's own python3 (Command Line
   Tools) is 3.9, so nothing changes there.
+- A new secret-looking file the agent creates (`.env`, `.env.*`, `secrets.env`,
+  `credentials.json`, `.npmrc`, `.netrc`, `*.pem`, `*.key`, `id_rsa`, `*.p12`/`*.pfx`, ...)
+  is no longer attached as is. Text files go out under the same name with every value
+  replaced by `***` (keys, comments and empty values kept, known token formats masked);
+  private keys, certificates, keystores and binary files are not sent, only a
+  "🔒 <name> created (secret file, not sent)" note. The masked copy lives in a temp folder,
+  never in the project. Follows `TG_AGENT_REDACT_SECRETS`; files named in `[[send: path]]`
+  are unchanged.
+
 - `/license <key>` in the free edition downloads Pro in the background: Stop, Allow/Deny
   and new messages keep working during the download (up to 200 MB), a second `/license`
   meanwhile is told one is running, and every failure (disk full, damaged archive, an
