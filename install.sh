@@ -229,6 +229,9 @@ Environment="KICKAGENTS_SUPERVISOR=restart"
 ExecStart=/bin/bash "$unit_start" terminal
 # start.sh exits 143 when systemd stops it (SIGTERM): that is a clean stop, not a failure
 SuccessExitStatus=143
+# stop/restart end only start.sh (which stops the bot): agents that are still working keep
+# running and may finish, as on macOS (the default would end the whole control group)
+KillMode=process
 Restart=on-failure
 RestartSec=10
 

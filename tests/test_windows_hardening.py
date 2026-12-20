@@ -370,6 +370,23 @@ class PowerShellTextTests(unittest.TestCase):
         self.assertIn("Remove-Item -LiteralPath $StopFile", start)
         self.assertIn('Join-Path $Logs "stopped"', self.start)
 
+    def test_stop_leaves_the_agents_running(self):
+        # owner decision: agents keep running after the bot stops or restarts, on every OS
+        stop = self._body("Stop-Bot")
+        code = "\n".join(l for l in stop.splitlines() if not l.strip().startswith("#"))
+        self.assertNotIn("/T", code)                      # never the whole tree
+        self.assertIn("& taskkill.exe /PID $id /F", code)  # the verified supervisor
+        self.assertIn("foreach ($b in $bots) { & taskkill.exe /PID $b /F", code)
+        # the bot is found through its parent before the supervisor is gone
+        self.assertLess(code.index("$bots = Get-BotPids $id"), code.index("taskkill"))
+        bots = self._body("Get-BotPids")
+        self.assertIn('Join-Path $Root "bin\\bot.py"', bots)
+        self.assertIn("ParentProcessId", bots)
+        self.assertIn("CommandLine", bots)
+        # Stop-ScheduledTask would end every process the login task started
+        script = "\n".join(l for l in self.start.splitlines() if not l.strip().startswith("#"))
+        self.assertNotIn("Stop-ScheduledTask", script)
+
     def test_start_prefers_the_login_task(self):
         start = self._body("Start-Bot")
         self.assertLess(start.index("Start-ScheduledTask"), start.index("Start-Process"))

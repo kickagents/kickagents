@@ -214,13 +214,57 @@ class PersistTests(unittest.TestCase):
         p = Persist(self.path)
         p.inflight_set(1, "x" * 500)
         p.inflight_set(2, "second")
-        self.assertEqual(len(p.data["inflight"]["1"]), 200)
+        self.assertEqual(len(p.data["inflight"]["1"]["prompt"]), 200)
         p.inflight_clear(2)
         p.inflight_clear(99)                          # unknown: no error
         again = Persist(self.path)                    # the journal survives a restart
-        self.assertEqual(again.pop_pending(), [(1, "x" * 200)])
+        self.assertEqual([(e["chat_id"], e["prompt"]) for e in again.pop_pending()],
+                         [(1, "x" * 200)])
         self.assertEqual(again.pop_pending(), [])
         self.assertEqual(Persist(self.path).pop_pending(), [])   # cleared on disk too
+
+    def test_inflight_entry_keeps_agent_folder_card_and_pid(self):
+        p = Persist(self.path)
+        p.inflight_set(5, "fix it", backend="codex", cwd="/w/proj")
+        p.inflight_update(5, card=321, pid=4242)
+        p.inflight_update(5, card=None, pid=True, other=9)     # ignored: not a real id/field
+        p.inflight_update(6, card=1)                  # no run for that chat: nothing added
+        [e] = Persist(self.path).pop_pending()
+        self.assertEqual({k: e[k] for k in ("chat_id", "prompt", "backend", "cwd", "card", "pid")},
+                         {"chat_id": 5, "prompt": "fix it", "backend": "codex",
+                          "cwd": "/w/proj", "card": 321, "pid": 4242})
+        self.assertIsInstance(e["started"], float)
+
+    def test_inflight_update_after_the_run_ended_writes_nothing(self):
+        p = Persist(self.path)
+        p.inflight_set(1, "x")
+        p.inflight_clear(1)
+        os.remove(self.path)
+        p.inflight_update(1, card=5, pid=6)
+        self.assertFalse(os.path.exists(self.path))
+        self.assertEqual(p.data["inflight"], {})
+
+    def test_stale_inflight_entries_are_dropped_silently(self):
+        now = 1_800_000_000.0
+        self.write(json.dumps({"chats": {}, "inflight": {
+            "1": {"prompt": "old", "started": now - 25 * 3600},
+            "2": {"prompt": "fresh", "started": now - 3600, "backend": "claude"},
+            "3": {"prompt": "future", "started": now + 7200},
+            "4": {"prompt": "bad time", "started": "yesterday"},
+            "5": ["not", "a", "dict"],
+            "6": {"prompt": 7, "backend": None, "card": "12", "pid": -3,
+                  "started": now}}}))
+        got = Persist(self.path).pop_pending(now=now)
+        self.assertEqual([e["chat_id"] for e in got], [2, 6])
+        self.assertEqual(got[1], {"chat_id": 6, "started": now, "prompt": "", "backend": "",
+                                  "cwd": "", "card": None, "pid": None})
+        self.assertEqual(Persist(self.path).pop_pending(now=now), [])   # all gone
+
+    def test_inflight_entry_from_an_older_version_is_kept(self):
+        self.write(json.dumps({"chats": {}, "inflight": {"8": "the old prompt"}}))
+        [e] = Persist(self.path).pop_pending()
+        self.assertEqual((e["chat_id"], e["prompt"], e["backend"], e["started"]),
+                         (8, "the old prompt", "", None))
 
     def test_clearing_unknown_inflight_does_not_write(self):
         p = Persist(self.path)
@@ -231,7 +275,7 @@ class PersistTests(unittest.TestCase):
         p = Persist(os.path.join(self._d.name, "missing-dir", "s.json"))
         p.save_chat(1, Store("/tmp").get(1))          # OSError swallowed
         p.inflight_set(1, "x")
-        self.assertEqual(p.pop_pending(), [(1, "x")])  # still works in memory
+        self.assertEqual([e["prompt"] for e in p.pop_pending()], ["x"])  # still in memory
 
     def test_null_chats_section_does_not_crash_restore(self):
         self.write(json.dumps({"chats": None, "inflight": {}}))
@@ -239,7 +283,8 @@ class PersistTests(unittest.TestCase):
 
     def test_non_numeric_inflight_key_does_not_crash_startup(self):
         self.write(json.dumps({"chats": {}, "inflight": {"abc": "p", "4": "q"}}))
-        self.assertEqual(Persist(self.path).pop_pending(), [(4, "q")])
+        self.assertEqual([(e["chat_id"], e["prompt"]) for e in Persist(self.path).pop_pending()],
+                         [(4, "q")])
 
 
 if __name__ == "__main__":

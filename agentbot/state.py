@@ -25,6 +25,8 @@ class ChatState:
     running: bool = False
     cancelled: bool = False
     bg: object = None                       # detached background task {proc, kill, names}
+    journal: object = None                  # callable(**fields) while a run goes on: the
+                                            # restart journal learns the card and the pid
     # usage-limit auto-continue
     auth_failed: bool = False               # last turn failed: CLI not authenticated
     awaiting_auth_code: bool = False        # a login is running and may want a code
