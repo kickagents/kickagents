@@ -422,44 +422,6 @@ def cmdline_too_long(argv):
 
 
 _STILL_ACTIVE = 259
-_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-_ERROR_INVALID_PARAMETER = 87                 # OpenProcess on a pid that does not exist
-
-
-def pid_alive(pid):
-    """True when a process with this pid exists (or might: when unsure, True, so callers
-    that clean up after dead processes leave things alone). Never signals the process:
-    on Windows os.kill(pid, 0) would end it, so it asks OpenProcess instead."""
-    if pid <= 0:
-        return True
-    if IS_WINDOWS:
-        try:
-            import ctypes
-            from ctypes import wintypes
-            k32 = _kernel32()
-            k32.OpenProcess.restype = wintypes.HANDLE
-            handle = k32.OpenProcess(wintypes.DWORD(_PROCESS_QUERY_LIMITED_INFORMATION),
-                                     wintypes.BOOL(False), wintypes.DWORD(pid))
-            if not handle:
-                return ctypes.get_last_error() != _ERROR_INVALID_PARAMETER
-            try:
-                code = wintypes.DWORD()
-                if not k32.GetExitCodeProcess(wintypes.HANDLE(handle), ctypes.byref(code)):
-                    return True
-                return code.value == _STILL_ACTIVE
-            finally:
-                k32.CloseHandle(wintypes.HANDLE(handle))
-        except Exception:  # noqa: BLE001
-            return True
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:                           # EPERM: alive, another user's
-        return True
-    return True
-
-
 # -- one copy only -------------------------------------------------------------------------
 
 def lock_single(path):

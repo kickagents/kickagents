@@ -240,7 +240,7 @@ def remove_stale_dirs(tmp=None):
             continue
         if not stat.S_ISDIR(st.st_mode) or (uid is not None and st.st_uid != uid):
             continue                  # a link or a file, or another user's
-        if pid == os.getpid() or oscompat.pid_alive(pid):
+        if pid == os.getpid() or oscompat.pid_alive(pid) is not False:   # unsure: keep
             continue
         if _remove_dir(path):
             removed.append(path)
