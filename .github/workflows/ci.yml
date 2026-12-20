@@ -18,15 +18,15 @@ jobs:
       matrix:
         include:
           - os: ubuntu-22.04
-            python: "3.8"               # the oldest Python the core promises
+            python: "3.9"               # the oldest Python the core promises
           - os: ubuntu-22.04
             python: "3.13"
           - os: macos-latest            # the bot's main platform (launchd install), Apple Silicon
             python: "3.13"
-          - os: macos-15-intel          # setup-python has no 3.8 for Apple Silicon, only x64
-            python: "3.8"
+          - os: macos-15-intel          # setup-python has no 3.9 for Apple Silicon, only x64
+            python: "3.9"
           - os: windows-latest
-            python: "3.8"
+            python: "3.9"
           - os: windows-latest
             python: "3.13"
           - os: windows-11-arm          # native ARM64 Python exists from 3.11 on
