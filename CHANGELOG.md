@@ -6,6 +6,8 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
 - The minimum Python is now 3.9 (it was 3.8): the installers, the diag output and
   `pyproject.toml` check for 3.9+, and CI tests 3.9 as the oldest version on Linux, macOS
   and Windows. The Pro add-on is built only for 3.9+. macOS's own python3 (Command Line
