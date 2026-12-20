@@ -358,6 +358,103 @@ class WizardFlowTests(unittest.TestCase):
             self.assertEqual([p.name for p in bot.cfg.projects], ["b"])
 
 
+    def _configured(self, d, **kw):
+        a, b = os.path.join(d, "a"), os.path.join(d, "b")
+        os.makedirs(a)
+        os.makedirs(b)
+        os.makedirs(os.path.join(d, "work", "web", ".git"))
+        bot = setup_app(d, code="", allowed={7})
+        bot.hooks.allows = lambda feature, n: True          # Pro: more than 2 projects
+        bot.cfg = dataclasses.replace(bot.cfg, projects=(
+            Project("a", os.path.realpath(a)), Project("b", os.path.realpath(b))), **kw)
+        return bot
+
+    def test_add_or_remove_projects_opens_the_picker_directly(self):
+        with tempfile.TemporaryDirectory() as d:
+            bot = self._configured(d, default_backend="codex", approvals=False,
+                                   permission_mode="bypassPermissions",
+                                   restrict_to_project=False)
+            envfile.set_vars(os.path.join(d, "secrets.env"), {
+                "TG_AGENT_DEFAULT_AGENT": "codex", "TG_AGENT_APPROVALS": "0",
+                "TG_AGENT_FREE_NAVIGATION": "1"})
+            with mock.patch.object(wizard, "find_agents",
+                                   return_value=[("claude", "Claude Code", "/bin/claude")]):
+                bot.handle_callback(cbq("h:setprj"))
+                w = bot.wiz().chats[7]
+                self.assertEqual(w["step"], "projects")
+                self.assertEqual(w["sel"], {0, 1})               # current projects ticked
+                listing = str(bot.tg.markup[-1:]) + str(bot.tg.edits[-1:])
+                self.assertNotIn("1/4", listing)
+                self.assertNotIn("wz:agent:", listing)
+                self.assertIn("☑️ a", listing)
+                self.assertIn("✅ Save", listing)
+                web = w["cands"].index(os.path.realpath(os.path.join(d, "work", "web")))
+                bot.handle_callback(cbq("wz:prj:0"))             # remove a
+                bot.handle_callback(cbq(f"wz:prj:{web}"))        # add web
+                bot.handle_callback(cbq("wz:done"))
+            self.assertFalse(bot.wiz().active(7))
+            self.assertEqual([p.name for p in bot.cfg.projects], ["b", "web"])
+            # agent, permissions and folders are left as they were
+            self.assertEqual(bot.cfg.default_backend, "codex")
+            self.assertFalse(bot.cfg.approvals)
+            self.assertEqual(bot.cfg.permission_mode, "bypassPermissions")
+            self.assertFalse(bot.cfg.restrict_to_project)
+            saved = envfile.read(os.path.join(d, "secrets.env"))
+            self.assertEqual(saved["TG_AGENT_DEFAULT_AGENT"], "codex")
+            self.assertEqual(saved["TG_AGENT_APPROVALS"], "0")
+            self.assertEqual(saved["TG_AGENT_FREE_NAVIGATION"], "1")
+            self.assertEqual(saved["TG_AGENT_PROJECTS"].count("="), 2)
+            done = [e[2] for e in bot.tg.edits if "Projects saved" in e[2]][-1]
+            self.assertIn("Agent: Codex", done)
+            self.assertIn("Projects: b, web", done)
+            self.assertIn("Permissions: ⚡ allow everything", done)
+            self.assertIn("Folders: 🧭 any folder", done)
+            st = bot.store.get(7)
+            self.assertEqual(st.backend, "codex")
+            self.assertTrue(st.active)
+            self.assertEqual(st.cwd, bot.cfg.projects[0].path)
+
+    def test_projects_shortcut_ignores_buttons_of_other_steps(self):
+        with tempfile.TemporaryDirectory() as d:
+            bot = self._configured(d, default_backend="claude")
+            with mock.patch.object(wizard, "find_agents",
+                                   return_value=[("claude", "Claude Code", "/bin/claude")]):
+                bot.handle_callback(cbq("h:setprj"))
+                bot.handle_callback(cbq("wz:perm:all"))          # an old message's button
+                bot.handle_callback(cbq("wz:nav:on"))
+            self.assertEqual(bot.wiz().chats[7]["step"], "projects")
+            self.assertTrue(bot.cfg.approvals)
+            self.assertTrue(bot.cfg.restrict_to_project)
+
+    def test_projects_shortcut_without_an_agent_runs_the_full_setup(self):
+        with tempfile.TemporaryDirectory() as d:
+            bot = self._configured(d)                            # no default agent yet
+            with mock.patch.object(wizard, "find_agents",
+                                   return_value=[("claude", "Claude Code", "/bin/claude")]):
+                bot.handle_callback(cbq("h:setprj"))
+            self.assertEqual(bot.wiz().chats[7]["step"], "agent")
+            self.assertNotIn("projects_only", bot.wiz().chats[7])
+            self.assertIn("1/4", bot.tg.markup[-1][1])
+
+    def test_projects_shortcut_before_any_project_runs_the_full_setup(self):
+        with tempfile.TemporaryDirectory() as d:
+            bot = setup_app(d, code="", allowed={7})
+            bot.cfg = dataclasses.replace(bot.cfg, default_backend="claude")
+            self.assertTrue(bot.wiz().setup_pending())
+            with mock.patch.object(wizard, "find_agents",
+                                   return_value=[("claude", "Claude Code", "/bin/claude")]):
+                bot.handle_callback(cbq("h:setprj"))
+            self.assertEqual(bot.wiz().chats[7]["step"], "agent")
+
+    def test_run_setup_again_is_still_the_full_wizard(self):
+        with tempfile.TemporaryDirectory() as d:
+            bot = self._configured(d, default_backend="claude")
+            with mock.patch.object(wizard, "find_agents",
+                                   return_value=[("claude", "Claude Code", "/bin/claude")]):
+                bot.handle_callback(cbq("h:setup"))
+            self.assertEqual(bot.wiz().chats[7]["step"], "agent")
+
+
 class HelpersTests(unittest.TestCase):
     def test_find_repos_skips_hidden_and_nested(self):
         with tempfile.TemporaryDirectory() as d:
