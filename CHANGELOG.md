@@ -40,6 +40,10 @@ All notable changes to the open core are listed here. Versions follow
   process tree) and Linux (the systemd unit sets `KillMode=process`; run the installer
   again to update an existing unit). Stop in Telegram still ends the agent and
   everything it started.
+- The approvals broker no longer leaves a `kickagents-...` folder in the temp directory
+  per run: its folder (now `kickagents-approvals-<pid>-...`) is removed when the bot exits,
+  and folders left by a bot that was killed are removed at the next start (only this
+  user's, only when that bot process is gone and nothing but the socket is inside).
 - `/license <key>` in the free edition downloads Pro in the background: Stop, Allow/Deny
   and new messages keep working during the download (up to 200 MB), a second `/license`
   meanwhile is told one is running, and every failure (disk full, damaged archive, an

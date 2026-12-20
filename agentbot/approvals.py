@@ -8,17 +8,20 @@ and project for the bot's lifetime (e.g. `Bash: git push`, `Read in ~/proj`), so
 without asking again.
 
 The socket lives in a private 0700 temp directory and every request must carry the key of a
-live run, so other users on the machine and finished runs cannot inject decisions.
+live run, so other users on the machine and finished runs cannot inject decisions. The
+directory name carries the bot's pid (`kickagents-approvals-<pid>-<random>`): it is removed
+on a normal exit, and a bot that was killed leaves one behind that the next start removes.
 """
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import re
 import secrets
 import shlex
-import shutil
+import stat
 import sys
 import tempfile
 import threading
@@ -30,6 +33,10 @@ BROKER = None                     # the app's broker (set by App.run); None in u
 REMIND_AFTER_SEC = 120
 PREVIEW_CHARS = 700
 REQUEST_ID_BYTES = 6              # `ap:<12 hex>:y`: unique across restarts, far below 64 bytes
+DIR_PREFIX = "kickagents-approvals-"
+SOCKET_NAME = "approve.sock"
+# `<prefix><pid>-<mkdtemp suffix>`: mkdtemp uses lowercase letters, digits and `_`
+_DIR_NAME = re.compile(re.escape(DIR_PREFIX) + r"([0-9]{1,10})-[a-z0-9_]{1,32}")
 
 
 # Like Claude Code: a rule names one program (`Bash: git push`), and a chained command
@@ -189,6 +196,57 @@ def preview(tool, tool_input):
     return text
 
 
+def _remove_dir(path):
+    """Remove a broker directory: only the socket file and the folder itself, never
+    following links. Anything unexpected inside keeps the folder (rmdir fails). False if it
+    is still there."""
+    try:
+        for name in os.listdir(path):
+            if name != SOCKET_NAME:
+                return False
+            entry = os.path.join(path, name)
+            if stat.S_ISDIR(os.lstat(entry).st_mode):
+                return False
+            os.unlink(entry)          # a socket, file or link: unlink never follows it
+        os.rmdir(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def remove_stale_dirs(tmp=None):
+    """Remove the broker directories earlier runs of the bot left in the temp folder when
+    they were killed: only `kickagents-approvals-<pid>-...` folders (not links) of this user
+    whose bot process is gone and that hold nothing but the socket. Returns the removed
+    paths. Never raises."""
+    removed = []
+    tmp = tmp or tempfile.gettempdir()
+    try:
+        names = os.listdir(tmp)
+    except OSError:
+        return removed
+    uid = getattr(os, "getuid", lambda: None)()
+    for name in names:
+        m = _DIR_NAME.fullmatch(name)
+        if not m:
+            continue
+        pid = int(m.group(1))
+        path = os.path.join(tmp, name)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(st.st_mode) or (uid is not None and st.st_uid != uid):
+            continue                  # a link or a file, or another user's
+        if pid == os.getpid() or oscompat.pid_alive(pid) is not False:   # unsure: keep
+            continue
+        if _remove_dir(path):
+            removed.append(path)
+    return removed
+
+
 class Request:
     def __init__(self, rid, run, tool, tool_input):
         self.id, self.run, self.tool, self.input = rid, run, tool, tool_input
@@ -215,9 +273,11 @@ class ApprovalBroker:
         self.runs = {}                # key -> Run
         self.requests = {}            # id -> Request (pending only)
         self.rules = {}               # (chat_id, cwd) -> set of rules
-        self.dir = tempfile.mkdtemp(prefix="kickagents-")
+        remove_stale_dirs()
+        self.dir = tempfile.mkdtemp(prefix=f"{DIR_PREFIX}{os.getpid()}-")
+        atexit.register(self.close)   # a killed bot leaves it: the next start removes it
         oscompat.make_private(self.dir, 0o700)
-        self.path = os.path.join(self.dir, "approve.sock")
+        self.path = os.path.join(self.dir, SOCKET_NAME)
         self.sock = None
 
     # -- lifecycle --
@@ -228,11 +288,12 @@ class ApprovalBroker:
         return self
 
     def close(self):
+        atexit.unregister(self.close)
         try:
             if self.sock:
                 self.sock.close()
         finally:
-            shutil.rmtree(self.dir, ignore_errors=True)
+            _remove_dir(self.dir)
 
     # -- runs --
     def register(self, chat_id, cwd, agent, card=None):

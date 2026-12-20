@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -338,6 +339,98 @@ class BrokerTests(unittest.TestCase):
                            env=env, timeout=10)
         decision = json.loads(json.loads(r.stdout)["result"]["content"][0]["text"])
         self.assertEqual(decision["behavior"], "deny")
+
+
+class TempDirTests(unittest.TestCase):
+    """The broker's temp folder: named after the bot's pid, removed on exit, and a folder
+    a killed bot left behind is removed by the next start, nothing else."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+
+    def leftover(self, pid=4242, suffix="ab_c9", files=(approvals.SOCKET_NAME,)):
+        path = os.path.join(self.tmp, f"{approvals.DIR_PREFIX}{pid}-{suffix}")
+        os.mkdir(path)
+        for name in files:
+            open(os.path.join(path, name), "w").close()
+        return path
+
+    def sweep(self, alive=()):
+        with mock.patch.object(approvals.oscompat, "pid_alive", lambda pid: pid in alive):
+            return approvals.remove_stale_dirs(self.tmp)
+
+    def test_dir_name_carries_the_pid_and_close_removes_it(self):
+        broker = approvals.ApprovalBroker(FakeTG()).start()
+        name = os.path.basename(broker.dir)
+        self.assertTrue(name.startswith(f"{approvals.DIR_PREFIX}{os.getpid()}-"))
+        self.assertIsNotNone(approvals._DIR_NAME.fullmatch(name))
+        broker.close()
+        self.assertFalse(os.path.exists(broker.dir))
+        broker.close()                                  # twice is fine
+
+    def test_exit_without_close_removes_the_dir(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from agentbot import approvals; "
+                "b = approvals.ApprovalBroker(None).start(); print(b.dir)")
+        r = subprocess.run([sys.executable, "-c", code, ROOT], capture_output=True, text=True,
+                           timeout=20)
+        path = r.stdout.strip()
+        self.assertTrue(path, r.stderr)
+        self.assertFalse(os.path.exists(path))
+
+    def test_a_dead_bots_dir_is_removed(self):
+        empty = self.leftover(pid=4243, files=())
+        with_socket = self.leftover()
+        self.assertEqual(sorted(self.sweep()), sorted([empty, with_socket]))
+        self.assertEqual(os.listdir(self.tmp), [])
+
+    def test_a_live_bots_dir_and_our_own_stay(self):
+        live = self.leftover(pid=4242)
+        own = self.leftover(pid=os.getpid())
+        self.assertEqual(self.sweep(alive={4242}), [])
+        self.assertTrue(os.path.isdir(live) and os.path.isdir(own))
+
+    def test_anything_unexpected_is_left_alone(self):
+        keep = [
+            self.leftover(files=(approvals.SOCKET_NAME, "notes.txt")),     # extra file
+            self.leftover(pid=4244, files=()),                            # nested folder
+            os.path.join(self.tmp, "kickagents-4245-abc"),                # old/other prefix
+            os.path.join(self.tmp, f"{approvals.DIR_PREFIX}x-abc"),       # no pid
+            os.path.join(self.tmp, f"{approvals.DIR_PREFIX}4246-ABC"),    # not mkdtemp's
+        ]
+        os.mkdir(os.path.join(keep[1], approvals.SOCKET_NAME))
+        for path in keep[2:]:
+            os.mkdir(path)
+        open(os.path.join(self.tmp, f"{approvals.DIR_PREFIX}4247-file"), "w").close()
+        self.assertEqual(self.sweep(), [])
+        for path in keep:
+            self.assertTrue(os.path.isdir(path), path)
+
+    @unittest.skipIf(os.name == "nt", "symlinks need extra rights on Windows")
+    def test_links_are_never_followed(self):
+        import tempfile
+        target = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, target, True)
+        open(os.path.join(target, approvals.SOCKET_NAME), "w").close()
+        link = os.path.join(self.tmp, f"{approvals.DIR_PREFIX}4248-lnk")
+        os.symlink(target, link)
+        inside = self.leftover(pid=4249, files=())
+        os.symlink(os.path.join(target, approvals.SOCKET_NAME),
+                   os.path.join(inside, approvals.SOCKET_NAME))
+        self.assertEqual(self.sweep(), [inside])
+        self.assertTrue(os.path.islink(link))
+        self.assertTrue(os.path.isfile(os.path.join(target, approvals.SOCKET_NAME)))
+
+    @unittest.skipIf(os.name == "nt", "Windows has no uid; its temp folder is per user")
+    def test_another_users_dir_stays(self):
+        path = self.leftover()
+        with mock.patch.object(approvals.os, "getuid", lambda: os.stat(path).st_uid + 1):
+            self.assertEqual(self.sweep(), [])
+        self.assertTrue(os.path.isdir(path))
+
+    def test_a_missing_temp_folder_is_fine(self):
+        self.assertEqual(approvals.remove_stale_dirs(os.path.join(self.tmp, "nope")), [])
 
 
 if __name__ == "__main__":
