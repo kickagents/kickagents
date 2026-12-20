@@ -18,7 +18,7 @@ come back after reboots and continue through usage limits.
 |---|---|---|---|---|
 | Agents | Claude Code, Codex, Cursor in one chat (Free: one of them) | Claude Code | Codex | Cursor |
 | Where you chat | Your own bot in Telegram (any Telegram client, Android included) | Claude app / claude.ai | ChatGPT app | Cursor iOS app; Android is "planned" [24] |
-| What must run on the computer | The kickagents service (launchd / systemd) and the agent CLIs | A Claude Code session, or Remote Control server mode [15] | The ChatGPT desktop app on macOS or Windows; setup is not possible from the Codex CLI, and Linux is not listed [22][23] | The Cursor desktop client [24] |
+| What must run on the computer | The kickagents service (launchd / systemd / a Windows scheduled task) and the agent CLIs | A Claude Code session, or Remote Control server mode [15] | The ChatGPT desktop app on macOS or Windows; setup is not possible from the Codex CLI, and Linux is not listed [22][23] | The Cursor desktop client [24] |
 | Headless Linux / VPS | Yes | Runs from the Claude Code CLI [15]; headless use not described *(unverified)* | No: needs the desktop app [22] | No: needs the desktop client [24] |
 | Server between phone and computer | None besides Telegram (bot chats are not end-to-end encrypted) | Anthropic | OpenAI's relay [22] | Vendor cloud: the agent loop runs there [24] |
 | Logins | Whatever the CLI supports: subscription or API key | Claude subscription only, API keys are not supported; off by default on Team/Enterprise [15] | ChatGPT account [22] | Cursor account [24] |
@@ -44,7 +44,7 @@ CLI or the product keeps the Cursor name is *(unverified)*: re-check before rely
 | Where you chat | Your own bot in Telegram | A Telegram or Discord bot | Happy mobile app | Omnara app and web |
 | Status | Beta (0.x) | Research preview [16][17] | About 24.9k GitHub stars [8] | Not re-checked in December 2026 |
 | Server between phone and computer | None besides Telegram | None besides Telegram/Discord | Happy relay (end-to-end encrypted, self-hostable) [8] | Omnara's service [11] |
-| Lifetime | Background service, back after a reboot (launchd / systemd) | Lives inside one running Claude Code session [16][17] | Wraps a session started on the computer | Wraps a session started on the computer |
+| Lifetime | Background service, back after a reboot (launchd / systemd / Windows scheduled task) | Lives inside one running Claude Code session [16][17] | Wraps a session started on the computer | Wraps a session started on the computer |
 | Usage limit hit | Pro waits for the reset and continues by itself | Session pauses | Not documented | Not documented |
 | Long tasks | Pro: background tasks free the chat and report back | Session-bound | Session-bound | Session-bound |
 | Approvals from the phone | Agents run without prompts inside the folders you allowed; optional OS sandbox (Cursor, Codex) | Permission relay (newer versions) [16] | Yes | Yes |
