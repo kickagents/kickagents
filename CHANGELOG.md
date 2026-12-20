@@ -44,6 +44,10 @@ All notable changes to the open core are listed here. Versions follow
   per run: its folder (now `kickagents-approvals-<pid>-...`) is removed when the bot exits,
   and folders left by a bot that was killed are removed at the next start (only this
   user's, only when that bot process is gone and nothing but the socket is inside).
+- "➕ Add or remove projects" opens the project picker directly (current projects ticked)
+  instead of the whole setup: Save changes only the projects and keeps the agent,
+  permissions and folders setting. Before an agent is chosen it is still the full setup;
+  "🔁 Run setup again" and `/setup` are unchanged, and none of them opens while a task runs.
 - `/license <key>` in the free edition downloads Pro in the background: Stop, Allow/Deny
   and new messages keep working during the download (up to 200 MB), a second `/license`
   meanwhile is told one is running, and every failure (disk full, damaged archive, an

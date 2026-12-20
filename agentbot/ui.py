@@ -103,7 +103,7 @@ def projects(app, st, note=""):
         rows.append([_btn("🔒 More projects with Pro", "h:pro")])
     if "/cd" in app.hooks.commands:
         rows.append([_btn("📂 Browse folders", "h:cmd:cd")])
-    rows.append([_btn("➕ Add or remove projects", "h:setup")])
+    rows.append([_btn("➕ Add or remove projects", "h:setprj")])
     rows.append(back_row())
     text = "📁 Choose a project" if app.cfg.projects else "📁 No projects yet."
     if not app.cfg.restrict_to_project:
@@ -380,8 +380,8 @@ def on_callback(app, cbq, chat_id, st, data):
         elif action == "diag":
             toast = "Collecting the report..."
             app._send_diag(chat_id)
-        elif action == "setup":
-            if not app._start_setup(chat_id, st):
+        elif action in ("setup", "setprj"):
+            if not app._start_setup(chat_id, st, projects_only=action == "setprj"):
                 toast = "A task is running"
         elif action in ("nav:on", "nav:off"):
             on = action == "nav:on"

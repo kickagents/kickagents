@@ -17,6 +17,8 @@ Flow (the installer writes a one-time `TG_AGENT_SETUP_CODE` and prints a link
 Settings are written to `secrets.env` and applied at once, no restart. Until projects are
 chosen the bot runs no agent (setup mode). `/setup` runs steps 2-5 again, with the current
 projects listed first and ticked; it does not start while a task runs in the chat.
+"Add or remove projects" opens only step 3 once an agent is chosen: Save changes the
+projects and keeps the agent, permissions and folders setting as they are.
 """
 
 from __future__ import annotations
@@ -195,7 +197,9 @@ class Wizard:
         self.start(chat_id)
 
     # -- 2. agent --
-    def start(self, chat_id):
+    def start(self, chat_id, projects_only=False):
+        """Open the wizard. `projects_only` jumps straight to the project picker and
+        Save applies only the projects (the caller checks an agent is configured)."""
         # the current projects come first and ticked: running setup again to add one must
         # not drop the others (Done saves exactly the ticked list)
         cands = []
@@ -208,6 +212,10 @@ class Wizard:
                 cands.append(path)
         self.chats[chat_id] = {"step": "agent", "agent": "", "cands": cands,
                                "sel": set(range(len(cands))), "scanned": False}
+        if projects_only:
+            self.chats[chat_id].update(step="projects", projects_only=True)
+            self._ask_projects(chat_id)
+            return
         self._ask_agent(chat_id)
 
     def _ask_agent(self, chat_id):
@@ -235,7 +243,8 @@ class Wizard:
                            if p not in w["cands"]]
         rows = [[{"text": ("☑️ " if i in w["sel"] else "⬜ ") + self._label(p),
                   "callback_data": f"wz:prj:{i}"}] for i, p in enumerate(w["cands"])]
-        rows.append([{"text": "✅ Done", "callback_data": "wz:done"}])
+        only = w.get("projects_only")
+        rows.append([{"text": "✅ Save" if only else "✅ Done", "callback_data": "wz:done"}])
         cap = hooks.FREE_LIMITS["projects"]
         note = "" if self.app.hooks.allows("projects", cap + 1) else \
             f" The free edition uses up to {cap}."
@@ -243,11 +252,13 @@ class Wizard:
                  if self.cfg.projects and w["cands"] else
                  "Your git projects, most recently worked on first. " if w["cands"] else
                  "No git projects found in your home folder. ")
-        text = (f"2/4 · Which folders may the agent work in? {found}"
+        text = ("📁 " if only else "2/4 · ") + (f"Which folders may the agent work in? {found}"
                 "The bot starts agents only there. "
                 "This is not a sandbox: an agent's own commands can still reach other files. "
                 "For an OS sandbox (Cursor/Codex) set TG_AGENT_SANDBOX=1."
-                f"{note}\nTap to select, or send a full path like {example_path()}.")
+                f"{note}\nTap to select, or send a full path like {example_path()}."
+                + ("\nThen tap Save; the agent and other settings stay as they are."
+                   if only else ""))
         markup = {"inline_keyboard": rows}
         if edit_cbq is not None and self.app._edit_callback_message(edit_cbq, text, markup):
             return
@@ -368,6 +379,9 @@ class Wizard:
                 tg.answer_cbq(cbq_id, "Pick at least one folder")
                 return
             tg.answer_cbq(cbq_id)
+            if w.get("projects_only"):
+                self._finish(chat_id, cbq)
+                return
             w["step"] = "permissions"
             self._ask_permissions(chat_id, cbq)
         elif data in ("wz:perm:ask", "wz:perm:all") and w["step"] == "permissions":
@@ -390,8 +404,10 @@ class Wizard:
         paths = [w["cands"][i] for i in sorted(w["sel"]) if os.path.isdir(w["cands"][i])]
         named = projects_value(paths)
         value = ";".join(f"{n}={p}" for n, p in named)
-        saved = self._save({"TG_AGENT_PROJECTS": value,
-                            "TG_AGENT_DEFAULT_AGENT": w["agent"] or None})
+        values = {"TG_AGENT_PROJECTS": value}
+        if not w.get("projects_only"):         # the projects shortcut keeps the agent
+            values["TG_AGENT_DEFAULT_AGENT"] = w["agent"] or None
+        saved = self._save(values)
         app = self.app
         from . import ui                     # ui imports this module
         if "allow_all" in w:
@@ -413,9 +429,16 @@ class Wizard:
             # a fresh setup has nothing to resume: the owner's next message is the first task
             st.backend, st.backend_chosen, st.active = w["agent"], True, True
             st.gen += 1
+        elif w.get("projects_only"):
+            # the chat keeps its agent and starts fresh in the first project
+            st.active = True
+            st.gen += 1
         app.persist.save_chat(chat_id, st)
-        app.audit(event="setup_done", projects=[p for _, p in named], agent=w["agent"])
-        lines = ["🎉 Setup done.", f"Agent: {w['agent'].capitalize()}",
+        app.audit(event="setup_done", projects=[p for _, p in named], agent=w["agent"],
+                  projects_only=bool(w.get("projects_only")))
+        agent = w["agent"] or (st.backend if st.backend_chosen else app.cfg.default_backend)
+        lines = ["✅ Projects saved." if w.get("projects_only") else "🎉 Setup done.",
+                 f"Agent: {agent.capitalize()}",
                  "Projects: " + ", ".join(n for n, _ in named),
                  "Permissions: " + ("⚡ allow everything" if not app.cfg.approvals
                                     else "🛡 ask me"),

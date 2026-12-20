@@ -199,9 +199,11 @@ class CommandsMixin:
         else:
             self._send_project_actions(chat_id, st)
 
-    def _start_setup(self, chat_id, st):
+    def _start_setup(self, chat_id, st, projects_only=False):
         """/setup and "Add or remove projects": run the wizard again. A running task is not
         stopped behind the owner's back: they let it finish or stop it, then come back.
+        `projects_only` opens just the project picker once an agent is configured; on the
+        first run (no agent yet, or setup not finished) it is the full wizard.
         True if the wizard started."""
         if st.running:
             self.tg.send_markup(
@@ -209,8 +211,11 @@ class CommandsMixin:
                 "it, then open the setup again (➕ Add or remove projects or /setup).",
                 {"inline_keyboard": [[{"text": "⏹ Stop the task", "callback_data": "h:cancel"}]]})
             return False
+        wiz = self.wiz()
+        configured = bool(self.cfg.default_backend or st.backend_chosen)
         st.active = False
-        self.wiz().start(chat_id)
+        wiz.start(chat_id, projects_only=projects_only and configured
+                  and not wiz.setup_pending())
         return True
 
     # -- commands (returns True if handled) --
