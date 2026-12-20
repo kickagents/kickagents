@@ -209,3 +209,36 @@ def reset_suffix(iso_str):
     h, m = int(rel // 3600), int((rel % 3600) // 60)
     return f" (resets {local.strftime('%a %H:%M')}, in {h}h {m}m)" if h \
         else f" (resets {local.strftime('%a %H:%M')}, in {m}m)"
+
+
+# -- secret files (secretsend.py): the warning under a masked copy or a "not sent" note --
+SECRET_RISK = ("⚠️ Telegram chats are not end-to-end encrypted and are stored on Telegram's "
+               "servers. Sending the unmasked file is at your own risk.")
+SECRET_SEND_BUTTON = "⚠️ Send unmasked"
+SECRET_KEEP_BUTTON = "Keep masked"
+
+
+def secret_note(label, path, created=True):
+    """A secret file that was not sent at all (a key, a certificate, binary content)."""
+    what = "created (secret file, not sent)" if created else "(secret file, not sent)"
+    return f"🔒 {label} {what}. It's at:\n{path}"
+
+
+def secret_offer_text(label, path, masked, created=True):
+    """The message with the Send unmasked / Keep masked buttons."""
+    head = (f"🔒 {label} contains secrets, so the copy above has them masked." if masked
+            else secret_note(label, path, created))
+    return f"{head}\n\n{SECRET_RISK}"
+
+
+def secret_result(text, outcome, label=""):
+    """The offer message after a tap: the warning line gives way to what happened."""
+    base = text.split("\n\n" + SECRET_RISK)[0]
+    return base + "\n\n" + {
+        "sent": "⚠️ Unmasked file sent at your request.",
+        "changed": "⚠️ Unmasked file sent at your request (it changed since this message).",
+        "gone": f"❌ {label} is no longer there or not allowed: nothing sent.",
+        "big": f"📦 {label} is over 50 MB, too big for Telegram: nothing sent.",
+        "failed": f"❌ Couldn't send {label}.",
+        "expired": "(expired)",
+    }[outcome]

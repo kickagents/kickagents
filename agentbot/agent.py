@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 
-from . import approvals, config, navigation, oscompat, outputs, progress
+from . import approvals, config, navigation, oscompat, outputs, progress, secretfiles, secretsend
 from .telegram import send_quiet
 from .backends import Sink, is_auth_error, is_limit_answer, is_limit_text
 
@@ -93,6 +93,7 @@ def _send_new_files(tg, cfg, chat_id, cwd, before, touched, since, requested=(),
         return
 
     base = os.path.realpath(cwd) if cwd else ""     # files come back realpath'd
+    mask = getattr(cfg, "redact_secrets", True)
 
     def label(path):
         rel = os.path.relpath(path, base) if base else path
@@ -104,6 +105,9 @@ def _send_new_files(tg, cfg, chat_id, cwd, before, touched, since, requested=(),
             continue
         if too_big:
             tg.send(chat_id, f"📦 {label(path)} is over 50 MB, too big for Telegram. It's at:\n{path}")
+        elif mask and secretfiles.is_secret_file(path):     # masked + Send unmasked button
+            secretsend.send_secret(tg, send, chat_id, path, label(path),
+                                   created=path not in requested)
         elif not send(chat_id, path, f"📎 {label(path)}"):
             tg.send(chat_id, f"❌ Couldn't send {label(path)} - it's at:\n{path}")
     rest = files[outputs.MAX_SEND:]
