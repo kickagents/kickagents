@@ -4,8 +4,8 @@
 class Kickagents < Formula
   desc "Drive Claude Code, Codex and Cursor from your own Telegram bot"
   homepage "https://kickagents.com"
-  url "https://github.com/kickagents/kickagents/releases/download/v0.1.0/kickagents.tar.gz"
-  sha256 "REPLACE_WITH_SHA256_FROM_SHA256SUMS"
+  url "https://github.com/kickagents/kickagents/releases/download/v0.2.0/kickagents.tar.gz"
+  sha256 "81c0250c15ff7ea431e76eb512d9bddfecbe4f214717cc3a640301d7c0006a02"
   license "FSL-1.1-MIT"
 
   # macOS: python3 comes with the Command Line Tools, which Homebrew itself needs
