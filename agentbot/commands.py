@@ -7,7 +7,7 @@ import time
 DOUBLE_TAP_SEC = 1.5
 _PRO_DOWNLOAD = threading.Lock()     # one /license download at a time
 
-from . import approvals, backends, diag, hooks, keyboard, navigation, pro_download, ui, wizard
+from . import approvals, backends, diag, hooks, keyboard, navigation, pro_download, secretsend, ui, wizard
 from .menus import HELP
 
 
@@ -316,6 +316,9 @@ class CommandsMixin:
                 approvals.BROKER.on_callback(cbq, chat_id, data)
             else:
                 self.tg.answer_cbq(cbq_id, "This request has already been answered")
+            return
+        if data.startswith(secretsend.PREFIX):                # Send a secret file unmasked
+            secretsend.on_callback(self, cbq, chat_id, data)
             return
         if data.startswith("ab:"):                            # Cursor/Codex: allow + continue
             self._allow_blocked(cbq, chat_id, st, data)
