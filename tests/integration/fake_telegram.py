@@ -339,6 +339,12 @@ class FakeTelegram:
             if "reply_markup" in params:
                 m["markup"] = json.loads(params["reply_markup"]) if params["reply_markup"] else None
             return {"ok": True, "result": {"message_id": m["message_id"]}}
+        if method == "editMessageReplyMarkup":
+            m = self.messages.get(int(params.get("message_id") or 0))
+            if not m:
+                return {"ok": False, "error_code": 400, "description": "message not found"}
+            m["markup"] = json.loads(params["reply_markup"]) if params.get("reply_markup") else None
+            return {"ok": True, "result": {"message_id": m["message_id"]}}
         if method == "deleteMessage":
             m = self.messages.get(int(params.get("message_id") or 0))
             if m:

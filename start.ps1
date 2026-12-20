@@ -1,7 +1,7 @@
 # kickagents on Windows: start, stop and check the bot (start.sh does this on macOS/Linux).
 #
 #   .\start.ps1 start      start in the background (also runs at every login after install.ps1)
-#   .\start.ps1 stop       stop the bot and everything its agents started (until start)
+#   .\start.ps1 stop       stop the bot (until start); running agents may still finish
 #   .\start.ps1 restart    stop, then start
 #   .\start.ps1 status     running or not, and where the logs are
 #   .\start.ps1 logs       show the last lines of the logs
@@ -90,16 +90,45 @@ function Start-Bot {
     else { Write-Host "  kickagents did not start. See $Logs\bot.err.log"; exit 1 }
 }
 
+# The bot this supervisor started: python ...\bin\bot.py, and under a venv launcher the
+# real python it starts in turn (same command line). Only processes with that command line
+# are followed, so the agents the bot started are never in the list.
+function Get-BotPids([int]$SupervisorId) {
+    $bot = (Join-Path $Root "bin\bot.py").ToLowerInvariant()
+    try { $all = @(Get-CimInstance Win32_Process -ErrorAction Stop) } catch { return @() }
+    $found = @()
+    $parents = @($SupervisorId)
+    while ($parents.Count -gt 0) {
+        $next = @()
+        foreach ($p in $all) {
+            if ($parents -contains [int]$p.ParentProcessId -and $p.CommandLine -and
+                $p.CommandLine.ToLowerInvariant().Contains($bot) -and
+                -not ($found -contains [int]$p.ProcessId)) {
+                $found += [int]$p.ProcessId
+                $next += [int]$p.ProcessId
+            }
+        }
+        $parents = $next
+    }
+    return $found
+}
+
 function Stop-Bot {
     # first the marker, so the login task (at login, every 5 minutes) leaves it stopped
     New-Item -ItemType Directory -Force -Path $Logs | Out-Null
     Set-Content -LiteralPath $StopFile -Value "stopped by start.ps1 stop; start.ps1 start removes this" -Encoding ASCII
     $id = Get-SupervisorPid
     if (-not $id) { Write-Host "  kickagents is not running (it stays stopped until: $StartCmd start)."; return }
-    # /T: the bot, its agents and every command they started
-    & taskkill.exe /PID $id /T /F | Out-Null
+    # Only the supervisor and the bot, never with /T: agents that are still working keep
+    # running and may finish, as on macOS and Linux (Stop in Telegram ends a run). The bot
+    # is found before the supervisor goes: the parent link is how it is found. Not through
+    # Stop-ScheduledTask either: that would end every process the task started.
+    $bots = Get-BotPids $id
+    & taskkill.exe /PID $id /F | Out-Null
+    foreach ($b in $bots) { & taskkill.exe /PID $b /F | Out-Null }
     Remove-Item -LiteralPath $PidFile -ErrorAction SilentlyContinue
     Write-Host "  kickagents stopped (it stays stopped until: $StartCmd start)."
+    Write-Host "  Agents that were still working keep running and may finish."
 }
 
 switch ($Command.ToLower()) {

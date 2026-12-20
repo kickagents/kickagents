@@ -75,6 +75,26 @@ class CardTests(unittest.TestCase):
         self.assertEqual(len(tg.edits), 1)
         self.assertIn("<pre>", tg.edits[-1][1])
 
+    def test_every_new_live_card_is_reported_once(self):
+        tg, seen = FakeTG(), []
+        card = progress.ProgressCard(tg, 1, "Claude · api", "r:stop:3", min_interval=1)
+        card.on_live = seen.append
+        card.add("📄 Read · a.py")
+        card.update()
+        card.add("📄 Read · b.py")
+        card.update(force=True)                  # an edit: same card
+        card.split()                             # the agent speaks: the next card is new
+        card.add("📄 Read · c.py")
+        card.resume()
+        self.assertEqual(seen, [101, 102])
+
+    def test_a_broken_live_callback_never_stops_the_card(self):
+        tg = FakeTG()
+        card = progress.ProgressCard(tg, 1, "Claude", "r:stop:3", min_interval=1)
+        card.on_live = lambda mid: 1 / 0
+        card.update(force=True)
+        self.assertEqual(card.message_id, 101)
+
     def test_edits_are_throttled_and_identical_text_is_not_resent(self):
         tg = FakeTG()
         card = progress.ProgressCard(tg, 1, "Codex · web", "r:stop:1", min_interval=60)

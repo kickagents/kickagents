@@ -65,6 +65,7 @@ class ProgressCard:
         self.last_text = ""
         self.waiting = ""             # e.g. "waiting for your approval"
         self.dirty = False            # steps added since the last send/edit
+        self.on_live = None           # callable(message_id): a new card with Stop was sent
         self.lock = threading.Lock()
 
     @property
@@ -143,6 +144,11 @@ class ProgressCard:
             self.last_edit, self.last_text = now, text
             if self.message_id is None:
                 self.message_id = self._send(text, self._markup())
+                if self.message_id and self.on_live is not None:
+                    try:
+                        self.on_live(self.message_id)
+                    except Exception:  # noqa: BLE001 - the journal never stops a card
+                        pass
             else:
                 self._edit(text, self._markup())
 

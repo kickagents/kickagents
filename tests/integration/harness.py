@@ -116,9 +116,16 @@ class BotProcess:
             time.sleep(0.05)
         raise AssertionError("bot did not start:\n" + self.output())
 
-    def stop(self):
+    def stop(self, agents=False):
+        """End the bot. Its agents outlive it, as after a real crash or restart (macOS and
+        Linux: their own session; Windows: no kill-on-close job). `agents`: on Windows end
+        them too (taskkill /T, like `start.ps1 stop`)."""
         if self.proc and self.proc.poll() is None and IS_WINDOWS:
-            self.proc.terminate()                 # no process groups; the agents' jobs end with it
+            if agents:
+                subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"],
+                               capture_output=True, timeout=15)
+            if self.proc.poll() is None:
+                self.proc.terminate()
             self.proc.wait(10)
         if self.proc and self.proc.poll() is None:
             try:
@@ -138,7 +145,7 @@ class BotProcess:
         return self.start()
 
     def close(self):
-        self.stop()
+        self.stop(agents=True)
         self.tg.stop()
         shutil.rmtree(self.tmp, ignore_errors=True)
 

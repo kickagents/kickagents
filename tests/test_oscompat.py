@@ -125,6 +125,46 @@ class WindowsProcessTests(unittest.TestCase):
         self.assertEqual(closed, [77])
         run.assert_not_called()                        # taskkill only without a job
 
+    def test_agent_jobs_have_no_kill_on_close(self):
+        # owner decision: a bot crash or restart leaves the agents running on every OS, so
+        # the run's job only groups the processes for Stop: no limits are set on it
+        k = mock.Mock()
+        k.CreateJobObjectW.return_value = 1234
+        with mock.patch.object(oscompat, "_kernel32", return_value=k):
+            self.assertEqual(oscompat._new_job(), 1234)
+        k.SetInformationJobObject.assert_not_called()
+        self.assertFalse(hasattr(oscompat, "_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE"))
+
+    def test_finished_runs_close_their_job_without_ending_anything(self):
+        k = mock.Mock()
+        done = mock.Mock(pid=11)
+        done.poll.return_value = 0
+        oscompat._JOBS[11] = (done, 99)
+        self.addCleanup(oscompat._JOBS.clear)
+        new = mock.Mock(pid=12, _handle=5)
+        k.CreateJobObjectW.return_value = 100
+        k.AssignProcessToJobObject.return_value = 1
+        with mock.patch.object(oscompat, "IS_WINDOWS", True), \
+                mock.patch.object(oscompat, "_kernel32", return_value=k), \
+                _fake_wintypes():
+            oscompat.track(new)
+        k.TerminateJobObject.assert_not_called()
+        self.assertIn(mock.call.CloseHandle(99), k.mock_calls)
+        self.assertEqual(list(oscompat._JOBS), [12])
+
+    def test_stop_terminates_the_job_of_the_run(self):
+        k = mock.Mock()
+        oscompat._JOBS[21] = (mock.Mock(), 77)
+        self.addCleanup(oscompat._JOBS.clear)
+        with mock.patch.object(oscompat, "IS_WINDOWS", True), \
+                mock.patch.object(oscompat, "_kernel32", return_value=k), \
+                _fake_wintypes(), \
+                mock.patch("subprocess.run") as run:
+            oscompat.kill_tree(21)
+        k.TerminateJobObject.assert_called_once_with(77, 1)
+        k.CloseHandle.assert_called_once_with(77)
+        run.assert_not_called()
+
     def test_track_is_a_no_op_elsewhere(self):
         with mock.patch.object(oscompat, "IS_WINDOWS", False):
             self.assertIsNone(oscompat.track(object()))
@@ -172,6 +212,53 @@ class ChannelTests(unittest.TestCase):
         address, data, reply = self._roundtrip(False)
         self.assertTrue(address.endswith("s.sock"))
         self.assertEqual((data, reply), (b"hello", b"ok\n"))
+
+
+def _fake_wintypes():
+    """ctypes.wintypes with HANDLE(h) == h, without importing the real one (it fails on
+    Linux with Python 3.8)."""
+    import contextlib
+    import ctypes
+    import types
+    fake = types.SimpleNamespace(HANDLE=lambda h: h, DWORD=int)
+    stack = contextlib.ExitStack()
+    stack.enter_context(mock.patch.dict(sys.modules, {"ctypes.wintypes": fake}))
+    stack.enter_context(mock.patch.object(ctypes, "wintypes", fake, create=True))
+    return stack
+
+
+class PidAliveTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "POSIX branch")
+    def test_posix(self):
+        self.assertTrue(oscompat.pid_alive(os.getpid()))
+        with mock.patch("os.kill", side_effect=ProcessLookupError):
+            self.assertIs(oscompat.pid_alive(123), False)
+        with mock.patch("os.kill", side_effect=PermissionError):
+            self.assertIs(oscompat.pid_alive(123), True)
+        with mock.patch("os.kill") as kill:
+            oscompat.pid_alive(123)
+        kill.assert_called_once_with(123, 0)         # signal 0: only asks
+
+    def test_unknown_pids(self):
+        for pid in (None, "", "abc", 0, -5):
+            self.assertIsNone(oscompat.pid_alive(pid))
+
+    def test_windows_never_uses_os_kill(self):
+        # os.kill(pid, 0) on Windows would END the process
+        with mock.patch.object(oscompat, "IS_WINDOWS", True), \
+                mock.patch("os.kill") as kill, \
+                mock.patch.object(oscompat, "_pid_alive_windows", return_value=False) as w:
+            self.assertIs(oscompat.pid_alive(55), False)
+        kill.assert_not_called()
+        w.assert_called_once_with(55)
+
+    def test_windows_query_failure_is_unknown(self):
+        with mock.patch.object(oscompat, "_kernel32", side_effect=OSError("no kernel32")):
+            self.assertIsNone(oscompat._pid_alive_windows(55))
+
+    @unittest.skipUnless(os.name == "nt", "real Windows API")
+    def test_windows_real(self):
+        self.assertTrue(oscompat.pid_alive(os.getpid()))
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import agent, approvals, backends, hooks, navigation, wizard
+from . import agent, approvals, backends, hooks, navigation, oscompat, wizard
 from .config import FREE_NAVIGATION_WARNING, Config, scrub_secret_env
 from .persist import Persist
 from .state import Store
@@ -142,6 +142,57 @@ class App(CommandsMixin, IntakeMixin):
             if getattr(self, "_project_notice", ""):
                 self.tg.send(cid, self._project_notice)
 
+    def _restart_notices(self):
+        """Runs that were going when the bot stopped (crash, restart, Pro update). Their
+        agents were left running on purpose and may still finish, but nothing reads their
+        answer or approval prompts any more: tell the owner, and take the dead Stop button
+        off the old card. Nothing is killed. Never stops the startup."""
+        try:
+            pending = self.persist.pop_pending()
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] restart journal: {e}", file=sys.stderr)
+            return
+        allowed = self.cfg.allowed_ids
+        for item in pending:
+            try:
+                if isinstance(item, tuple):                  # older shape: (chat_id, prompt)
+                    item = {"chat_id": item[0], "prompt": item[1]}
+                chat_id = item["chat_id"]
+                if allowed and chat_id not in allowed:
+                    continue
+                if item.get("card"):
+                    self.tg.call("editMessageReplyMarkup", {
+                        "chat_id": chat_id, "message_id": item["card"],
+                        "reply_markup": json.dumps({"inline_keyboard": []})}, timeout=15)
+            except Exception as e:  # noqa: BLE001 - an old card may be gone: still notify
+                print(f"[warn] restart notice card: {e}", file=sys.stderr)
+            try:
+                self.tg.send(item["chat_id"], self._restart_notice_text(item))
+            except Exception as e:  # noqa: BLE001
+                print(f"[warn] restart notice: {e}", file=sys.stderr)
+
+    def _restart_notice_text(self, item):
+        name = item.get("backend") or ""
+        backend = backends.REGISTRY.get(name)
+        label = (getattr(backend, "label", "") or name.capitalize()) if backend else ""
+        cwd = item.get("cwd") or ""
+        folder = os.path.basename(os.path.normpath(cwd)) if cwd else ""
+        prompt = " ".join(str(item.get("prompt") or "").split())
+        task = f" (“{prompt[:60]}{'…' if len(prompt) > 60 else ''}”)" if prompt else ""
+        if label and folder:
+            head = f"⚠️ The bot restarted while {label} was working in `{folder}`{task}."
+        elif label:
+            head = f"⚠️ The bot restarted while {label} was working{task}."
+        else:
+            head = f"⚠️ The bot restarted while your request was running{task}."
+        if oscompat.pid_alive(item.get("pid")) is False:
+            state = "The agent has stopped too, so the task may be unfinished."
+        else:
+            state = "The agent may still finish, but its answer will not come here."
+        again = "Send the task again or /resume to continue." \
+            if "/resume" in self.hooks.commands else "Send the task again to continue."
+        return f"{head} {state} {again}"
+
     def _startup_setup(self):
         """Point the owner (or the person installing) at the next setup step."""
         if not self.cfg.allowed_ids:
@@ -241,9 +292,7 @@ class App(CommandsMixin, IntakeMixin):
             self.set_menu_for(cid, st)
         self.start_approvals()
         self.hooks.emit("startup", self)                     # Pro: re-arm auto-continue
-        for chat_id, prompt in self.persist.pop_pending():   # restarted mid-request
-            self.tg.send(chat_id, "⚠️ The bot restarted while your request was running "
-                                  f"(“{prompt[:60]}”) - it didn't finish; please resend.")
+        self._restart_notices()                              # restarted mid-request
         self._startup_notices()
         self._startup_setup()
         self.audit(event="startup", allowed_ids=sorted(self.cfg.allowed_ids))

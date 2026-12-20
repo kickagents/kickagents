@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 from agentbot import app, approvals, commands, hooks  # noqa: E402
 from agentbot.config import Project  # noqa: E402
+from agentbot.persist import Persist  # noqa: E402
 from test_app import cfg, fake_app  # noqa: E402
 
 
@@ -740,7 +741,8 @@ class AppRunLoopTests(Case):
         b, st = self.bot(default_backend="claude")
         b.started_at = time.time()
         b.persist = SimpleNamespace(save_chat=lambda *a: None,
-                                    pop_pending=lambda: [(1, "build the thing")])
+                                    pop_pending=lambda: [{"chat_id": 1,
+                                                          "prompt": "build the thing"}])
         handled = []
 
         def handle_message(msg):
@@ -782,6 +784,111 @@ class AppRunLoopTests(Case):
         self.assertIn("The bot restarted while your request was running (“build the thing”)",
                       self.texts(b)[0])
         self.assertIn("[error] update: handler bug", sys.stderr.getvalue())
+
+
+class RestartNoticeTests(Case):
+    """Runs that were going when the bot stopped: one notice each, the dead Stop button
+    removed, nothing killed, and a broken journal never stops the startup."""
+
+    def notices(self, entries, alive=None, resume=False, calls=None, call_error=None):
+        b, _st = self.bot(default_backend="claude")
+        b.persist = SimpleNamespace(pop_pending=lambda: entries)
+
+        def call(method, params, timeout=None):
+            if calls is not None:
+                calls.append((method, params))
+            if call_error:
+                raise call_error
+            return {"ok": True}
+        b.tg.call = call
+        if resume:
+            b.hooks.commands["/resume"] = lambda *a: None
+        with mock.patch.object(app.oscompat, "pid_alive", return_value=alive) as pa, \
+                mock.patch.object(app.oscompat, "kill_tree") as kill:
+            b._restart_notices()
+        kill.assert_not_called()                         # never kills anything
+        return b, pa
+
+    def test_names_the_agent_and_folder_and_removes_the_stop_button(self):
+        calls = []
+        b, pa = self.notices([{"chat_id": 1, "prompt": "build it", "backend": "codex",
+                               "cwd": "/w/my-app", "card": 55, "pid": 4242}],
+                             alive=True, resume=True, calls=calls)
+        [text] = self.texts(b)
+        self.assertEqual(text, "⚠️ The bot restarted while Codex was working in `my-app` "
+                               "(“build it”). The agent may still finish, but its answer "
+                               "will not come here. Send the task again or /resume to continue.")
+        self.assertEqual(calls, [("editMessageReplyMarkup", {
+            "chat_id": 1, "message_id": 55,
+            "reply_markup": json.dumps({"inline_keyboard": []})})])
+        pa.assert_called_once_with(4242)
+
+    def test_free_edition_does_not_offer_resume(self):
+        b, _ = self.notices([{"chat_id": 1, "backend": "claude", "cwd": "/w/p"}])
+        self.assertTrue(self.texts(b)[0].endswith("Send the task again to continue."))
+        self.assertNotIn("/resume", self.texts(b)[0])
+
+    def test_an_agent_that_is_gone_is_called_stopped(self):
+        b, _ = self.notices([{"chat_id": 1, "backend": "claude", "cwd": "/w/p", "pid": 9}],
+                            alive=False)
+        self.assertIn("The agent has stopped too", self.texts(b)[0])
+
+    def test_unknown_agent_and_long_prompt(self):
+        b, _ = self.notices([{"chat_id": 1, "prompt": "x" * 100}])
+        self.assertIn("while your request was running (“" + "x" * 60 + "…”)", self.texts(b)[0])
+
+    def test_a_card_that_cannot_be_edited_still_gets_a_notice(self):
+        b, _ = self.notices([{"chat_id": 1, "backend": "claude", "card": 3}],
+                            call_error=RuntimeError("message to edit not found"))
+        self.assertIn("The bot restarted while Claude was working", self.texts(b)[0])
+
+    def test_chats_no_longer_allowed_are_skipped(self):
+        b, _ = self.notices([{"chat_id": 999, "backend": "claude"},
+                             {"chat_id": 1, "backend": "claude"}])
+        self.assertEqual([c for c, _t in b.tg.sent], [1])
+
+    def test_a_broken_journal_never_stops_the_startup(self):
+        b, _st = self.bot()
+
+        def broken():
+            raise ValueError("bad file")
+        b.persist = SimpleNamespace(pop_pending=broken)
+        b._restart_notices()
+        self.assertEqual(self.texts(b), [])
+
+    def test_a_failing_send_does_not_stop_the_other_notices(self):
+        b, _st = self.bot(default_backend="claude")
+        b.cfg = dataclasses.replace(b.cfg, allowed_ids={1, 2})
+        b.persist = SimpleNamespace(pop_pending=lambda: [{"chat_id": 1}, {"chat_id": 2}])
+        sent = []
+
+        def send(chat_id, text):
+            if chat_id == 1:
+                raise OSError("network")
+            sent.append(chat_id)
+        b.tg.send = send
+        b._restart_notices()
+        self.assertEqual(sent, [2])
+
+    def test_spawn_journals_the_run_and_clears_it_at_the_end(self):
+        b, st = self.bot(default_backend="claude")
+        p = Persist(os.path.join(self.dir, "state.json"))
+        b.persist = p
+        st.cwd = self.proj
+        seen = {}
+
+        def fake_run(tg, cfg_, backend, prompt, cwd, session, chat_id, st_, runner_cls=None):
+            st_.journal(card=7, pid=1234)
+            seen.update(p.data["inflight"]["1"])
+            return session, None
+        with mock.patch("agentbot.intake.run_stream", fake_run):
+            st.running = True
+            b._spawn(1, st, 1, "do the thing")
+            self.assertTrue(wait_until(lambda: not st.running))
+        self.assertEqual((seen["prompt"], seen["backend"], seen["cwd"], seen["card"],
+                          seen["pid"]), ("do the thing", "claude", self.proj, 7, 1234))
+        self.assertEqual(p.data["inflight"], {})
+        self.assertIsNone(st.journal)
 
 
 if __name__ == "__main__":
