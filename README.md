@@ -66,6 +66,10 @@ the free edition gets no artificial limits added later.
   - **Cursor:** `cursor-agent` on PATH, `cursor-agent login`.
   - **Codex:** `codex` on PATH, `codex login`.
 
+On **Windows 10 or 11**: Python 3.9+ (`winget install Python.Python.3.13`, or
+[python.org](https://www.python.org/downloads/windows/)) and the built-in PowerShell; no
+Administrator rights needed.
+
 ## Setup (5 minutes)
 
 1. **Create your bot:** message [@BotFather](https://t.me/BotFather), send `/newbot`,
@@ -83,12 +87,23 @@ the free edition gets no artificial limits added later.
    and runs `install.sh` ([read it first](https://kickagents.com/install)). On a Mac
    without Apple's Command Line Tools (they include Python 3) it opens their installer.
 
+   **On Windows**, in a normal (not Administrator) PowerShell window:
+   ```powershell
+   irm https://kickagents.com/install.ps1 | iex
+   ```
+   It downloads the latest release into `%LOCALAPPDATA%\kickagents`, checks it against
+   `SHA256SUMS` and runs `install.ps1` ([read it first](https://kickagents.com/install.ps1)).
+   From a download or clone of this repository run it yourself:
+   `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1`.
+
    `install.sh` checks Python and your agent CLIs, asks for the bot token (and verifies it with
    Telegram), saves everything to `secrets.env` (`chmod 600`) and starts the bot in the
    background: a LaunchAgent on macOS, a `systemd --user` service on Linux.
-   It also gives your bot the kickagents name, avatar, description, about text and
-   command menu. Change any of it later in @BotFather; reapply it with
-   `./install.sh --brand`, or skip it with `./install.sh --no-brand`.
+   `install.ps1` does the same on Windows and starts the bot through the scheduled task
+   `kickagents` (at every login, no admin rights). It also gives your bot the kickagents
+   name, avatar, description, about text and command menu. Change any of it later in
+   @BotFather; reapply it with `./install.sh --brand`, or skip it with
+   `./install.sh --no-brand` (Windows: `install.ps1 -Brand`, `-NoBrand`).
 3. **Open the link it prints** on your phone and press Start. The link carries a
    one-time pairing code: the account that opens it becomes the bot's only owner.
 4. **Finish in Telegram:** pick your agent and the project folders with buttons (found
@@ -220,6 +235,21 @@ Without a systemd user manager (containers, WSL) they run the bot in the backgro
 `bin/supervise.py` instead: it restarts the bot after a crash, keeps its logs in `logs/`,
 and does not start again after a reboot.
 
+On Windows, `start.ps1` is the control file. From any PowerShell window:
+
+```powershell
+$ka = "$env:LOCALAPPDATA\kickagents\start.ps1"   # or wherever you installed it
+powershell -NoProfile -ExecutionPolicy Bypass -File $ka status   # running or not, logs folder
+powershell -NoProfile -ExecutionPolicy Bypass -File $ka stop      # stop the bot and its agents
+powershell -NoProfile -ExecutionPolicy Bypass -File $ka start     # start in the background
+powershell -NoProfile -ExecutionPolicy Bypass -File $ka restart
+```
+
+Also `logs` (last lines), `terminal` (run in this window) and `uninstall` (stop and remove
+the login task; files and settings stay). The scheduled task `kickagents` runs
+`bin/supervise.py` at every login (and checks every 5 minutes): it restarts the bot after a
+crash, keeps its logs in `logs\`, and after `stop` leaves it stopped until `start`.
+
 **macOS menu bar indicator.** When `swift` is available, `start.sh` also starts a small
 status-bar icon that shows the bot is running (`Hide Icon`, `Quit kickagents`). It runs no
 commands. Disable it with `TG_AGENT_MENU_BAR="0"`.
@@ -228,6 +258,7 @@ commands. Disable it with `TG_AGENT_MENU_BAR="0"`.
 
 ```
 start.sh        entry point             bin/bot.py     Python entry point
+start.ps1       Windows entry point     bin/supervise.py  keeps it running (Windows, no systemd)
 agentbot/       the bot (open core)     tests/         unit and end-to-end tests
 templates/      secrets and launchd templates
 ```
