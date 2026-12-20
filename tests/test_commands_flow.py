@@ -157,11 +157,12 @@ class RunningRequestTests(Case):
         with mock.patch("agentbot.wizard.find_agents", return_value=[]):
             self.cmd(b, "/setup")
             b.handle_callback(self.cbq("h:setup"))
+            b.handle_callback(self.cbq("h:setprj", msg_id=12))
         self.assertIsNone(p.poll())
         self.assertFalse(st.cancelled)
         self.assertTrue(st.active)
         self.assertFalse(b.wiz().active(1))
-        self.assertEqual(len(b.tg.markup), 2)
+        self.assertEqual(len(b.tg.markup), 3)
         for _c, text, markup in b.tg.markup:
             self.assertIn("still running", text)
             self.assertIn("h:cancel", json.dumps(markup))
@@ -169,6 +170,12 @@ class RunningRequestTests(Case):
         with mock.patch("agentbot.wizard.find_agents", return_value=[]):
             b.handle_callback(self.cbq("h:setup", msg_id=11))
         self.assertTrue(b.wiz().active(1))
+        self.assertFalse(st.active)
+        b.wiz().chats.clear()
+        st.active = True
+        with mock.patch("agentbot.wizard.find_repos", return_value=[]):
+            b.handle_callback(self.cbq("h:setprj", msg_id=13))   # the shortcut opens too
+        self.assertEqual(b.wiz().chats[1]["step"], "projects")
         self.assertFalse(st.active)
 
     def test_new_while_running_kills_the_agent_and_clears_the_session(self):
