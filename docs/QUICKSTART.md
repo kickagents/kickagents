@@ -109,6 +109,7 @@ Useful next:
   starts it again. To stop it for good: `systemctl --user disable --now kickagents`;
   `systemctl --user enable --now kickagents` starts it again.
 - Windows: `powershell -NoProfile -ExecutionPolicy Bypass -File "<folder>\start.ps1" stop`
-  stops the bot and its agents; it stays stopped, also after a login, until `start`.
+  stops the bot (agents that are still working keep running and may finish); it stays
+  stopped, also after a login, until `start`.
   `status`, `restart` and `logs` work the same way; `uninstall` also removes the login
   task. The installer prints the exact command with your folder.
