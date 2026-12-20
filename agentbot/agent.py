@@ -13,14 +13,12 @@ import collections
 import json
 import os
 import secrets
-import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 
-from . import approvals, config, navigation, oscompat, outputs, progress, secretfiles
+from . import approvals, config, navigation, oscompat, outputs, progress, secretfiles, secretsend
 from .telegram import send_quiet
 from .backends import Sink, is_auth_error, is_limit_answer, is_limit_text
 
@@ -107,8 +105,9 @@ def _send_new_files(tg, cfg, chat_id, cwd, before, touched, since, requested=(),
             continue
         if too_big:
             tg.send(chat_id, f"📦 {label(path)} is over 50 MB, too big for Telegram. It's at:\n{path}")
-        elif mask and path not in requested and secretfiles.is_secret_file(path):
-            _send_secret_file(tg, send, chat_id, path, label(path))
+        elif mask and secretfiles.is_secret_file(path):     # masked + Send unmasked button
+            secretsend.send_secret(tg, send, chat_id, path, label(path),
+                                   created=path not in requested)
         elif not send(chat_id, path, f"📎 {label(path)}"):
             tg.send(chat_id, f"❌ Couldn't send {label(path)} - it's at:\n{path}")
     rest = files[outputs.MAX_SEND:]
@@ -116,28 +115,6 @@ def _send_new_files(tg, cfg, chat_id, cwd, before, touched, since, requested=(),
         tg.send(chat_id, f"📦 {len(rest)} more new file(s) not attached:\n"
                          + "\n".join(label(p) for p in rest[:20])
                          + ("\n…" if len(rest) > 20 else ""))
-
-
-def _send_secret_file(tg, send, chat_id, path, label):
-    """A new secret-looking file (secretfiles.is_secret_file): send a masked copy under the
-    same name from a temp folder, or only a note for keys, keystores and binary content.
-    The masked copy never touches the project folder."""
-    content = secretfiles.masked_content(path)
-    if content is None:
-        tg.send(chat_id, f"🔒 {label} created (secret file, not sent). It's at:\n{path}")
-        return
-    tmp = tempfile.mkdtemp(prefix="kickagents-masked-")
-    try:
-        copy = os.path.join(tmp, os.path.basename(path))
-        with open(copy, "w", encoding="utf-8", newline="") as f:
-            f.write(content)
-        ok = send(chat_id, copy, f"📎 {label} (secret values masked)")
-    except OSError:
-        ok = False
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    if not ok:
-        tg.send(chat_id, f"🔒 {label} created (secret file, not sent). It's at:\n{path}")
 
 
 def fit_command_line(backend, argv, prompt):

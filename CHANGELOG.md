@@ -10,14 +10,23 @@ All notable changes to the open core are listed here. Versions follow
   `pyproject.toml` check for 3.9+, and CI tests 3.9 as the oldest version on Linux, macOS
   and Windows. The Pro add-on is built only for 3.9+. macOS's own python3 (Command Line
   Tools) is 3.9, so nothing changes there.
+- Secret files now ask before going out in full. A secret-looking file the agent creates
+  or names in `[[send: path]]` (until now sent as is) is sent masked, or as a
+  "🔒 not sent" note for keys and certificates, followed by a warning that Telegram chats
+  are not end-to-end encrypted and are stored on Telegram's servers, with two buttons:
+  "⚠️ Send unmasked" sends the real file, read from disk at that moment (a file that
+  changed since is sent and flagged, a removed one is not), at the user's own risk;
+  "Keep masked" removes the buttons. The buttons expire after 1 hour and after a restart,
+  work once, and only for the owner in that chat. `TG_AGENT_REDACT_SECRETS=0` sends every
+  file as is without asking, as before.
+
 - A new secret-looking file the agent creates (`.env`, `.env.*`, `secrets.env`,
   `credentials.json`, `.npmrc`, `.netrc`, `*.pem`, `*.key`, `id_rsa`, `*.p12`/`*.pfx`, ...)
   is no longer attached as is. Text files go out under the same name with every value
   replaced by `***` (keys, comments and empty values kept, known token formats masked);
   private keys, certificates, keystores and binary files are not sent, only a
   "🔒 <name> created (secret file, not sent)" note. The masked copy lives in a temp folder,
-  never in the project. Follows `TG_AGENT_REDACT_SECRETS`; files named in `[[send: path]]`
-  are unchanged.
+  never in the project. Follows `TG_AGENT_REDACT_SECRETS`.
 
 - `/license <key>` in the free edition downloads Pro in the background: Stop, Allow/Deny
   and new messages keep working during the download (up to 200 MB), a second `/license`

@@ -148,8 +148,12 @@ class SendNewSecretFilesTests(unittest.TestCase):
         tg, d, _ = self._run([(".env", "A=b\n", "w")], redact=False)
         self.assertEqual(tg.docs[0][:2], (os.path.join(d, ".env"), "A=b\n"))
 
-    def test_requested_file_is_not_masked(self):
+    def test_requested_file_is_masked_too(self):
         tg, d, _ = self._run([(".env", "A=b\n", "w")], requested=[".env"])
+        self.assertEqual([body for _, body, _ in tg.docs], ["A=***\n"])
+
+    def test_requested_file_as_is_when_masking_off(self):
+        tg, d, _ = self._run([(".env", "A=b\n", "w")], redact=False, requested=[".env"])
         self.assertEqual([body for _, body, _ in tg.docs], ["A=b\n"])
 
 
