@@ -35,7 +35,7 @@ function Find-Python {
     foreach ($c in $candidates) {
         $exe = $c[0]; $pre = @($c | Select-Object -Skip 1)
         try {
-            $out = & $exe @pre -c "import sys; print(sys.executable); print(int(sys.version_info >= (3, 8)))" 2>$null
+            $out = & $exe @pre -c "import sys; print(sys.executable); print(int(sys.version_info >= (3, 9)))" 2>$null
         } catch { continue }
         if ($LASTEXITCODE -ne 0 -or -not $out) { continue }
         $lines = @($out)
@@ -76,7 +76,7 @@ if (-not ([IO.Path]::GetFullPath($Root) + '\').StartsWith($profileDir, [StringCo
 }
 $script:Py = Find-Python
 if (-not $script:Py) {
-    Say-Fail "Python 3.8+ not found."
+    Say-Fail "Python 3.9+ not found."
     Write-Host "    Install it from https://www.python.org/downloads/windows/ or: winget install Python.Python.3.13"
     Write-Host "    Then open a new PowerShell window and run this again."
     exit 1

@@ -11,7 +11,7 @@ description = "Drive Claude Code, Codex and Cursor from your own Telegram bot, o
 readme = "README.md"
 license = { text = "FSL-1.1-MIT" }
 authors = [{ name = "Aliaksei Kisel" }]
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 dependencies = []
 
 [project.urls]

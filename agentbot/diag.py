@@ -121,6 +121,6 @@ def report(app, run=_run):
     lines.append(f"Audit log: {'mode ' + log_mode if log_mode else 'not created yet'}")
     lines.append(f"Start mode: {os.environ.get('TG_AGENT_START_MODE') or 'not set'}"
                  f" · pid {os.getpid()}")
-    if sys.version_info < (3, 8):
-        lines.append("⚠️ Python 3.8+ is required")
+    if sys.version_info < (3, 9):
+        lines.append("⚠️ Python 3.9+ is required")
     return "\n".join(lines)

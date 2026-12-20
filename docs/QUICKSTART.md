@@ -5,7 +5,7 @@ From zero to your first task in about five minutes. For the full reference see t
 
 ## 1. Check the machine
 
-- macOS or Linux with Python 3.8 or newer: `python3 -V`.
+- macOS or Linux with Python 3.9 or newer: `python3 -V`.
 - At least one agent CLI installed **and logged in on this computer**:
 
   | Agent | On PATH as | Log in with |

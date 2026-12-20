@@ -15,7 +15,7 @@ Never post your bot token or `secrets.env` when asking for help.
 
 ## Python version
 
-**Symptom:** the installer says `python3 not found` or `Python 3.8+ is required`.
+**Symptom:** the installer says `python3 not found` or `Python 3.9+ is required`.
 
 - macOS: `xcode-select --install` or `brew install python`, then open a new terminal.
 - Linux: install `python3` with your package manager (e.g. `sudo apt install python3`).

@@ -33,9 +33,9 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertEqual(strict_flags(runs[0]), local)
 
     def test_matrix_covers_every_system_and_release_waits_for_it(self):
-        for os_name, python in (("ubuntu-22.04", "3.8"), ("ubuntu-22.04", "3.13"),
-                                ("macos-latest", "3.13"), ("macos-15-intel", "3.8"),
-                                ("windows-latest", "3.8"), ("windows-latest", "3.13"),
+        for os_name, python in (("ubuntu-22.04", "3.9"), ("ubuntu-22.04", "3.13"),
+                                ("macos-latest", "3.13"), ("macos-15-intel", "3.9"),
+                                ("windows-latest", "3.9"), ("windows-latest", "3.13"),
                                 ("windows-11-arm", "3.13")):
             self.assertRegex(self.ci, rf"- os: {re.escape(os_name)}\b[^\n]*\n\s+python: \"{python}\"")
         release = self.ci.split("\n  release:", 1)[1]
@@ -45,6 +45,28 @@ class CiWorkflowTests(unittest.TestCase):
     def test_no_second_test_workflow(self):
         workflows = sorted(os.listdir(os.path.join(ROOT, ".github", "workflows")))
         self.assertEqual(workflows, ["ci.yml"])
+
+
+class PythonMinimumTests(unittest.TestCase):
+    """One promised minimum (3.9: the Pro add-on is built for 3.9+) in every check and doc,
+    and CI tests exactly that version."""
+
+    def test_checks_docs_and_ci_agree_on_python_3_9(self):
+        for rel, needle in (("install.sh", "sys.version_info >= (3, 9)"),
+                            ("install.sh", "Python 3.9+ is required"),
+                            ("install.ps1", "sys.version_info >= (3, 9)"),
+                            ("install.ps1", "Python 3.9+ not found"),
+                            ("agentbot/diag.py", "sys.version_info < (3, 9)"),
+                            ("pyproject.toml", 'requires-python = ">=3.9"'),
+                            ("README.md", "Python 3.9+"),
+                            ("CONTRIBUTING.md", "Python 3.9+"),
+                            ("docs/QUICKSTART.md", "Python 3.9 or newer"),
+                            (".github/workflows/ci.yml", 'python: "3.9"               # the oldest')):
+            self.assertIn(needle, read(rel), rel)
+        for rel in ("install.sh", "install.ps1", "agentbot/diag.py", "pyproject.toml", "README.md",
+                    "CONTRIBUTING.md", "docs/QUICKSTART.md", "docs/TROUBLESHOOTING.md",
+                    ".github/PULL_REQUEST_TEMPLATE.md", ".github/workflows/ci.yml"):
+            self.assertNotRegex(read(rel), r"3\.8\b|\(3, 8\)", rel)
 
 
 if __name__ == "__main__":

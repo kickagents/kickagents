@@ -59,7 +59,7 @@ the free edition gets no artificial limits added later.
 
 ## Requirements
 
-- macOS or Linux with **Python 3.8+**.
+- macOS or Linux with **Python 3.9+**.
 - A Telegram account.
 - At least one agent CLI installed and logged in:
   - **Claude Code:** `claude` on PATH (subscription or API key).
