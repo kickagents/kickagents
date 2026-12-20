@@ -180,6 +180,29 @@ class WindowsProcessTests(unittest.TestCase):
         acl.assert_not_called()
 
 
+class PidAliveTests(unittest.TestCase):
+    def test_this_process_is_alive_and_a_finished_one_is_not(self):
+        import subprocess
+        self.assertTrue(oscompat.pid_alive(os.getpid()))
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        self.assertFalse(oscompat.pid_alive(p.pid))
+
+    @unittest.skipIf(os.name == "nt", "Windows asks OpenProcess, never os.kill")
+    def test_unsure_means_alive(self):
+        self.assertTrue(oscompat.pid_alive(0))
+        with mock.patch.object(oscompat.os, "kill", side_effect=PermissionError):
+            self.assertTrue(oscompat.pid_alive(12345))
+
+    def test_windows_never_signals_the_process(self):
+        # os.kill(pid, 0) ends a process on Windows; without kernel32 the answer is "alive"
+        with mock.patch.object(oscompat, "IS_WINDOWS", True), \
+                mock.patch.object(oscompat, "_kernel32", side_effect=OSError), \
+                mock.patch.object(oscompat.os, "kill") as kill:
+            self.assertTrue(oscompat.pid_alive(12345))
+        kill.assert_not_called()
+
+
 class ChannelTests(unittest.TestCase):
     def _roundtrip(self, windows):
         d = tempfile.mkdtemp()
