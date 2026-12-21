@@ -415,7 +415,7 @@ class ApprovalBroker:
             card.waiting = "waiting for your approval" if waiting else ""
             try:
                 card.update(force=True)
-            except Exception as e:
+            except Exception as e:  # a card glitch must not block a decision
                 logger.warning("approvals card: %s", e, exc_info=True)
 
     def _resolve(self, req, allow, reason, card_text):

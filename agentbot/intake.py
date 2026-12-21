@@ -344,7 +344,7 @@ class IntakeMixin:
             if st.auth_failed and not st.cancelled and \
                     not self.hooks.emit("auth_failed", self, chat_id, st):
                 self._login_notice(chat_id, st)
-        except Exception as e:
+        except Exception as e:           # never let the worker die silently
             logger.exception("request in chat %s failed", chat_id)
             self.audit(event="prompt_error", backend=backend.name, error=str(e)[:300])
             try:

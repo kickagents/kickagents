@@ -68,7 +68,7 @@ class Hooks:
         for fn in self.handlers.get(event, ()):
             try:
                 handled = bool(fn(*args)) or handled
-            except Exception as e:
+            except Exception as e:  # a Pro hook bug must not break the core
                 logger.warning("pro hook %s: %s", event, e, exc_info=True)
         return handled
 
@@ -78,7 +78,7 @@ class Hooks:
         if self.allows_fn is not None:
             try:
                 return bool(self.allows_fn(feature, n))
-            except Exception as e:
+            except Exception as e:  # a Pro bug must not lock the user out
                 logger.warning("pro allows(%s, %s): %s", feature, n, e, exc_info=True)
         return n <= FREE_LIMITS.get(feature, 0)
 
@@ -99,7 +99,7 @@ def load_pro(app: Any, importer: Callable[[], Any] | None = None) -> ModuleType 
         if pro.activate(app, app.hooks):
             app.hooks.edition = "pro"
             return pro
-    except Exception as e:
+    except Exception as e:  # never fail startup over Pro
         logger.warning("Pro failed to activate, running the free edition: %s", e,
                        exc_info=True)
     app.hooks.__init__()                          # drop anything half-registered

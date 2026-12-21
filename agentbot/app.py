@@ -149,7 +149,7 @@ class App(CommandsMixin, IntakeMixin):
         off the old card. Nothing is killed. Never stops the startup."""
         try:
             pending = self.persist.pop_pending()
-        except Exception as e:
+        except Exception as e:  # never stop the startup over the journal
             logger.warning("restart journal: %s", e, exc_info=True)
             return
         allowed = self.cfg.allowed_ids
@@ -314,7 +314,7 @@ class App(CommandsMixin, IntakeMixin):
                         self.handle_callback(upd["callback_query"])
                     elif upd.get("message"):
                         self.handle_message(upd["message"])
-                except Exception:
+                except Exception:                # one bad update must not stop the bot
                     logger.exception("update %s failed", upd.get("update_id"))
 
 

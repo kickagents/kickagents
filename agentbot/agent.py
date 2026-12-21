@@ -89,7 +89,7 @@ def _send_new_files(tg, cfg, chat_id, cwd, before, touched, since, requested=(),
     try:
         files += [p for p in outputs.new_files(cwd, before, touched, since, exclude, existed)
                   if p not in files]
-    except Exception as e:
+    except Exception as e:  # never fail a turn over this
         logger.warning("new-file scan: %s", e, exc_info=True)
     if not files:
         return
@@ -207,7 +207,7 @@ class Runner:
         if callable(note):
             try:
                 note(**fields)
-            except Exception as e:
+            except Exception as e:  # never fail a run over this
                 logger.warning("run journal: %s", e, exc_info=True)
 
     # -- override points (free edition behaviour) --
@@ -605,7 +605,7 @@ class Runner:
                 quiet_answer = True              # sent silently while the agent thought
             try:
                 foot = self.footer_lines()
-            except Exception as e:
+            except Exception as e:  # a footer must never turn an answer into an error
                 logger.warning("footer: %s", e, exc_info=True)
                 foot = None
             if foot:

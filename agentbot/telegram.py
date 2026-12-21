@@ -103,7 +103,7 @@ class Telegram:
                 return self.call(method, params, timeout=timeout)
             except urllib.error.HTTPError:
                 raise
-            except Exception:
+            except Exception:  # network blip etc.: retried, the last one re-raised
                 if attempt == retries - 1:
                     raise
                 time.sleep(1.5)
@@ -157,7 +157,7 @@ class Telegram:
         for transform in self.text_transforms:     # Pro: tables as cards, pretty JSON
             try:
                 text = transform(text)
-            except Exception as e:
+            except Exception as e:  # never lose a message over formatting
                 logger.warning("text transform: %s", e, exc_info=True)
         used = False
         for chunk in render.split_md(text):
