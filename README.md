@@ -133,15 +133,10 @@ Claude asks you in Telegram before a tool call its permission rules would block:
 Deny, or "Always allow" that kind of call in this project. Like Claude Code, a rule covers
 one program: "Always" on `ls -la && make test` allows `ls` and `make test`, and a later
 `ls && rm -rf x` still asks, because `rm` was never allowed. Commands with `$(...)`,
-backticks or file redirections are asked every time, and so are commands that run other
-commands, because a rule for one of them would allow anything: the shells, interpreters
-and wrappers on the bot's list (`bash`, `sh`, `python3`, `node`, `npx`, `env`, `eval`,
-`xargs`, `sudo`, `arch`, `docker`-style `run`/`exec`, ...), `find -exec`, a program given
-by a path or a script file (`./deploy.sh`), `npm run`, `uv run`, `go run` and the like,
-and `git -c ...`. They get Allow and Deny only. Git rules name the subcommand:
-`git -C ~/p status` allows `git status`, not every git command. The list cannot know
-every program that runs others (or a `make` target the agent edits), so "Always" is still
-a judgment call. File tools are allowed per folder:
+backticks or file redirections are asked every time. "Always" means always, as in Claude
+Code: a rule for `bash`, `python3` or `npm run` allows every later call of that program,
+so use it for programs you trust. Git rules name the subcommand: `git -C ~/p status`
+allows `git status`, not every git command. File tools are allowed per folder:
 "Always" on reading `~/proj/a.py` allows reading in `~/proj` and its subfolders, not
 anywhere on the Mac. Files you send the bot are saved to `~/.telegram-agent-bot-files`,
 and Claude reads them without asking. Cursor asks the same way while it

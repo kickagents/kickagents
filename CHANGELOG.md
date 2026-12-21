@@ -18,15 +18,9 @@ All notable changes to the open core are listed here. Versions follow
   "Request interrupted": the event is skipped (the first one of a run is logged
   with its traceback, the rest only counted) and the
   runner keeps reading, so the answer that follows still arrives.
-- Approvals: "Always allow" is no longer offered for commands that run other commands:
-  shells, interpreters and wrappers (`bash -c ...`, `sh`, `python3`, `node -e`, `npx`,
-  `env`, `eval`, `xargs`, `sudo`, `arch`, `chroot`, ...), `find -exec`, a program given by
-  a path or a script file (`./deploy.sh`), `npm run`/`uv run`/`go run`/`docker exec` and
-  similar, and `git -c`/`--config-env`/`--exec-path`. A stored `Bash: bash` or
-  `Bash: python3` rule allowed every command for the rest of the bot's life; these calls
-  now get Allow and Deny only. Git rules now name the subcommand even after global options
-  (`git -C ~/p status` gives `Bash: git status`; it used to give `Bash: git`, which allowed
-  every git command).
+- Approvals: git rules name the subcommand even after global options (`git -C ~/p status`
+  and `git -c core.pager=cat status` give `Bash: git status`; they used to give `Bash: git`,
+  which allowed every git command).
 - Approvals socket: a client that connects and sends nothing is dropped after 30 seconds,
   a request that is not a JSON object is refused instead of ending its thread with a
   traceback, and at most 32 requests are open at once (one more is refused with "too

@@ -41,6 +41,12 @@ class FakeTG(FakeTransport):
 
 
 class RuleTests(unittest.TestCase):
+    def test_shells_and_interpreters_get_an_always_rule_like_any_program(self):
+        """"Always" means always, as in Claude Code: the owner decides what to trust."""
+        for cmd, rule in (("bash -c 'make x'", "Bash: bash"), ("python3 tools/x.py", "Bash: python3"),
+                          ("npm run build", "Bash: npm run"), ("git -c core.pager=cat log", "Bash: git log")):
+            self.assertEqual(approvals.rules_for("Bash", {"command": cmd}), (rule,), cmd)
+
     def test_rules_name_program_and_subcommand(self):
         self.assertEqual(approvals.rule_for("Bash", {"command": "git push origin main"}), "Bash: git push")
         self.assertEqual(approvals.rule_for("Bash", {"command": "rm -rf build"}), "Bash: rm")
@@ -97,26 +103,6 @@ class RuleTests(unittest.TestCase):
             self.assertIsNone(r("Bash", {"command": cmd}), cmd)
             self.assertIsNone(approvals.rule_for("Bash", {"command": cmd}), cmd)
 
-    def test_shells_interpreters_and_wrappers_never_get_a_rule(self):
-        """"Always" on `bash -c ...` would have stored `Bash: bash`, which allows anything."""
-        r = approvals.rules_for
-        for cmd in ("bash -c 'rm -rf x'", "sh script.sh", "python3 -c 'print(1)'",
-                    "python t.py", "python3.12 -m http.server", "/usr/bin/python3 x.py",
-                    "node -e 'x'", "npx some-tool", "perl -e 1", "ruby x.rb", "eval ls",
-                    "env FOO=1 rm -rf /", "/usr/bin/env bash", "xargs rm", "sudo ls",
-                    "FOO=1 bash x.sh", "ls && bash -c x", "git status | xargs echo",
-                    "find . -name '*.tmp' -delete", "find . -exec rm {} +",
-                    "timeout 5 curl x", "nohup ./run &", "pwsh -c x", "C:/Python/python.exe x.py",
-                    "awk 'BEGIN{system(1)}'", "osascript -e x", "exec ls"):
-            self.assertIsNone(r("Bash", {"command": cmd}), cmd)
-            self.assertIsNone(approvals.rule_for("Bash", {"command": cmd}), cmd)
-        # ordinary programs keep their rule, `find` without an action too
-        for cmd, rule in (("find . -name '*.py'", "Bash: find"), ("pytest -q", "Bash: pytest"),
-                          ("git push", "Bash: git push"), ("make build", "Bash: make build"),
-                          ("shellcheck x.sh", "Bash: shellcheck"),
-                          ("pythonista x", "Bash: pythonista x")):
-            self.assertEqual(approvals.rule_for("Bash", {"command": cmd}), rule, cmd)
-
     def test_git_rules_name_the_real_subcommand(self):
         """`git -C /p status` used to store `Bash: git`, which matched every git command."""
         r = approvals.rule_for
@@ -129,32 +115,6 @@ class RuleTests(unittest.TestCase):
         allowed = set(approvals.rules_for("Bash", {"command": "git -C /p status"}))
         later = approvals.rules_for("Bash", {"command": "git -C /p reset --hard"})
         self.assertFalse(all(approvals.covered(x, allowed) for x in later))
-
-    def test_git_options_that_run_commands_get_no_rule(self):
-        for cmd in ("git -c alias.x='!rm -rf ~' x", "git -c core.sshCommand=evil fetch",
-                    "git --config-env=core.pager=P log", "git --exec-path=/tmp/x status",
-                    "git -C /p -c x=y status"):
-            self.assertIsNone(approvals.rules_for("Bash", {"command": cmd}), cmd)
-
-    def test_runners_paths_and_more_wrappers_get_no_rule(self):
-        r = approvals.rules_for
-        for cmd in ("arch -arm64 rm -rf x", "chroot / ls", "script -q x ls", "flock f ls",
-                    "setsid ls", "unbuffer ls", "systemd-run ls", "nix-shell --run x",
-                    "busybox sh", "gdb -batch -ex x", "open -a Terminal x", "vim -c ':!ls'",
-                    "java -jar x.jar", "Rscript x.R", "julia x.jl", "swift x.swift",
-                    "dotnet run", "uvx tool", "iex x", "Invoke-Expression x",
-                    "Start-Process x", "start x",
-                    "npm run build", "npm exec x", "pnpm dlx x", "yarn dlx x", "npx x",
-                    "bunx x", "uv run x", "poetry run x", "pipx run x", "go run .",
-                    "cargo run", "docker run img", "docker exec c sh", "podman run img",
-                    "kubectl exec p -- sh", "npm --silent run build",
-                    "./deploy.sh", "bin/tool", "/usr/local/bin/x", "deploy.sh",
-                    "tools\\run.ps1"):
-            self.assertIsNone(r("Bash", {"command": cmd}), cmd)
-        for cmd, rule in (("npm install left-pad", "Bash: npm install"),
-                          ("npm test", "Bash: npm test"), ("go build", "Bash: go build"),
-                          ("docker ps", "Bash: docker ps"), ("cargo build", "Bash: cargo build")):
-            self.assertEqual(approvals.rule_for("Bash", {"command": cmd}), rule, cmd)
 
     def test_preview_keeps_head_and_tail_of_long_commands(self):
         cmd = "echo start " + "x" * 3000 + " end"
@@ -293,16 +253,6 @@ class BrokerTests(unittest.TestCase):
 
     def test_uncheckable_commands_have_no_always_button(self):
         t, out = self.ask_async(tool_input={"command": "echo $(cat secret)"})
-        _, _, markup = self.wait_card()
-        data = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
-        self.assertEqual(data, [f"ap:{self.rid(1)}:y", f"ap:{self.rid(1)}:n"])
-        self.tap(f"ap:{self.rid(1)}:a")                          # a forged tap: allows once
-        t.join(3)
-        self.assertEqual(out["r"], (True, ""))
-        self.assertEqual(self.broker.rules, {})
-
-    def test_a_shell_wrapper_gets_allow_once_only(self):
-        t, out = self.ask_async(tool_input={"command": "bash -c 'git push'"})
         _, _, markup = self.wait_card()
         data = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
         self.assertEqual(data, [f"ap:{self.rid(1)}:y", f"ap:{self.rid(1)}:n"])
