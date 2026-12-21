@@ -21,6 +21,7 @@ PREFIX = "h:"
 MAX_CALLBACK_BYTES = 64
 AGENT_LABELS = {name: label for name, label, _ in wizard.AGENTS}
 # Pro commands the panel may open (each one sends its own message)
+FAILED_TOAST = "⚠️ That did not work, try again"
 PAGE_SIZE = 8                     # projects per page (Telegram guidance: short menus)
 PRO_SHORTCUTS = (("model", "🧠 Model"), ("limits", "📊 Limits"), ("bg", "🌙 Background task"),
                  ("cd", "📂 Folders"), ("ls", "🗂 Files"))
@@ -315,6 +316,9 @@ def on_callback(app, cbq, chat_id, st, data):
     toast = None
     try:
         toast = _handler(action)(app, cbq, chat_id, st, action, data)
+    except Exception:
+        toast = FAILED_TOAST                     # the tap is answered, then the error goes up
+        raise
     finally:
         app.tg.answer_cbq(cbq.get("id"), toast)
 

@@ -91,6 +91,14 @@ class UiTests(unittest.TestCase):
         tap(self.bot, "h:p:9:abcd", message_id=12)
         self.assertEqual(self.bot.tg.cbq[-1][1], "The project list changed")
 
+    def test_a_failing_button_is_still_answered(self):
+        def broken(app, chat_id, st, arg):
+            raise RuntimeError("pro bug")
+        self.bot.hooks.commands["/model"] = broken
+        with self.assertRaises(RuntimeError):
+            tap(self.bot, "h:cmd:model")
+        self.assertEqual(self.bot.tg.cbq[-1][1], ui.FAILED_TOAST)
+
     def test_unknown_and_legacy_buttons_redraw_instead_of_failing(self):
         tap(self.bot, "h:someday")
         self.assertEqual(self.bot.tg.cbq[-1][1], "This menu is outdated")
