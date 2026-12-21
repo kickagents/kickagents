@@ -15,12 +15,12 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import backends  # noqa: E402
-from agentbot.backends import base  # noqa: E402
-from agentbot.backends.claude import ClaudeBackend  # noqa: E402
-from agentbot.backends.codex import CodexBackend, _reset_epoch_suffix  # noqa: E402
-from agentbot.config import Config  # noqa: E402
-from agentbot.state import ChatState  # noqa: E402
+from agentbot import backends
+from agentbot.backends import base
+from agentbot.backends.claude import ClaudeBackend
+from agentbot.backends.codex import CodexBackend, _reset_epoch_suffix
+from agentbot.config import Config
+from agentbot.state import ChatState
 
 
 def cfg(**kw):
@@ -220,7 +220,8 @@ class ClaudeArgvTests(unittest.TestCase):
         c = cfg(tg_style="STYLE", allowed_tools="Read Bash", disallowed_tools="WebFetch",
                 max_budget_usd=" 2.5 ")
         argv = ClaudeBackend().build_argv(c, "do it", "/tmp", "sess-1", st)
-        self.assertEqual(argv[:3], ["claude", "-p", "do it"])
+        self.assertEqual(argv[:3], ["claude", "-p", "--output-format"])
+        self.assertEqual(argv[-2:], ["--", "do it"])              # the prompt is last
         for pair in (["--model", "opus"], ["--effort", "high"],
                      ["--append-system-prompt", "STYLE"], ["--resume", "sess-1"],
                      ["--disallowedTools", "WebFetch"], ["--max-budget-usd", "2.5"]):

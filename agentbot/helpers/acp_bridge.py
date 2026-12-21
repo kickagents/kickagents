@@ -5,7 +5,7 @@
 the allowlist and the owner can only allow it afterwards, in a new run. `cursor-agent acp`
 (Agent Client Protocol, JSON-RPC over stdio) sends `session/request_permission` instead and
 waits. This bridge speaks ACP to the agent, forwards each permission request to the bot over
-the approvals Unix socket (the same protocol as bin/approval_mcp.py) and prints the session
+the approvals Unix socket (the same protocol as approval_mcp.py) and prints the session
 as Cursor `stream-json` lines, so the bot's Cursor adapter reads it unchanged.
 
 Usage:
@@ -32,8 +32,13 @@ import subprocess
 import sys
 import threading
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import oscompat  # noqa: E402
+# started by file path (sys.executable + this file): make the `agentbot` package importable.
+# Only when missing: in a pip install that folder is site-packages, already on the path
+# after the standard library, which it must not shadow.
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from agentbot import oscompat  # noqa: E402 - after the path set-up above
 
 PROTOCOL_VERSION = 1
 NOT_LOGGED_IN = "Authentication required: not logged in to Cursor. Run `agent login`."
@@ -42,6 +47,8 @@ NOT_LOGGED_IN = "Authentication required: not logged in to Cursor. Run `agent lo
 KIND_TO_CALL = {"execute": "shellToolCall", "read": "readToolCall", "edit": "editToolCall",
                 "delete": "deleteToolCall", "move": "moveToolCall", "search": "grepToolCall",
                 "fetch": "webFetchToolCall", "think": "thinkToolCall"}
+NO_ANSWER = "kickagents gave no answer (the bot is busy or restarting): not allowed this time."
+
 
 
 class Bridge:
@@ -416,7 +423,12 @@ def ask_bot(path, key, tool, tool_input):
                 if not chunk:
                     break
                 buf += chunk
-        answer = json.loads(buf.decode("utf-8") or "{}")
+        if not buf.strip():                 # closed without a decision: not the owner's "no"
+            return False, NO_ANSWER
+        answer = json.loads(buf.decode("utf-8"))
+    except (ConnectionResetError, ConnectionAbortedError):
+        # Windows reports a socket the bot closed without a decision as a reset
+        return False, NO_ANSWER
     except (OSError, ValueError) as e:
         return False, f"kickagents could not ask the owner: {e}"
     return bool(answer.get("allow")), answer.get("message") or ""
@@ -554,6 +566,8 @@ def parse(argv):
     ap.add_argument("--approval-socket", default="")
     ap.add_argument("--approval-key", default="")
     args = ap.parse_args(own)
+    if isinstance(args.prompt, list):      # argparse turns `--prompt=--` into []
+        args.prompt = "--"
     if args.prompt_stdin:
         args.prompt = read_stdin_prompt()
     elif args.prompt is None:

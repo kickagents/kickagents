@@ -9,7 +9,6 @@ import dataclasses
 import importlib.util
 import io
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -87,7 +86,7 @@ class StdinArgvTests(unittest.TestCase):
         out = backends.get("claude").stdin_argv(argv, "PROMPT")
         self.assertNotIn("PROMPT", out)
         self.assertEqual(out[:3], ["claude", "-p", "--output-format"])
-        self.assertEqual([a for a in argv if a != "PROMPT"], out)
+        self.assertEqual(argv[:-2], out)                          # `-- PROMPT` dropped
 
     def test_codex_exec_reads_dash(self):
         st = ChatState(cwd="/repo")
@@ -96,6 +95,10 @@ class StdinArgvTests(unittest.TestCase):
         out = backends.get("codex").stdin_argv(argv, "PROMPT")
         self.assertEqual(out, argv[:-1] + ["-"])
         self.assertEqual(out[:4], ["codex", "exec", "resume", "T1"])
+        self.assertEqual(out[-2:], ["--", "-"])          # still after the separator
+
+    def test_bridges_leave_the_agent_command_alone(self):
+        self.assertIsNone(backends.base.bridge_stdin_argv(["py", "--", "--prompt=P"], "P"))
 
     def test_bridges_take_prompt_stdin(self):
         st = ChatState(cwd="/repo")
@@ -117,7 +120,7 @@ class StdinArgvTests(unittest.TestCase):
 
     def test_bridge_parse_reads_utf8_stdin(self):
         for name in ("acp_bridge", "codex_bridge"):
-            mod = _load(name + "_t", "bin/" + name + ".py")
+            mod = _load(name + "_t", "agentbot/helpers/" + name + ".py")
             text = "line one\nline two: café ✓"
             fake = mock.Mock(buffer=io.BytesIO(text.encode("utf-8")))
             with mock.patch.object(mod.sys, "stdin", fake):
@@ -126,6 +129,11 @@ class StdinArgvTests(unittest.TestCase):
             self.assertEqual(agent_argv, ["x", "y"])
             args, _ = mod.parse(["--cwd", "/r", "--prompt", "hi", "--", "x"])
             self.assertEqual(args.prompt, "hi")
+            # what the backends pass: one token, so a prompt that looks like an option
+            # stays the prompt
+            for prompt in ("-x", "--help", "- fix the list", "--"):
+                args, agent_argv = mod.parse(["--cwd", "/r", "--prompt=" + prompt, "--", "x"])
+                self.assertEqual((args.prompt, agent_argv), (prompt, ["x"]), (name, prompt))
 
 
 class FitCommandLineTests(unittest.TestCase):

@@ -1,14 +1,16 @@
 """Message intake of the App: batching albums and split texts, saving attachments,
 claiming the chat and starting the agent worker."""
 
+import logging
 import os
 import threading
 import time
 
-from . import backends, config, diag, keyboard, navigation, oscompat, telegram, ui
+from . import backends, config, keyboard, navigation, oscompat, redact, telegram, ui
 from .agent import run_stream
-from .telegram import Telegram, send_quiet
+from .telegram import send_quiet
 
+logger = logging.getLogger(__name__)
 
 UPLOAD_KEEP_DAYS = 14       # files you sent the bot are deleted after this many days
 
@@ -332,7 +334,7 @@ class IntakeMixin:
                 st.session = new_session
                 self.persist.save_chat(chat_id, st)
             self.audit(event="prompt", backend=backend.name, user_id=user_id,
-                       cwd=cwd, prompt=orig_text[:200], cancelled=st.cancelled,
+                       cwd=cwd, prompt=redact.redact(orig_text)[:200], cancelled=st.cancelled,
                        error=(err or "")[:200])
             if err and not st.cancelled:
                 self.tg.send(chat_id, err)
@@ -342,11 +344,12 @@ class IntakeMixin:
             if st.auth_failed and not st.cancelled and \
                     not self.hooks.emit("auth_failed", self, chat_id, st):
                 self._login_notice(chat_id, st)
-        except Exception as e:  # noqa: BLE001 - never let the worker die silently
+        except Exception as e:           # never let the worker die silently
+            logger.exception("request in chat %s failed", chat_id)
             self.audit(event="prompt_error", backend=backend.name, error=str(e)[:300])
             try:
                 self.tg.send(chat_id, f"❌ Request failed: {e}")
-            except Exception:
+            except Exception:  # noqa: BLE001 - the error is already in the audit log
                 pass
         finally:
             st.proc = None

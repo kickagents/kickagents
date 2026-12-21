@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import json
 import os
-import uuid
 import urllib.error
 import urllib.request
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AVATAR_PATH = os.path.join(ROOT, "assets", "bot-avatar.jpg")
@@ -98,8 +98,8 @@ def apply(token, rename=True, avatar_path=AVATAR_PATH, urlopen=urllib.request.ur
         with open(avatar_path, "rb") as f:
             photo = f.read()
     except OSError as e:
-        steps.append(("avatar", False, f"cannot read {os.path.basename(avatar_path)}: "
-                                       f"{e.strerror}"))
+        steps.append(("avatar", False,
+                      f"cannot read {os.path.basename(avatar_path)}: {e.strerror}"))
     else:
         run("avatar", "setMyProfilePhoto",
             {"photo": json.dumps({"type": "static", "photo": "attach://avatar"})},

@@ -73,7 +73,7 @@ def descendants(pid):
 # misses those). The job has no "kill on job close": if the bot itself dies or restarts,
 # the agents keep running and may finish, as on macOS and Linux (their own session there).
 # taskkill stays as the fallback.
-_JOBS = {}                                    # pid -> (Popen, job handle)
+_JOBS: dict = {}                              # pid -> (Popen, job handle)
 
 
 def _kernel32():
@@ -95,7 +95,7 @@ def track(proc):
     Closing the job handle (run finished, bot exits) does not end the processes in it."""
     if not IS_WINDOWS:
         return
-    for pid, (p, job) in list(_JOBS.items()):         # finished runs: free their jobs
+    for pid, (p, _job) in list(_JOBS.items()):        # finished runs: free their jobs
         if p.poll() is not None:
             _close_job(pid)
     try:
@@ -283,7 +283,7 @@ def listen(path):
 
 
 def connect(address, timeout=None):
-    """Connect to an address from listen(). The helpers in bin/ carry a copy of this."""
+    """Connect to an address from listen() (the approvals socket the helpers use)."""
     if address.startswith(TCP_PREFIX):
         host, port = address[len(TCP_PREFIX):].rsplit(":", 1)
         return socket.create_connection((host, int(port)), timeout=timeout)
@@ -310,7 +310,7 @@ def make_private(path, mode=0o600):
 
 
 _SYSTEM_SID = "*S-1-5-18"
-_USER = []                                    # cached "*<SID>" or "DOMAIN\\user"
+_USER: list = []                              # cached "*<SID>" or "DOMAIN\\user"
 
 
 def _in_profile(path):
@@ -421,7 +421,6 @@ def cmdline_too_long(argv):
     return n if n > CMDLINE_LIMIT else 0
 
 
-_STILL_ACTIVE = 259
 # -- one copy only -------------------------------------------------------------------------
 
 def lock_single(path):

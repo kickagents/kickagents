@@ -6,9 +6,11 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import navigation  # noqa: E402
-from agentbot.config import Config, Project  # noqa: E402
-from agentbot.state import ChatState  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # tests/ helpers
+from logcapture import bot_logs
+
+from agentbot import navigation
+from agentbot.config import Config, Project
 
 
 class FakeTG:
@@ -51,6 +53,42 @@ class ConfigEnvTests(unittest.TestCase):
         self.assertFalse(navigation.is_hidden(c, ".github"))
         c.hide = (".*",)
         self.assertTrue(navigation.is_hidden(c, ".github"))
+
+    def test_numbers_are_read_and_a_bad_one_stops_with_a_clear_message(self):
+        base = {"TG_BOT_TOKEN": "t", "TG_ALLOWED_USER_IDS": "1", "TG_AGENT_FREE_NAVIGATION": "1"}
+        good = {"TG_AGENT_TIMEOUT_SEC": "90", "TGCLAUDE_MAX_PROMPT_LEN": "100",
+                "TG_AGENT_STREAM_FLUSH_SEC": "1.5", "TG_AGENT_APPROVAL_TIMEOUT_SEC": ""}
+        with mock.patch.dict(os.environ, dict(base, **good), clear=True), \
+                mock.patch("sys.stderr", io.StringIO()):
+            c = Config.from_env()
+        self.assertEqual((c.timeout_sec, c.max_prompt_len, c.stream_flush_sec,
+                          c.approval_timeout_sec), (90, 100, 1.5, 600))
+        for name, raw, kind in (("TG_AGENT_TIMEOUT_SEC", "ten", "a whole number"),
+                                ("TG_AGENT_MAX_PROMPT_LEN", "1.5", "a whole number"),
+                                ("TG_AGENT_STREAM_FLUSH_SEC", "fast", "a number"),
+                                ("TG_AGENT_APPROVAL_TIMEOUT_SEC", "10m", "a whole number")):
+            with mock.patch.dict(os.environ, dict(base, **{name: raw}), clear=True), \
+                    mock.patch("sys.stderr", io.StringIO()), \
+                    self.assertRaises(SystemExit) as stop:
+                Config.from_env()
+            self.assertEqual(str(stop.exception), f"[fatal] {name} must be {kind}, not {raw!r}")
+
+    def test_default_claude_style_is_neutral_formatting_and_env_replaces_it(self):
+        base = {"TG_BOT_TOKEN": "t", "TG_ALLOWED_USER_IDS": "1", "TG_AGENT_FREE_NAVIGATION": "1"}
+        for extra, want in (({}, None), ({"TG_AGENT_CLAUDE_TG_STYLE": "Be brief."}, "Be brief."),
+                            ({"TG_AGENT_CLAUDE_TG_STYLE": ""}, ""),
+                            ({"TGCLAUDE_TG_STYLE": "legacy"}, "legacy")):
+            with mock.patch.dict(os.environ, dict(base, **extra), clear=True), \
+                    mock.patch("sys.stderr", io.StringIO()):
+                style = Config.from_env().tg_style
+            if want is not None:
+                self.assertEqual(style, want)
+                continue
+            self.assertIn("Telegram", style)
+            self.assertIn("language tag", style)
+            # formatting only: no review persona, severity legend or one language's example
+            for persona in ("Blocker", "Nit", "Praise", "severit", "java", "review"):
+                self.assertNotIn(persona, style)
 
     def test_new_env_names_override_legacy_names(self):
         with tempfile.TemporaryDirectory() as d:
@@ -162,6 +200,9 @@ class ProjectBoundaryTests(unittest.TestCase):
 
 class SafeDefaultTests(unittest.TestCase):
     """No project list means no access: free navigation is an explicit opt-in."""
+
+    def setUp(self):
+        bot_logs(self)
 
     def test_no_projects_starts_in_setup_mode_with_nothing_allowed(self):
         env = {"TG_BOT_TOKEN": "token", "TG_ALLOWED_USER_IDS": "1"}

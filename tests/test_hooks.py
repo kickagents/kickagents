@@ -6,7 +6,10 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import hooks  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # tests/ helpers
+from logcapture import bot_logs
+
+from agentbot import hooks
 
 
 class FakeApp:
@@ -78,9 +81,12 @@ class LoadProTests(unittest.TestCase):
         def activate(a, h):
             h.allows_fn = lambda f, n: True
             raise RuntimeError("bad key file")
+        bot_logs(self)
         with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             self.assertIsNone(hooks.load_pro(app, importer=fake_pro(activate)))
-        self.assertIn("free edition", err.getvalue())
+        self.assertIn("[warn] Pro failed to activate, running the free edition: bad key file",
+                      err.getvalue())
+        self.assertIn("Traceback", err.getvalue())
         self.assertIsNone(app.hooks.allows_fn)
 
 

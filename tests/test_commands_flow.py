@@ -22,10 +22,11 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
-from agentbot import app, approvals, commands, hooks  # noqa: E402
+from test_app import cfg, fake_app  # noqa: E402
+
+from agentbot import app, approvals, commands, logs  # noqa: E402
 from agentbot.config import Project  # noqa: E402
 from agentbot.persist import Persist  # noqa: E402
-from test_app import cfg, fake_app  # noqa: E402
 
 
 def wait_until(pred, timeout=3.0):
@@ -654,10 +655,26 @@ class AppHelperTests(Case):
         if os.name != "nt":  # Windows: no Unix modes
             self.assertEqual(stat.S_IMODE(os.stat(b.cfg.log_path).st_mode), 0o600)
 
-    def test_audit_never_raises(self):
+    def test_audit_masks_secrets_in_text_values(self):
+        b, _ = self.bot()
+        token = "ghp_" + "a" * 36
+        b.audit(event="prompt", prompt=f"deploy with {token}", n=3)
+        with open(b.cfg.log_path, encoding="utf-8") as f:
+            raw = f.read()
+        self.assertNotIn(token, raw)
+        row = json.loads(raw)
+        self.assertIn("[hidden]", row["prompt"])
+        self.assertEqual(row["n"], 3)
+
+    def test_audit_never_raises_and_says_so_once(self):
         b, _ = self.bot()
         b.cfg = dataclasses.replace(b.cfg, log_path=os.path.join(self.dir, "no", "a.log"))
-        b.audit(event="x")
+        with mock.patch.dict(logs._last_warned, clear=True), \
+                self.assertLogs("agentbot.app", "WARNING") as logged:
+            b.audit(event="x")
+            b.audit(event="y")
+        self.assertEqual(len(logged.output), 1)
+        self.assertIn("cannot write the audit log", logged.output[0])
 
     def test_apply_edition_restores_the_full_project_list(self):
         b, _ = self.bot()
@@ -782,7 +799,8 @@ class AppRunLoopTests(Case):
         with mock.patch.object(app.time, "sleep", sleeps.append), \
                 mock.patch.object(sys, "stdout", io.StringIO()), \
                 mock.patch.object(approvals, "BROKER", None), \
-                mock.patch.object(b.cfg, "approvals", False, create=True):
+                mock.patch.object(b.cfg, "approvals", False, create=True), \
+                self.assertLogs("agentbot.app", "ERROR") as logged:
             with self.assertRaises(Stop):
                 b.run()
         self.assertEqual(handled, ["boom", "hi", "cbq:x"])
@@ -790,7 +808,9 @@ class AppRunLoopTests(Case):
         self.assertEqual(sleeps, [3, 3])
         self.assertIn("The bot restarted while your request was running (“build the thing”)",
                       self.texts(b)[0])
-        self.assertIn("[error] update: handler bug", sys.stderr.getvalue())
+        # the failing update is logged with its traceback, the loop goes on
+        self.assertIn("update 5 failed", logged.output[0])
+        self.assertIn("RuntimeError: handler bug", logged.output[0])
 
 
 class RestartNoticeTests(Case):
@@ -908,6 +928,7 @@ class PollConflictTests(unittest.TestCase):
     def make(self):
         import io
         import urllib.error
+
         from test_app import cfg, fake_app
 
         bot = fake_app(cfg())

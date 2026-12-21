@@ -1,18 +1,26 @@
 """Cursor agent adapter."""
 
 import hashlib
-import json
 import os
 import re
 import subprocess
 import sys
 
-from .. import oscompat, render
-from .base import Backend, _cmd_block, _note_paths, _emit_tool, _short_input, is_auth_error, _usage_input_tokens, _window_from_name, _split_model_effort, bridge_stdin_argv
+from .. import helpers, oscompat, render
+from .base import (
+    Backend,
+    _cmd_block,
+    _emit_tool,
+    _note_paths,
+    _short_input,
+    _split_model_effort,
+    _usage_input_tokens,
+    _window_from_name,
+    bridge_stdin_argv,
+    is_auth_error,
+)
 
-
-BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
-    __file__)))), "bin", "acp_bridge.py")
+BRIDGE = helpers.path("acp_bridge")
 
 
 def _turn_tokens_line(used, window):
@@ -52,7 +60,7 @@ class CursorBackend(Backend):
     @staticmethod
     def restore_file(cfg):
         """Where the ACP bridge remembers the owner's Cursor default model while the bot's
-        choice replaces it (see bin/acp_bridge.py); '' when the bot has no folder of its own."""
+        choice replaces it (see helpers/acp_bridge.py); '' when the bot has no folder of its own."""
         base = getattr(cfg, "log_path", "") or getattr(cfg, "secrets_path", "")
         if not base:
             return ""
@@ -81,7 +89,8 @@ class CursorBackend(Backend):
             # one ACP session for every turn: "allow everything" (once, or as the setting)
             # auto-answers the prompts instead of switching to `-p --force` (ACP and `-p`
             # sessions do not share history)
-            argv = [sys.executable, BRIDGE, "--cwd", cwd or ".", "--prompt", prompt]
+            # one token: argparse would read a prompt like "-x" as an option
+            argv = [sys.executable, BRIDGE, "--cwd", cwd or ".", "--prompt=" + prompt]
             if st.allow_all_once or not live:
                 argv.append("--auto-allow")
             model = self._model_arg(st)
@@ -95,7 +104,8 @@ class CursorBackend(Backend):
             # --trust: the owner picked this folder as a project; without it a fresh machine
             # fails with "Workspace Trust Required" (the `-p` runs below pass it too)
             return argv + ["--", cfg.cursor_bin, "acp", "--trust"]
-        argv = [cfg.cursor_bin, "-p", prompt, "--output-format", "stream-json"]
+        # `-p` is a flag, the prompt is positional: last, after `--` (see ClaudeBackend)
+        argv = [cfg.cursor_bin, "-p", "--output-format", "stream-json"]
         if getattr(cfg, "approvals", False) and not st.allow_all_once:
             argv += ["--trust"]       # not allowlisted -> rejected, the owner is asked after
         else:
@@ -107,7 +117,7 @@ class CursorBackend(Backend):
             argv += ["--model", model]
         if session:
             argv += ["--resume", session]
-        return argv
+        return argv + ["--", prompt]
 
     def stdin_argv(self, argv, prompt):
         """Only the ACP bridge (`--prompt-stdin`); `cursor-agent -p` needs its argument."""

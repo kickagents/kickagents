@@ -11,16 +11,19 @@ The closed Pro package subclasses it to detach instead (see the override points)
 
 import collections
 import json
+import logging
 import os
 import secrets
 import subprocess
-import sys
 import threading
 import time
 
 from . import approvals, config, navigation, oscompat, outputs, progress, secretfiles, secretsend
-from .telegram import send_quiet
 from .backends import Sink, is_auth_error, is_limit_answer, is_limit_text
+from .backends.base import add_options
+from .telegram import send_quiet
+
+logger = logging.getLogger(__name__)
 
 IDLE_WARN_SEC = 120        # first heartbeat after this much silence (then backs off)
 HELD_TEXT_SEC = 3          # card mode: the agent spoke, then went quiet: show its words
@@ -87,8 +90,8 @@ def _send_new_files(tg, cfg, chat_id, cwd, before, touched, since, requested=(),
     try:
         files += [p for p in outputs.new_files(cwd, before, touched, since, exclude, existed)
                   if p not in files]
-    except Exception as e:  # noqa: BLE001 - never fail a turn over this
-        print(f"[warn] new-file scan: {e}", file=sys.stderr)
+    except Exception as e:  # never fail a turn over this
+        logger.warning("new-file scan: %s", e, exc_info=True)
     if not files:
         return
 
@@ -183,6 +186,8 @@ class Runner:
         self.held_at = 0.0
         self.said = ""                          # the agent's words already sent (card mode)
         self.card = None                        # progress card (one edited message per run)
+        self.hard_timer = None                  # TG_AGENT_TIMEOUT_SEC: kills the run
+        self.bad_events = 0                     # stream events the backend could not read
         # the Stop button acts on this run only: a card from an earlier run or from before
         # a restart carries another token
         self.stop_token = secrets.token_hex(6)
@@ -205,8 +210,8 @@ class Runner:
         if callable(note):
             try:
                 note(**fields)
-            except Exception as e:  # noqa: BLE001 - never fail a run over this
-                print(f"[warn] run journal: {e}", file=sys.stderr)
+            except Exception as e:  # never fail a run over this
+                logger.warning("run journal: %s", e, exc_info=True)
 
     # -- override points (free edition behaviour) --
     def wait_background(self):
@@ -321,12 +326,7 @@ class Runner:
         no sound, so the caller notifies another way."""
         spare = self.card.take_spare() if self.card is not None else None
         if spare is not None:
-            try:
-                return bool(self.tg.send(self.chat_id, text, silent=silent, into=spare))
-            except TypeError:                     # a transport without `into`
-                delete = getattr(self.tg, "delete_message", None)
-                if delete is not None:
-                    delete(self.chat_id, spare)
+            return bool(self.tg.send(self.chat_id, text, silent=silent, into=spare))
         if silent:
             self.tg.send(self.chat_id, text, silent=True)
         else:
@@ -415,12 +415,25 @@ class Runner:
                     o = json.loads(raw)
                 except json.JSONDecodeError:
                     continue
-                self.backend.handle_event(o, sink)
+                if not isinstance(o, dict):        # a stray JSON value, not an event
+                    continue
+                try:
+                    self.backend.handle_event(o, sink)
+                except Exception:  # one odd event must not lose the answer
+                    # the CLIs change their stream format now and then: skip the event, keep
+                    # reading; the traceback once per run, then only a count at the end
+                    self.bad_events += 1
+                    if self.bad_events == 1:
+                        logger.exception("bad %s event skipped: %.200s", self.backend.name, raw)
+                    continue
                 if sink.result:
                     self.fg_done.set()
                     if not sink.bg_seen:
                         break
         finally:
+            if self.bad_events > 1:
+                logger.warning("%d %s events of this run could not be read and were skipped",
+                               self.bad_events, self.backend.name)
             self.fg_done.set()
             with self.reap_lock:           # atomic vs the end-of-turn detach decision
                 self.reader_done.set()
@@ -491,24 +504,57 @@ class Runner:
                 broker.unregister(self.approval_key)
 
     def _run(self):
-        tg, cfg, backend, st, chat_id = self.tg, self.cfg, self.backend, self.st, self.chat_id
-        cwd, session, prompt = self.cwd, self.session, self.prompt
-        send_files = getattr(cfg, "send_generated_files", False)
+        """One turn: start the CLI, wait for the answer (and, in the free edition, for its
+        background tasks), deliver it, end the process, then attach files and classify a
+        usage-limit or login failure for the app."""
+        send_files = bool(getattr(self.cfg, "send_generated_files", False))
+        argv, prompt = self._command(send_files)
+        started_at = time.time()
+        before = outputs.snapshot(self.cwd) if send_files else set()
+        err = self._start(argv, prompt)
+        if err is not None:
+            return self.session, err
+
+        self.fg_done.wait()
+        self.wait_background()
+        self.stop_watch.set()
+        if self.hard_timer:
+            self.hard_timer.cancel()
+        self.flush()
+
+        outcome = self._deliver_answer()
+        self._finish_process()
+        sink, st = self.sink, self.st
+        if sink.blocked and not st.cancelled:
+            self.offer_blocked(sink.blocked)
+        if send_files and not st.cancelled:
+            requested = outputs.send_requests(sink.partial + "\n" + (sink.answer or ""), self.cwd)
+            _send_new_files(self.tg, self.cfg, self.chat_id, self.cwd, before, sink.touched,
+                            started_at, requested, sink.existed)
+        self._classify_outcome(outcome)
+        return outcome
+
+    def _command(self, send_files):
+        """(argv, prompt) of this turn, approvals wired in; shows the card right away."""
+        prompt, backend, st = self.prompt, self.backend, self.st
         if send_files and not prompt.lstrip().startswith("/"):
             # teach the agent the [[send: path]] marker; not after the agent's own slash
             # command (/model, /compact): it would read the note as the command's arguments
             prompt += outputs.SEND_HINT
-        argv = backend.build_argv(cfg, prompt, cwd, session, st)
+        argv = backend.build_argv(self.cfg, prompt, self.cwd, self.session, st)
         st.allow_all_once = False                # one run only, consumed by build_argv
         if self.approval_key:
             if backend.name == "claude":
-                argv += approvals.BROKER.claude_argv(self.approval_key)
+                argv = add_options(argv, approvals.BROKER.claude_argv(self.approval_key))
             else:                                 # Cursor over ACP: the bridge asks the bot
                 argv = backend.approval_argv(argv, approvals.BROKER.path, self.approval_key)
         if self.card is not None:
             self.card.update(force=True)         # the card appears as soon as the run starts
-        started_at = time.time()
-        before = outputs.snapshot(cwd) if send_files else set()
+        return argv, prompt
+
+    def _start(self, argv, prompt):
+        """Launch the CLI and the threads that read it, watch it and time it out. Returns
+        an error text when nothing could be started."""
         launched = False
         try:
             argv, stdin_text, err = self.launch(argv, prompt)
@@ -519,8 +565,8 @@ class Runner:
             if not launched and self.card is not None:
                 self.card.finish("failed")
         if err is not None:
-            return session, err
-        p = self.p
+            return err
+        p, st = self.p, self.st
         oscompat.track(p)                       # Windows: the run's Job Object
         self.journal(pid=getattr(p, "pid", None))
         if stdin_text is not None:              # Windows: a prompt too long for argv
@@ -531,125 +577,120 @@ class Runner:
         err_lines = self.err_lines
         threading.Thread(target=lambda: err_lines.extend(p.stderr) if p.stderr else None,
                          daemon=True).start()
-
-        hard_timer = None
-        if cfg.timeout_sec > 0:
-            hard_timer = threading.Timer(cfg.timeout_sec, self.killpg)
-            hard_timer.daemon = True
-            hard_timer.start()
-
+        if self.cfg.timeout_sec > 0:
+            self.hard_timer = threading.Timer(self.cfg.timeout_sec, self.killpg)
+            self.hard_timer.daemon = True
+            self.hard_timer.start()
         threading.Thread(target=self.watch, daemon=True).start()
         threading.Thread(target=self.reader, daemon=True).start()
+        return None
 
-        self.fg_done.wait()
-        self.wait_background()
-
-        self.stop_watch.set()
-        if hard_timer:
-            hard_timer.cancel()
-        self.flush()
-        sink = self.sink
+    def _deliver_answer(self):
+        """Close the card and send what the agent said; returns (session, error or None)."""
+        sink, st = self.sink, self.st
         held = ""
         if self.card is not None:
             with self.buf_lock:
                 held, self.held = "\n\n".join(t for t in self.held if t.strip()), []
             self.card.finish("stopped" if st.cancelled else
                              "done" if sink.result and not sink.err else "failed")
-        quiet_answer = False                     # the answer went out silently earlier
-
-        if not sink.result:
-            if st.cancelled:
-                outcome = (sink.session, None)
-            else:
-                if held.strip():
-                    self.send_words(outputs.strip_send_markers(held))
-                    self.said += "\n" + held
-                salvage = (sink.answer or sink.partial).strip()
-                if salvage:
-                    if not self.shown(salvage):
-                        tg.send(chat_id, outputs.strip_send_markers(salvage))
-                    tg.send(chat_id, "⚠️ (turn may be incomplete)")
-                    outcome = (sink.session, None)
-                elif sink.err and is_auth_error(sink.err):
-                    # the "not logged in" notice (with Log in in Pro) follows: the raw
-                    # HTTP 401 text in front of it was noise
-                    outcome = (sink.session, None)
-                elif sink.err:
-                    outcome = (sink.session, f"⚠️ {backend.name} error: {sink.err}")
-                else:
-                    tail = "".join(err_lines)[-800:]
-                    outcome = (sink.session,
-                               f"⚠️ Request interrupted (no final answer).\n{tail}")
-        else:
-            answer = (sink.answer or "").strip()
-            if held.strip():                     # the agent's last words: notify with them
-                answered = not answer or "".join(answer.split()) in "".join(held.split())
-                if self.send_words(outputs.strip_send_markers(held), silent=not answered) \
-                        and answered:
-                    quiet_answer = True          # written into the card: the footer notifies
-                self.said += "\n" + held
-            if answer and not self.shown(answer):
-                if self.send_words(outputs.strip_send_markers(answer)):
-                    quiet_answer = True
-            elif answer and self.card is not None and not held.strip():
-                quiet_answer = True              # sent silently while the agent thought
-            try:
-                foot = self.footer_lines()
-            except Exception as e:  # noqa: BLE001 - a footer must never turn an answer into an error
-                print(f"[warn] footer: {e}", file=sys.stderr)
-                foot = None
-            if foot:
-                if quiet_answer:                 # one sound when the turn is over
-                    tg.send(chat_id, "\n".join(foot))
-                else:
-                    send_quiet(tg, chat_id, "\n".join(foot))
+        if sink.result:
+            self._send_answer(held)
             outcome = (sink.session, None)
+        elif st.cancelled:
+            outcome = (sink.session, None)
+        else:
+            outcome = (sink.session, self._salvage(held))
         if self.card is not None:
             self.card.close_spare("✅" if sink.result else "🛑" if st.cancelled else "⚠️")
+        return outcome
 
+    def _salvage(self, held):
+        """No final result (the CLI died or was cut off): send what there is. Returns the
+        error text for the app, or None."""
+        sink = self.sink
+        if held.strip():
+            self.send_words(outputs.strip_send_markers(held))
+            self.said += "\n" + held
+        salvage = (sink.answer or sink.partial).strip()
+        if salvage:
+            if not self.shown(salvage):
+                self.tg.send(self.chat_id, outputs.strip_send_markers(salvage))
+            self.tg.send(self.chat_id, "⚠️ (turn may be incomplete)")
+            return None
+        if sink.err and is_auth_error(sink.err):
+            # the "not logged in" notice (with Log in in Pro) follows: the raw HTTP 401
+            # text in front of it was noise
+            return None
+        if sink.err:
+            return f"⚠️ {self.backend.name} error: {sink.err}"
+        tail = "".join(self.err_lines)[-800:]
+        return f"⚠️ Request interrupted (no final answer).\n{tail}"
+
+    def _send_answer(self, held):
+        """The turn has its result: send the answer unless it is already in the chat, then
+        the footer. Exactly one of them notifies."""
+        tg, chat_id = self.tg, self.chat_id
+        answer = (self.sink.answer or "").strip()
+        quiet_answer = False                     # the answer went out silently earlier
+        if held.strip():                         # the agent's last words: notify with them
+            answered = not answer or "".join(answer.split()) in "".join(held.split())
+            if self.send_words(outputs.strip_send_markers(held), silent=not answered) \
+                    and answered:
+                quiet_answer = True              # written into the card: the footer notifies
+            self.said += "\n" + held
+        if answer and not self.shown(answer):
+            if self.send_words(outputs.strip_send_markers(answer)):
+                quiet_answer = True
+        elif answer and self.card is not None and not held.strip():
+            quiet_answer = True                  # sent silently while the agent thought
+        try:
+            foot = self.footer_lines()
+        except Exception as e:  # a footer must never turn an answer into an error
+            logger.warning("footer: %s", e, exc_info=True)
+            foot = None
+        if foot:
+            if quiet_answer:                     # one sound when the turn is over
+                tg.send(chat_id, "\n".join(foot))
+            else:
+                send_quiet(tg, chat_id, "\n".join(foot))
+
+    def _finish_process(self):
+        """Reap the CLI, or hand a still-open stream to `detach` (Pro)."""
         # Decide atomically whether the turn finished or the stream is still open,
         # so we never both reap here and in the reader thread's finally.
         with self.reap_lock:
             finished = self.reader_done.is_set()
             if not finished:
                 self.mark_detached()
-
-        if finished:
-            # everything - including any background callback - finished within the turn.
-            # A leftover child that merely held the pipe (no native bg protocol) is
-            # stopped by _reap; say so.
-            if _reap(p, self.term, self.killpg):
-                tg.send(chat_id, "🧹 A background task was left running and has been "
-                                 "stopped - it can't continue after the turn ends.")
-        else:
+        if not finished:
             self.detach()
+        # everything - including any background callback - finished within the turn. A
+        # leftover child that merely held the pipe (no native bg protocol) is stopped by
+        # _reap; say so.
+        elif _reap(self.p, self.term, self.killpg):
+            self.tg.send(self.chat_id, "🧹 A background task was left running and has been "
+                                       "stopped - it can't continue after the turn ends.")
 
-        if sink.blocked and not st.cancelled:
-            self.offer_blocked(sink.blocked)
-
-        if send_files and not st.cancelled:
-            requested = outputs.send_requests(sink.partial + "\n" + (sink.answer or ""), cwd)
-            _send_new_files(tg, cfg, chat_id, cwd, before, sink.touched, started_at, requested,
-                            sink.existed)
-
-        # Flag a usage/rate-limit block so the app can react (Pro: auto-continue at reset).
-        # The agent's answer only counts when the turn failed: a normal answer about
-        # HTTP 401 or rate limiting once gave a false "not logged in" (live E2E). The
-        # error channels (stderr, the CLI's error) count always.
+    def _classify_outcome(self, outcome):
+        """Flag a usage/rate-limit block (Pro: auto-continue at reset) or a CLI that is not
+        logged in (Pro: one-tap re-login) on the chat state."""
+        sink, st = self.sink, self.st
+        # The agent's answer only counts when the turn failed: a normal answer about HTTP
+        # 401 or rate limiting once gave a false "not logged in" (live E2E). The error
+        # channels (stderr, the CLI's error) count always.
         result = sink.result if isinstance(sink.result, dict) else {}
         failed = not sink.result or bool(result.get("is_error"))
         blocked_text = " ".join(filter(None, [
             sink.answer if failed else "", sink.err, outcome[1],
-            "".join(err_lines)[-1500:]]))
+            "".join(self.err_lines)[-1500:]]))
         if is_limit_text(blocked_text) or is_limit_answer(sink.answer):
             st.limit_hit = True
-            st.limit_reset_epoch = backend.limit_reset_epoch(cfg)
+            st.limit_reset_epoch = self.backend.limit_reset_epoch(self.cfg)
         else:
             st.limit_hit = False
             st.limit_reset_epoch = 0.0
-        # a CLI that refused for lack of auth: the app reacts (Pro: one-tap re-login)
         st.auth_failed = bool(blocked_text) and is_auth_error(blocked_text)
-        return outcome
 
 
 def run_stream(tg, cfg, backend, prompt, cwd, session, chat_id, st, runner_cls=None):

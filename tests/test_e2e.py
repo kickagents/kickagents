@@ -9,9 +9,9 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import agent, backends  # noqa: E402
-from agentbot.config import Config  # noqa: E402
-from agentbot.state import ChatState  # noqa: E402
+from agentbot import agent, backends
+from agentbot.config import Config
+from agentbot.state import ChatState
 
 
 def cfg():
@@ -162,8 +162,8 @@ class E2ETests(unittest.TestCase):
         st = ChatState(cwd="/repo")
         b = backends.get("claude")
         stream = ['{"type":"system","session_id":"s"}',
-                  '{"type":"result","result":"Claude usage limit reached. '
-                  'Your limit will reset at 7pm.","session_id":"s"}']
+                  ('{"type":"result","result":"Claude usage limit reached. '
+                   'Your limit will reset at 7pm.","session_id":"s"}')]
         with mock.patch.object(agent.subprocess, "Popen",
                                lambda *a, **k: FakePopen(list(stream))), \
              mock.patch.object(type(b), "limit_reset_epoch", lambda self, cfg: 4102444800.0):

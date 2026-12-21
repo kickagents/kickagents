@@ -78,6 +78,8 @@ that need the network or files outside the project to fail; that is the point.
 | Telegram is not end-to-end encrypted for bots | Telegram's servers can see prompts and answers | Do not paste secrets into the chat; for regulated code, wait for the Slack / Teams / Matrix adapters or keep the bot to non-sensitive projects. |
 | A runaway command | Long or destructive runs | `/cancel` kills the whole process group; `TG_AGENT_TIMEOUT_SEC` sets a hard limit; a watchdog reports long silent steps. |
 | Free navigation left on | The whole disk is reachable from the chat | Off by default, Pro only, warns on every start. |
+| "Always allow" on a command that runs other commands | A rule for `bash`, `python3` or `npm run` allows every later call of that program, including whatever it runs | By design, as in Claude Code: "Always" means always. Use it for programs you trust. A git rule names its subcommand (`Bash: git status`, also after `-C`/`-c` options). Rules are per chat and project and last until the bot restarts. |
+| Another local process talks to the approvals socket | It could try to answer a pending request | The socket is in a private (0700) temp folder and every request needs the random key of a live run. A client that connects and sends nothing is dropped after 30 s, a message that is not a JSON object is refused, and at most 32 requests are open at once. On Windows the channel is loopback TCP, so the key is the only guard; it is passed to Claude in its `--mcp-config` argument, which other processes of the same machine can read. |
 
 ## Secret masking
 
@@ -115,9 +117,11 @@ through, and **files the agent sends are not changed**.
 ## Logs and data
 
 - `audit.log` (mode `0600`) records who sent what, when and with which agent (prompt
-  truncated to 200 characters), plus denied users.
+  truncated to 200 characters), plus denied users. Secrets in its text values are masked
+  the same way as outgoing messages, before the prompt is cut.
 - Chat state (current folder, session id, settings) is kept next to the audit log
-  (`<audit log>.state.json`).
+  (`<audit log>.state.json`), with the first 200 characters (masked) of a running
+  prompt so a restart can name it.
 - Nothing is sent anywhere except to Telegram and to the agent CLIs you run.
 - Pro: the license key is checked **offline** (a signature bound to your Telegram user id).
   Key renewal and updates contact the license server with your Telegram user id and

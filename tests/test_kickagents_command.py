@@ -50,6 +50,18 @@ class KickagentsCommandTests(unittest.TestCase):
         with open(os.path.join(self.home, "secrets.env")) as f:
             self.assertEqual(f.read(), "export TG_BOT_TOKEN=keep\n")
 
+    def test_setup_removes_the_helpers_that_moved_into_the_package(self):
+        os.makedirs(os.path.join(self.home, "bin"))
+        stale = ("acp_bridge.py", "approval_mcp.py", "codex_bridge.py")
+        for name in stale + ("supervise.py",):
+            open(os.path.join(self.home, "bin", name), "w").close()
+        open(os.path.join(self.home, "install.sh"), "w").close()     # an older install
+        r = self.run_cmd("setup")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        left = os.listdir(os.path.join(self.home, "bin"))
+        self.assertFalse(set(stale) & set(left))
+        self.assertIn("supervise.py", left)                           # the rest is kept
+
     def test_setup_refuses_a_foreign_folder(self):
         other = os.path.join(self.tmp, "other")
         os.makedirs(other)

@@ -11,3 +11,12 @@ __pycache__/
 pro/
 .coverage
 .coverage.*
+# build and tool output
+build/
+dist/
+*.egg-info/
+.venv*/
+.mypy_cache/
+.ruff_cache/
+# a temp file of envfile.set_vars, left behind only if a write is killed
+.secrets.*

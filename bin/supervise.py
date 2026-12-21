@@ -15,7 +15,8 @@ What launchd's KeepAlive and start.sh do on macOS, in plain Python:
   removes it. The console run (`start.ps1 terminal`, --console) ignores it.
 
 Windows runs it with pythonw.exe (no console window) from a per-user scheduled task that
-install.ps1 registers: at login and every 5 minutes, so it comes back if it ever dies. Usage: pythonw bin/supervise.py [--once] [--console]
+install.ps1 registers: at login and every 5 minutes, so it comes back if it ever dies.
+Usage: pythonw bin/supervise.py [--once] [--console]
 
 On Linux without systemd, `./start.sh daemon` runs it in the background with `--detach`
 (its own session, so closing the terminal does not end it). There it stops cleanly on

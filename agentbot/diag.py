@@ -16,8 +16,7 @@ import subprocess
 import sys
 import time
 
-from . import oscompat
-from . import __version__, wizard
+from . import __version__, oscompat, wizard
 
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
@@ -90,8 +89,8 @@ def report(app, run=_run):
     cfg = app.cfg
     lines = [f"🩺 kickagents {__version__} · {app.hooks.edition} edition",
              f"License: {getattr(app, 'pro_status', '') or 'none'}",
-             f"Python {platform.python_version()} · {platform.system()} {platform.release()} "
-             f"({platform.machine()})"]
+             (f"Python {platform.python_version()} · {platform.system()} {platform.release()} "
+              f"({platform.machine()})")]
     if getattr(app, "started_at", 0):
         lines.append(f"Uptime: {_uptime(app.started_at)}")
     lines.append(f"Owner: {len(cfg.allowed_ids)} whitelisted user(s) · private chats only")
@@ -115,12 +114,13 @@ def report(app, run=_run):
     secrets = getattr(cfg, "secrets_path", "")
     if secrets:
         mode = _mode(secrets)
-        warn = "" if mode in (None, "600", "400", "private (Windows profile)") else " ⚠️ run: chmod 600 secrets.env"
+        private = mode in (None, "600", "400", "private (Windows profile)")
+        warn = "" if private else " ⚠️ run: chmod 600 secrets.env"
         lines.append(f"secrets.env: {'mode ' + mode if mode else 'not found'}{warn}")
     log_mode = _mode(cfg.log_path)
     lines.append(f"Audit log: {'mode ' + log_mode if log_mode else 'not created yet'}")
     lines.append(f"Start mode: {os.environ.get('TG_AGENT_START_MODE') or 'not set'}"
                  f" · pid {os.getpid()}")
-    if sys.version_info < (3, 9):
+    if sys.version_info < (3, 9):  # noqa: UP036 - /diag may run under any python3 the owner has
         lines.append("⚠️ Python 3.9+ is required")
     return "\n".join(lines)

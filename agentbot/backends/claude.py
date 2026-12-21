@@ -6,9 +6,9 @@ import re
 import subprocess
 import time
 
-from .. import oscompat
 from .. import config as _config
-from .base import Backend, _emit_tool, _usage_input_tokens, _context_line
+from .. import oscompat
+from .base import Backend, _context_line, _emit_tool, _usage_input_tokens
 
 
 def _family(model):
@@ -32,7 +32,10 @@ class ClaudeBackend(Backend):
         return cfg.claude_bin
 
     def build_argv(self, cfg, prompt, cwd, session, st):
-        argv = [cfg.claude_bin, "-p", prompt, "--output-format", "stream-json",
+        # `-p` is a flag and the prompt is the positional argument; it goes last, after
+        # `--`, so a prompt like "-v" or "--help" is text, never an option (also not one
+        # more value of the list options --add-dir / --allowedTools)
+        argv = [cfg.claude_bin, "-p", "--output-format", "stream-json",
                 "--verbose", "--permission-mode", cfg.permission_mode]
         if st.model_for("claude"):
             argv += ["--model", st.model_for("claude")]
@@ -52,14 +55,11 @@ class ClaudeBackend(Backend):
             argv += ["--disallowedTools"] + cfg.disallowed_tools.split()
         if cfg.max_budget_usd.strip():
             argv += ["--max-budget-usd", cfg.max_budget_usd.strip()]
-        return argv
+        return argv + ["--", prompt]
 
     def stdin_argv(self, argv, prompt):
         """`claude -p` without a prompt argument reads the prompt from stdin."""
-        for i in range(len(argv) - 1):
-            if argv[i] == "-p" and argv[i + 1] == prompt:
-                return argv[:i + 1] + argv[i + 2:]
-        return None
+        return argv[:-2] if argv[-2:] == ["--", prompt] else None
 
     def handle_event(self, o, sink):
         if o.get("session_id"):
@@ -196,7 +196,7 @@ class ClaudeBackend(Backend):
     # --- skills (claude-only) ---
     def discover_skills(self, cwd):
         builtin = ["security-review", "review", "simplify", "init", "deep-research"]
-        names = {n: "" for n in builtin}
+        names = dict.fromkeys(builtin, "")
         roots = [os.path.expanduser("~/.claude/skills"),
                  os.path.join(cwd, ".claude", "skills")]
         for root in roots:

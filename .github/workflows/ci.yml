@@ -10,7 +10,30 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Read-only by default; only the release job may write (it uploads the tarball).
+permissions:
+  contents: read
+
+# A newer push to the same pull request or branch cancels the run it replaces (tags never).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
+  # Dev tools only (pinned): the bot itself stays standard-library only.
+  lint:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: python -m pip install ruff==0.17.8 mypy==1.20.2
+      - name: ruff (settings in pyproject.toml)
+        run: ruff check --output-format=github .
+      - name: mypy (settings in pyproject.toml)
+        run: mypy
+
   test:
     runs-on: ${{ matrix.os }}
     strategy:
@@ -66,9 +89,37 @@ jobs:
           $left = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "fake_agent|bot\.py|supervise\.py" }
           if ($left) { $left | Format-Table ProcessId, CommandLine -AutoSize | Out-String -Width 300; exit 1 }
 
+  # `pip install` must give a bot that starts and finds its helper programs (no token:
+  # it stops at the clear "[fatal] TG_BOT_TOKEN is not set").
+  package:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.9"
+      - name: Build the wheel and the sdist
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip wheel --no-deps --wheel-dir dist .
+          python -m pip install build && python -m build --sdist --outdir dist .
+      - name: Install the wheel and start it
+        run: |
+          python -m venv "$RUNNER_TEMP/v"
+          "$RUNNER_TEMP/v/bin/pip" install dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/v/bin/python" -I -c "import os; from agentbot import helpers; assert all(os.path.isfile(helpers.path(n)) for n in helpers.NAMES)"
+          echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | "$RUNNER_TEMP/v/bin/python" "$("$RUNNER_TEMP/v/bin/python" -I -c "from agentbot import helpers; print(helpers.path('approval_mcp'))")" | grep -q '"approve"'
+          set +e
+          out="$(env -i PATH="$PATH" HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/v/bin/kickagents-bot" 2>&1)"
+          code=$?
+          set -e
+          echo "$out"
+          [ "$code" = 1 ] && echo "$out" | grep -q "TG_BOT_TOKEN is not set"
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: test
+    needs: [lint, test, package]     # a tag releases only when everything passed
     runs-on: ubuntu-22.04
     permissions:
       contents: write

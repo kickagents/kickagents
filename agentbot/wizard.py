@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import dataclasses
 import hmac
+import logging
 import os
 import re
 import shutil
@@ -32,6 +33,8 @@ import sys
 
 from . import envfile, hooks, keyboard, oscompat
 from .config import Project
+
+logger = logging.getLogger(__name__)
 
 STORE_BOT = "kickagents_bot"     # official store bot: trials, purchases, your license key
 
@@ -163,7 +166,7 @@ class Wizard:
             envfile.set_vars(path, values)
             return True
         except OSError as e:
-            print(f"[warn] setup: cannot write {path}: {e}", flush=True)
+            logger.warning("setup: cannot write %s: %s", path, e)
             return False
 
     # -- 1. pairing --
@@ -266,14 +269,7 @@ class Wizard:
         tg = self.app.tg
         if w.get("list_mid") and tg.edit_message(chat_id, w["list_mid"], text, markup):
             return
-        send_card = getattr(tg, "send_card", None)
-        if send_card is None:
-            tg.send_markup(chat_id, text, markup)
-            return
-        try:
-            w["list_mid"] = send_card(chat_id, text, markup, silent=False)
-        except TypeError:
-            w["list_mid"] = send_card(chat_id, text, markup)
+        w["list_mid"] = tg.send_card(chat_id, text, markup, silent=False)
 
     # -- 4. permissions --
     def _ask_permissions(self, chat_id, cbq=None):
@@ -409,7 +405,7 @@ class Wizard:
             values["TG_AGENT_DEFAULT_AGENT"] = w["agent"] or None
         saved = self._save(values)
         app = self.app
-        from . import ui                     # ui imports this module
+        from . import ui  # ui imports this module
         if "allow_all" in w:
             saved = ui.set_permissions(app, w["allow_all"]) and saved
         projects = tuple(Project(name=n, path=p) for n, p in named)
@@ -449,8 +445,8 @@ class Wizard:
         if not saved:
             lines.append("⚠️ Could not save to secrets.env: settings last until restart.")
         if st.active:
-            lines += ["", f"📁 {st.cwd}", "Send your first task now, for example: "
-                      "\"what does this project do?\""]
+            lines += ["", f"📁 {st.cwd}",
+                      'Send your first task now, for example: "what does this project do?"']
         if cbq is not None:
             app._edit_callback_message(cbq, "\n".join(lines))
         else:

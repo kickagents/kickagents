@@ -9,16 +9,20 @@ path itself, so the buttons survive restarts and a changed list is detected.
 """
 
 import dataclasses
+import logging
 import os
 import zlib
 
-from . import backends, envfile, navigation, wizard
+from . import envfile, navigation, wizard
+
+logger = logging.getLogger(__name__)
 
 PREFIX = "h:"
 MAX_CALLBACK_BYTES = 64
 AGENT_LABELS = {name: label for name, label, _ in wizard.AGENTS}
-# Pro commands the panel may open (each one sends its own message)
+FAILED_TOAST = "⚠️ That did not work, try again"
 PAGE_SIZE = 8                     # projects per page (Telegram guidance: short menus)
+# Pro commands the panel may open (each one sends its own message)
 PRO_SHORTCUTS = (("model", "🧠 Model"), ("limits", "📊 Limits"), ("bg", "🌙 Background task"),
                  ("cd", "📂 Folders"), ("ls", "🗂 Files"))
 
@@ -186,7 +190,7 @@ def set_free_navigation(app, on):
                                     "TG_AGENT_RESTRICT_TO_PROJECT": None})
             saved = True
         except OSError as e:
-            print(f"[warn] free navigation: cannot write {path}: {e}", flush=True)
+            logger.warning("free navigation: cannot write %s: %s", path, e)
     app.cfg = dataclasses.replace(app.cfg, restrict_to_project=not on)
     for chat_id, st in app.store.items():
         if not on and not navigation.is_allowed_path(app.cfg, st.cwd):
@@ -239,7 +243,7 @@ def set_permissions(app, allow_all):
             envfile.set_vars(path, values)
             saved = True
         except OSError as e:
-            print(f"[warn] permissions: cannot write {path}: {e}", flush=True)
+            logger.warning("permissions: cannot write %s: %s", path, e)
     app.cfg = dataclasses.replace(app.cfg, approvals=not allow_all, permission_mode=mode)
     if not allow_all and hasattr(app, "start_approvals"):
         app.start_approvals()            # started in "allow everything": no broker yet
@@ -308,107 +312,152 @@ def project_from_callback(app, data):
 
 def on_callback(app, cbq, chat_id, st, data):
     """Handle an `h:` button. Always answers the callback query exactly once."""
-    cbq_id = cbq.get("id")
     action = data[len(PREFIX):]
     toast = None
     try:
-        if action in SCREENS:
-            if action == "prj":
-                st.ui_page = None                 # back to the current project's page
-            show(app, cbq, chat_id, st, action)
-        elif action.startswith("pg:"):
-            try:
-                st.ui_page = int(action[3:])
-            except ValueError:
-                st.ui_page = None
-            show(app, cbq, chat_id, st, "prj")
-        elif action.startswith("p:"):
-            project = project_from_callback(app, data)
-            if project is None:
-                toast = "The project list changed"
-                show(app, cbq, chat_id, st, "prj")
-                return
-            if os.path.realpath(st.cwd) != project.path:
-                app._cancel_running(st)
-                navigation.enter_dir(st, project.path)
-                app.set_menu_for(chat_id, st)
-                app.persist.save_chat(chat_id, st)
-            toast = project.name
-            if app.run_pending_prompt(chat_id, st):
-                show(app, cbq, chat_id, st, "home")
-                return
-            show(app, cbq, chat_id, st, "home")
-        elif action.startswith("a:"):
-            name = action[2:]
-            if name not in AGENT_LABELS:
-                toast = "Unknown agent"
-                return
-            if not app._agent_allowed(chat_id, st, name, quiet=True):
-                toast = "Switching agents is Pro"
-                show(app, cbq, chat_id, st, "pro")
-                return
-            if name != st.backend or not st.backend_chosen:
-                app._cancel_running(st)
-                st.backend, st.backend_chosen = name, True
-                st.active, st.session = False, None
-                st.gen += 1
-                app.set_menu_for(chat_id, st)
-                app.persist.save_chat(chat_id, st)
-            toast = AGENT_LABELS[name]
-            app.run_pending_prompt(chat_id, st)
-            show(app, cbq, chat_id, st, "home")
-        elif action == "new":
-            if not app._ensure_backend_choice(chat_id, st, "new"):
-                return
-            app._cancel_running(st)
-            st.active, st.session = True, None
-            st.gen += 1
-            app.set_menu_for(chat_id, st)
-            app.persist.save_chat(chat_id, st)
-            toast = "New session"
-            show(app, cbq, chat_id, st, "home", "🆕 New session: send the task.")
-        elif action == "res":
-            toast = "Session history"
-            app._start_resume_action(chat_id, st)
-        elif action == "cancel":
-            if st.running:
-                app._cancel_running(st)
-                toast = "Stopping the task"
-            else:
-                toast = "Nothing is running"
-            show(app, cbq, chat_id, st, "home")
-        elif action == "diag":
-            toast = "Collecting the report..."
-            app._send_diag(chat_id)
-        elif action in ("setup", "setprj"):
-            if not app._start_setup(chat_id, st, projects_only=action == "setprj"):
-                toast = "A task is running"
-        elif action in ("nav:on", "nav:off"):
-            on = action == "nav:on"
-            if on and not app.hooks.allows("free_navigation", 1):
-                toast = "This is a Pro feature"
-                show(app, cbq, chat_id, st, "pro")
-                return
-            saved = set_free_navigation(app, on)
-            app.set_menu_for(chat_id, st)
-            toast = "All folders are open" if on else "Projects only"
-            note = "" if saved else "⚠️ Not saved to secrets.env: lasts until a restart."
-            show(app, cbq, chat_id, st, "nav", note)
-        elif action in ("perm:ask", "perm:all"):
-            allow_all = action == "perm:all"
-            saved = set_permissions(app, allow_all)
-            toast = "Allow everything" if allow_all else "Ask me"
-            note = "" if saved else "⚠️ Not saved to secrets.env: lasts until a restart."
-            show(app, cbq, chat_id, st, "perm", note)
-        elif action.startswith("cmd:"):
-            cmd = app.hooks.commands.get("/" + action[4:])
-            if cmd is None or action[4:] not in dict(PRO_SHORTCUTS):
-                toast = "This is a Pro feature"
-                show(app, cbq, chat_id, st, "pro")
-                return
-            cmd(app, chat_id, st, "")
-        else:                                     # a button from a newer or older version
-            toast = "This menu is outdated"
-            show(app, cbq, chat_id, st, "home")
+        toast = _handler(action)(app, cbq, chat_id, st, action, data)
+    except Exception:
+        toast = FAILED_TOAST                     # the tap is answered, then the error goes up
+        raise
     finally:
-        app.tg.answer_cbq(cbq_id, toast)
+        app.tg.answer_cbq(cbq.get("id"), toast)
+
+
+# Every button handler: (app, cbq, chat_id, st, action, data) -> the toast text or None.
+
+def _on_screen(app, cbq, chat_id, st, action, data):
+    if action == "prj":
+        st.ui_page = None                         # back to the current project's page
+    show(app, cbq, chat_id, st, action)
+
+
+def _on_page(app, cbq, chat_id, st, action, data):
+    try:
+        st.ui_page = int(action[3:])
+    except ValueError:
+        st.ui_page = None
+    show(app, cbq, chat_id, st, "prj")
+
+
+def _on_project(app, cbq, chat_id, st, action, data):
+    project = project_from_callback(app, data)
+    if project is None:
+        show(app, cbq, chat_id, st, "prj")
+        return "The project list changed"
+    if os.path.realpath(st.cwd) != project.path:
+        app._cancel_running(st)
+        navigation.enter_dir(st, project.path)
+        app.set_menu_for(chat_id, st)
+        app.persist.save_chat(chat_id, st)
+    app.run_pending_prompt(chat_id, st)
+    show(app, cbq, chat_id, st, "home")
+    return project.name
+
+
+def _on_agent(app, cbq, chat_id, st, action, data):
+    name = action[2:]
+    if name not in AGENT_LABELS:
+        return "Unknown agent"
+    if not app._agent_allowed(chat_id, st, name, quiet=True):
+        show(app, cbq, chat_id, st, "pro")
+        return "Switching agents is Pro"
+    if name != st.backend or not st.backend_chosen:
+        app._cancel_running(st)
+        st.backend, st.backend_chosen = name, True
+        st.active, st.session = False, None
+        st.gen += 1
+        app.set_menu_for(chat_id, st)
+        app.persist.save_chat(chat_id, st)
+    app.run_pending_prompt(chat_id, st)
+    show(app, cbq, chat_id, st, "home")
+    return AGENT_LABELS[name]
+
+
+def _on_new(app, cbq, chat_id, st, action, data):
+    if not app._ensure_backend_choice(chat_id, st, "new"):
+        return None
+    app._cancel_running(st)
+    st.active, st.session = True, None
+    st.gen += 1
+    app.set_menu_for(chat_id, st)
+    app.persist.save_chat(chat_id, st)
+    show(app, cbq, chat_id, st, "home", "🆕 New session: send the task.")
+    return "New session"
+
+
+def _on_resume(app, cbq, chat_id, st, action, data):
+    app._start_resume_action(chat_id, st)
+    return "Session history"
+
+
+def _on_cancel(app, cbq, chat_id, st, action, data):
+    running = st.running
+    if running:
+        app._cancel_running(st)
+    show(app, cbq, chat_id, st, "home")
+    return "Stopping the task" if running else "Nothing is running"
+
+
+def _on_diag(app, cbq, chat_id, st, action, data):
+    app._send_diag(chat_id)
+    return "Collecting the report..."
+
+
+def _on_setup(app, cbq, chat_id, st, action, data):
+    if not app._start_setup(chat_id, st, projects_only=action == "setprj"):
+        return "A task is running"
+    return None
+
+
+def _on_navigation(app, cbq, chat_id, st, action, data):
+    on = action == "nav:on"
+    if on and not app.hooks.allows("free_navigation", 1):
+        show(app, cbq, chat_id, st, "pro")
+        return "This is a Pro feature"
+    saved = set_free_navigation(app, on)
+    app.set_menu_for(chat_id, st)
+    note = "" if saved else "⚠️ Not saved to secrets.env: lasts until a restart."
+    show(app, cbq, chat_id, st, "nav", note)
+    return "All folders are open" if on else "Projects only"
+
+
+def _on_permissions(app, cbq, chat_id, st, action, data):
+    allow_all = action == "perm:all"
+    saved = set_permissions(app, allow_all)
+    note = "" if saved else "⚠️ Not saved to secrets.env: lasts until a restart."
+    show(app, cbq, chat_id, st, "perm", note)
+    return "Allow everything" if allow_all else "Ask me"
+
+
+def _on_pro_command(app, cbq, chat_id, st, action, data):
+    cmd = app.hooks.commands.get("/" + action[4:])
+    if cmd is None or action[4:] not in dict(PRO_SHORTCUTS):
+        show(app, cbq, chat_id, st, "pro")
+        return "This is a Pro feature"
+    cmd(app, chat_id, st, "")
+    return None
+
+
+def _on_outdated(app, cbq, chat_id, st, action, data):
+    """A button from a newer or older version."""
+    show(app, cbq, chat_id, st, "home")
+    return "This menu is outdated"
+
+
+_ACTIONS = {"new": _on_new, "res": _on_resume, "cancel": _on_cancel, "diag": _on_diag,
+            "setup": _on_setup, "setprj": _on_setup,
+            "nav:on": _on_navigation, "nav:off": _on_navigation,
+            "perm:ask": _on_permissions, "perm:all": _on_permissions}
+_PREFIXED = (("pg:", _on_page), ("p:", _on_project), ("a:", _on_agent),
+             ("cmd:", _on_pro_command))
+
+
+def _handler(action):
+    if action in SCREENS:
+        return _on_screen
+    if action in _ACTIONS:
+        return _ACTIONS[action]
+    for prefix, fn in _PREFIXED:
+        if action.startswith(prefix):
+            return fn
+    return _on_outdated

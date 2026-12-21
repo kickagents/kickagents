@@ -3,8 +3,7 @@
 # Enable: git config core.hooksPath .githooks    Skip once: git push --no-verify
 set -eo pipefail
 cd "$(git rev-parse --show-toplevel)"
-# main changes only through a pull request with green CI (GitHub branch protection is not
-# available for this private repo on the free plan, so the rule is kept here).
+# main changes only through a pull request with green CI.
 # Emergency only: KICKAGENTS_PUSH_MAIN=1 git push ...
 while read -r _local_ref _local_sha remote_ref _remote_sha; do
     if [ "$remote_ref" = "refs/heads/main" ] && [ "${KICKAGENTS_PUSH_MAIN:-}" != "1" ]; then

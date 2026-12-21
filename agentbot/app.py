@@ -3,25 +3,25 @@ Commands live in commands.py, message intake in intake.py, menus in menus.py."""
 
 import dataclasses
 import json
+import logging
 import os
-import re
 import sys
 import threading
 import time
 from datetime import datetime, timezone
 
-from . import agent, approvals, backends, hooks, navigation, oscompat, wizard
+from . import agent, approvals, backends, hooks, logs, navigation, oscompat, redact, wizard
+from .commands import CommandsMixin
 from .config import FREE_NAVIGATION_WARNING, Config, scrub_secret_env
+
+# kept importable from agentbot.app for older callers
+from .intake import ALBUM_WINDOW_SEC, SPLIT_MIN_LEN, SPLIT_WINDOW_SEC, IntakeMixin, _attachment_meta  # noqa: F401
+from .menus import HELP, _command_menu, _fmt_eta  # noqa: F401  (HELP: kept importable here)
 from .persist import Persist
 from .state import Store
 from .telegram import Telegram
-from .commands import CommandsMixin
-from .intake import IntakeMixin
 
-from .menus import HELP, _command_menu, _fmt_eta  # noqa: F401  (HELP: kept importable here)
-# kept importable from agentbot.app for older callers
-from .intake import ALBUM_WINDOW_SEC, SPLIT_MIN_LEN, SPLIT_WINDOW_SEC, _attachment_meta  # noqa: F401
-
+logger = logging.getLogger(__name__)
 
 SETUP_REPROMPT_SEC = 12 * 3600       # a restart re-sends the setup wizard at most this often
 
@@ -48,11 +48,7 @@ class App(CommandsMixin, IntakeMixin):
         self._normalize_restored_state()
 
     def wiz(self):
-        """The setup wizard (created lazily so test doubles built with __new__ work)."""
-        w = getattr(self, "_wizard", None)
-        if w is None:
-            w = self._wizard = wizard.Wizard(self)
-        return w
+        return self._wizard
 
     def apply_edition(self):
         """Re-apply edition-dependent state after Pro turned on or off at runtime."""
@@ -67,14 +63,18 @@ class App(CommandsMixin, IntakeMixin):
 
     # -- audit --
     def audit(self, **kw):
+        """Append one JSON line to the audit log (0600). Text values are masked like an
+        outgoing message (redact.py): a prompt or an error can carry a pasted token."""
+        kw = {k: redact.redact(v) if isinstance(v, str) else v for k, v in kw.items()}
         kw["ts"] = datetime.now(timezone.utc).isoformat()
         line = json.dumps(kw, ensure_ascii=False)
         try:
             fd = os.open(self.cfg.log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
-        except OSError:
-            pass
+        except OSError as e:                     # the bot goes on without its audit trail
+            logs.warn_now_and_then(logger, "audit:" + self.cfg.log_path,
+                                   "cannot write the audit log %s: %s", self.cfg.log_path, e)
 
     # -- menus --
     def set_menu_for(self, chat_id, st):
@@ -149,8 +149,8 @@ class App(CommandsMixin, IntakeMixin):
         off the old card. Nothing is killed. Never stops the startup."""
         try:
             pending = self.persist.pop_pending()
-        except Exception as e:  # noqa: BLE001
-            print(f"[warn] restart journal: {e}", file=sys.stderr)
+        except Exception as e:  # never stop the startup over the journal
+            logger.warning("restart journal: %s", e, exc_info=True)
             return
         allowed = self.cfg.allowed_ids
         for item in pending:
@@ -165,11 +165,11 @@ class App(CommandsMixin, IntakeMixin):
                         "chat_id": chat_id, "message_id": item["card"],
                         "reply_markup": json.dumps({"inline_keyboard": []})}, timeout=15)
             except Exception as e:  # noqa: BLE001 - an old card may be gone: still notify
-                print(f"[warn] restart notice card: {e}", file=sys.stderr)
+                logger.warning("restart notice card: %s", e)
             try:
                 self.tg.send(item["chat_id"], self._restart_notice_text(item))
             except Exception as e:  # noqa: BLE001
-                print(f"[warn] restart notice: {e}", file=sys.stderr)
+                logger.warning("restart notice: %s", e)
 
     def _restart_notice_text(self, item):
         name = item.get("backend") or ""
@@ -225,7 +225,7 @@ class App(CommandsMixin, IntakeMixin):
             sys.exit("[fatal] Free navigation is a Pro feature. Set TG_AGENT_PROJECTS to "
                      "the folders the bot may use.")
         self.cfg = dataclasses.replace(self.cfg, restrict_to_project=True)
-        print("[info] Free navigation is a Pro feature; using TG_AGENT_PROJECTS.", flush=True)
+        logger.info("Free navigation is a Pro feature; using TG_AGENT_PROJECTS.")
 
     def _limit_projects(self):
         """Free edition: only the first FREE_LIMITS['projects'] configured projects."""
@@ -238,7 +238,7 @@ class App(CommandsMixin, IntakeMixin):
         names = ", ".join(p.name for p in kept)
         self._project_notice = (f"🔒 Free edition: using {cap} of {n} projects ({names}). "
                                 "All projects come with Pro.")
-        print(f"[info] {self._project_notice}", flush=True)
+        logger.info("%s", self._project_notice)
 
     # -- polling problems --
     def _poll_error(self, err):
@@ -248,16 +248,15 @@ class App(CommandsMixin, IntakeMixin):
         (getUpdates and webhooks exclude each other: remove it) or another copy of the bot
         is polling the same token (say so to the owner, once an hour)."""
         if getattr(err, "code", None) != 409:
-            print(f"[warn] getUpdates: {err}", file=sys.stderr)
+            logger.warning("getUpdates: %s", err)
             return 3
         desc = _error_description(err).lower()
         if "webhook" in desc:
             try:
                 self.tg.call("deleteWebhook", {}, timeout=15)
-                print("[info] This bot had a webhook set; removed it so polling works.",
-                      flush=True)
+                logger.info("This bot had a webhook set; removed it so polling works.")
             except Exception as e:  # noqa: BLE001
-                print(f"[warn] deleteWebhook: {e}", file=sys.stderr)
+                logger.warning("deleteWebhook: %s", e)
             return 1
         now = time.time()
         if now - getattr(self, "_conflict_noticed", 0.0) >= CONFLICT_NOTICE_SEC:
@@ -265,7 +264,7 @@ class App(CommandsMixin, IntakeMixin):
             msg = ("⚠️ Another copy of this bot is running with the same token, so Telegram "
                    "gives the messages to only one of them. Stop the other copy "
                    "(another computer, an old install, a terminal window).")
-            print(f"[error] {msg}", file=sys.stderr, flush=True)
+            logger.error("%s", msg)
             for cid in self.cfg.allowed_ids:
                 try:
                     self.tg.send(cid, msg)
@@ -282,7 +281,7 @@ class App(CommandsMixin, IntakeMixin):
                 approvals.BROKER = approvals.ApprovalBroker(
                     self.tg, self.cfg.approval_timeout_sec).start()
             except OSError as e:                             # no Unix sockets: old behaviour
-                print(f"[warn] approvals off: {e}", file=sys.stderr)
+                logger.warning("approvals off: %s", e)
 
     # -- main loop --
     def run(self):
@@ -296,8 +295,8 @@ class App(CommandsMixin, IntakeMixin):
         self._startup_notices()
         self._startup_setup()
         self.audit(event="startup", allowed_ids=sorted(self.cfg.allowed_ids))
-        print(f"[ok] bot started ({self.hooks.edition} edition). whitelist={sorted(self.cfg.allowed_ids) or 'EMPTY'}",
-              flush=True)
+        print(f"[ok] bot started ({self.hooks.edition} edition). "
+              f"whitelist={sorted(self.cfg.allowed_ids) or 'EMPTY'}", flush=True)
         offset = None
         while True:
             try:
@@ -315,8 +314,8 @@ class App(CommandsMixin, IntakeMixin):
                         self.handle_callback(upd["callback_query"])
                     elif upd.get("message"):
                         self.handle_message(upd["message"])
-                except Exception as e:  # noqa: BLE001
-                    print(f"[error] update: {e}", file=sys.stderr)
+                except Exception:                # one bad update must not stop the bot
+                    logger.exception("update %s failed", upd.get("update_id"))
 
 
 CONFLICT_NOTICE_SEC = 3600
@@ -330,6 +329,7 @@ def _error_description(err):
 
 
 def main():
+    logs.setup()                # [info] to stdout, [warn]/[error] to stderr, as launchd logs expect
     cfg = Config.from_env()
     scrub_secret_env()          # agents and their commands must not inherit the bot token
     App(cfg).run()

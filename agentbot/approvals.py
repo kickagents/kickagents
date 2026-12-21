@@ -1,6 +1,6 @@
 """Approve or deny an agent's tool call from Telegram.
 
-Claude Code asks through `bin/approval_mcp.py` (its `--permission-prompt-tool`), which
+Claude Code asks through `helpers/approval_mcp.py` (its `--permission-prompt-tool`), which
 connects to the broker's Unix socket with the run's random key. The broker sends the owner
 a card ("🔐 Claude wants to run: ...") with Allow / Deny / Always buttons, marks the progress
 card as waiting, reminds once, and denies on timeout. "Always" stores a rule for this chat
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import atexit
 import json
+import logging
 import os
 import re
 import secrets
@@ -27,12 +28,17 @@ import tempfile
 import threading
 import time
 
-from . import oscompat
+from . import helpers, oscompat
+
+logger = logging.getLogger(__name__)
 
 BROKER = None                     # the app's broker (set by App.run); None in unit tests
 REMIND_AFTER_SEC = 120
 PREVIEW_CHARS = 700
 REQUEST_ID_BYTES = 6              # `ap:<12 hex>:y`: unique across restarts, far below 64 bytes
+READ_TIMEOUT_SEC = 30             # a client that connects must send its request by then
+MAX_CONNECTIONS = 32              # open requests at once; more are refused right away
+BUSY = "kickagents has too many open approval requests: not allowed this time, try again."
 DIR_PREFIX = "kickagents-approvals-"
 SOCKET_NAME = "approve.sock"
 # `<prefix><pid>-<mkdtemp suffix>`: mkdtemp uses lowercase letters, digits and `_`
@@ -51,8 +57,34 @@ _OPERATORS = {"&&", "||", ";", "|", "&", ";;", "|&"}
 _HARMLESS = re.compile(r"(?<!\S)\d?>&\d(?!\S)|(?<!\S)\d?>\s*/dev/null(?!\S)")
 
 
+# git options that come before the subcommand; those in _GIT_WITH_VALUE take the next word
+_GIT_WITH_VALUE = frozenset(("-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                             "--super-prefix", "--config-env", "--exec-path", "--attr-source",
+                             "--list-cmds"))
+
+
+def _git_split(args):
+    """(global options, subcommand and its arguments) of the words after `git`."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        opt = args[i]
+        i += 2 if opt in _GIT_WITH_VALUE else 1
+    return args[:i], args[i:]
+
+
 def _head(words, raw):
-    """`git push` from `git push origin main`, `make` from `FOO=1 make`."""
+    """`git push` from `git push origin main` (also `git -C /p --no-pager push`), `make`
+    from `FOO=1 make`."""
+    # a subshell group `(cat x || echo y)`: the program is `cat`, not the word after it
+    words = [w.rstrip(")") for w in words if w.strip("()")]
+    if words:
+        words[0] = words[0].lstrip("(")
+    lead = 0
+    while lead < len(words) and "=" in words[lead] and not words[lead].startswith("-"):
+        lead += 1                                   # `FOO=1 make`: the program comes after
+    words = words[lead:]
+    if words and words[0] == "git":                 # before dropping `x=y` option values
+        words = ["git"] + _git_split(words[1:])[1]
     words = [w for w in words if "=" not in w or w.startswith("-")]
     head = [w for w in words[:2] if w and w[0] not in "-|&;<>$(\"'"]
     if len(head) == 2 and not head[1].replace("-", "").replace("_", "").isalnum():
@@ -279,6 +311,7 @@ class ApprovalBroker:
         oscompat.make_private(self.dir, 0o700)
         self.path = os.path.join(self.dir, SOCKET_NAME)
         self.sock = None
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
 
     # -- lifecycle --
     def start(self):
@@ -314,8 +347,7 @@ class ApprovalBroker:
 
     def claude_argv(self, key):
         """Extra `claude` arguments that route permission prompts to this broker."""
-        server = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                              "bin", "approval_mcp.py")
+        server = helpers.path("approval_mcp")
         config = {"mcpServers": {"kickagents": {"command": sys.executable, "args": [server],
                                                 "env": self.env(key)}}}
         return ["--mcp-config", json.dumps(config),
@@ -332,11 +364,27 @@ class ApprovalBroker:
                 conn, _ = self.sock.accept()
             except OSError:
                 return
+            if not self.slots.acquire(blocking=False):      # a flood: never pile up threads
+                logger.warning("approvals: too many open requests, one refused")
+                self._refuse_busy(conn)
+                continue
             threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    @staticmethod
+    def _refuse_busy(conn):
+        """Say why before closing, so the agent hears "busy", not "the owner denied"."""
+        with conn:
+            try:
+                conn.settimeout(1)
+                conn.sendall((json.dumps({"allow": False, "message": BUSY}) + "\n").encode())
+            except OSError:
+                pass
 
     def _serve(self, conn):
         with conn:
             try:
+                # a local client that connects and sends nothing must not hold a thread
+                conn.settimeout(READ_TIMEOUT_SEC)
                 buf = b""
                 while not buf.endswith(b"\n") and len(buf) < 1_000_000:
                     chunk = conn.recv(65536)
@@ -344,11 +392,16 @@ class ApprovalBroker:
                         break
                     buf += chunk
                 msg = json.loads(buf.decode("utf-8") or "{}")
-                allow, reason = self.ask(msg.get("key", ""), str(msg.get("tool_name") or ""),
-                                         msg.get("input") or {})
+                if not isinstance(msg, dict):
+                    raise ValueError("the request is not a JSON object")
+                key, tool_input = msg.get("key"), msg.get("input")
+                allow, reason = self.ask(key if isinstance(key, str) else "",
+                                         str(msg.get("tool_name") or ""), tool_input or {})
                 conn.sendall((json.dumps({"allow": allow, "message": reason}) + "\n").encode())
             except (OSError, ValueError) as e:
-                print(f"[warn] approvals: {e}", file=sys.stderr)
+                logger.warning("approvals: %s", e)
+            finally:
+                self.slots.release()
 
     # -- the decision --
     def ask(self, key, tool, tool_input):
@@ -398,14 +451,8 @@ class ApprovalBroker:
             rows.append([{"text": f"✅ Always allow {req.rule}"[:100],
                           "callback_data": f"ap:{req.id}:a"}])
         markup = {"inline_keyboard": rows}
-        send_card = getattr(self.tg, "send_card", None)
-        if send_card is not None:
-            try:                                  # a question: this one notifies
-                req.message_id = send_card(run.chat_id, text, markup, silent=False)
-            except TypeError:
-                req.message_id = send_card(run.chat_id, text, markup)
-        else:
-            self.tg.send_markup(run.chat_id, text, markup)
+        # a question: this one notifies
+        req.message_id = self.tg.send_card(run.chat_id, text, markup, silent=False)
 
     def _set_waiting(self, run, waiting):
         card = run.card
@@ -413,8 +460,8 @@ class ApprovalBroker:
             card.waiting = "waiting for your approval" if waiting else ""
             try:
                 card.update(force=True)
-            except Exception as e:  # noqa: BLE001 - a card glitch must not block a decision
-                print(f"[warn] approvals card: {e}", file=sys.stderr)
+            except Exception as e:  # a card glitch must not block a decision
+                logger.warning("approvals card: %s", e, exc_info=True)
 
     def _resolve(self, req, allow, reason, card_text):
         with self.lock:

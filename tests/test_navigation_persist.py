@@ -7,15 +7,17 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
-from agentbot import navigation  # noqa: E402
+from test_app import FakeTG, cfg  # noqa: E402
+
+from agentbot import logs, navigation  # noqa: E402
 from agentbot.config import Project  # noqa: E402
 from agentbot.persist import Persist  # noqa: E402
 from agentbot.state import Store  # noqa: E402
-from test_app import FakeTG, cfg  # noqa: E402
 
 
 class NavigationSafetyTests(unittest.TestCase):
@@ -173,6 +175,31 @@ class PersistTests(unittest.TestCase):
         if os.name != "nt":  # Windows: no Unix modes
             self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
         self.assertFalse(os.path.exists(self.path + ".tmp"))
+
+    def test_inflight_prompt_is_masked_before_it_is_cut(self):
+        p = Persist(self.path)
+        token = "ghp_" + "a" * 36
+        p.inflight_set(1, "x" * 170 + " " + token)      # the token crosses the 200 cut
+        with open(self.path, encoding="utf-8") as f:
+            raw = f.read()
+        self.assertNotIn("ghp_aaaa", raw.replace("ghp_[hidden]", ""))
+        self.assertIn("[hidden]", raw)
+
+    def test_a_failing_write_is_logged_once_and_leaves_no_tmp(self):
+        p = Persist(self.path)
+        real_replace = os.replace
+
+        def full_disk(src, dst):
+            raise OSError(28, "No space left on device")
+        with mock.patch.object(os, "replace", full_disk), \
+                mock.patch.dict(logs._last_warned, clear=True), \
+                self.assertLogs("agentbot.persist", "WARNING") as logged:
+            p.inflight_set(1, "a")
+            p.inflight_set(2, "b")                        # same failure: not logged again
+        self.assertEqual(len(logged.output), 1)
+        self.assertIn("No space left on device", logged.output[0])
+        self.assertFalse(os.path.exists(self.path + ".tmp"))
+        self.assertIs(os.replace, real_replace)
 
     def test_tilde_is_expanded(self):
         self.assertFalse(Persist("~/x.json").path.startswith("~"))

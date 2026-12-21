@@ -8,11 +8,11 @@ import sys
 import time
 from datetime import datetime
 
-from .. import oscompat
-from .base import Backend, _cmd_block, _note_paths, is_auth_error, _context_line, bridge_stdin_argv
+from .. import helpers, oscompat
+from .base import Backend, _cmd_block, _context_line, _note_paths, bridge_stdin_argv, is_auth_error
 
-BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
-    __file__)))), "bin", "codex_bridge.py")
+BRIDGE = helpers.path("codex_bridge")
+
 
 class CodexBackend(Backend):
     name = "codex"
@@ -38,7 +38,7 @@ class CodexBackend(Backend):
 
     @staticmethod
     def live_approvals(cfg):
-        """Ask the owner while Codex runs (bin/codex_bridge.py over `codex app-server`).
+        """Ask the owner while Codex runs (helpers/codex_bridge.py over `codex app-server`).
         The bridge always starts the thread with sandbox `workspace-write` and approval
         policy `on-request`, so the OS sandbox stays on with TG_AGENT_SANDBOX=1 too; only
         what must leave the sandbox is asked about. App-server threads are normal Codex
@@ -56,7 +56,8 @@ class CodexBackend(Backend):
 
     def build_argv(self, cfg, prompt, cwd, session, st):
         if self.live_approvals(cfg):
-            argv = [sys.executable, BRIDGE, "--cwd", cwd or ".", "--prompt", prompt]
+            # one token: argparse would read a prompt like "-x" as an option
+            argv = [sys.executable, BRIDGE, "--cwd", cwd or ".", "--prompt=" + prompt]
             if st.allow_all_once:
                 argv.append("--auto-allow")
             if st.model_for("codex").strip():
@@ -88,11 +89,13 @@ class CodexBackend(Backend):
         effort = st.effort_for("codex").strip()
         if effort:
             argv += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
-        argv += [prompt]
+        # `--`: a prompt that starts with "-" ("-v", "--help", "- fix the list") is text,
+        # never one of `codex exec`'s options
+        argv += ["--", prompt]
         return argv
 
     def stdin_argv(self, argv, prompt):
-        """The bridge reads `--prompt-stdin`; `codex exec ... -` reads the prompt from stdin."""
+        """The bridge reads `--prompt-stdin`; `codex exec ... -- -` reads the prompt from stdin."""
         if BRIDGE in argv:
             return bridge_stdin_argv(argv, prompt)
         if len(argv) > 2 and argv[1] == "exec" and argv[-1] == prompt:

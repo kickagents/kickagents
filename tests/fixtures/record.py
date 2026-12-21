@@ -40,8 +40,8 @@ SCENARIOS = {
         "tool": (CLAUDE_FLAGS + ["--permission-mode", "acceptEdits"],
                  "Read the file notes.md with the Read tool and reply with its first line only."),
         "permission": (CLAUDE_FLAGS + ["--permission-mode", "default"],
-                       "Use the Bash tool to run exactly: mkdir -p build_probe && echo made . "
-                       "Then reply with the output only."),
+                       ("Use the Bash tool to run exactly: mkdir -p build_probe && echo made . "
+                        "Then reply with the output only.")),
     },
     "cursor": {
         "answer": (["--output-format", "stream-json", "--trust"], "Reply with exactly: PONG"),
@@ -124,7 +124,7 @@ def run(agent, name, flags, prompt):
     if name == "permission":
         sock_path = os.path.join(project, "a.sock")
         sock, _seen = allow_all_socket(sock_path)
-        server = os.path.join(ROOT, "bin", "approval_mcp.py")
+        server = os.path.join(ROOT, "agentbot", "helpers", "approval_mcp.py")
         cfg = {"mcpServers": {"kickagents": {"command": sys.executable, "args": [server], "env": {
             "KICKAGENTS_APPROVAL_SOCKET": sock_path, "KICKAGENTS_APPROVAL_KEY": "rec"}}}}
         argv += ["--mcp-config", json.dumps(cfg), "--permission-prompt-tool",

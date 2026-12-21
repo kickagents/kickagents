@@ -6,6 +6,73 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+- Claude's default formatting note (appended to its system prompt) is now neutral: bold
+  headers, fenced code with a language tag, short lines and paragraphs. The code-review
+  persona it carried (severity emoji legend, a Java example) is gone.
+  `TG_AGENT_CLAUDE_TG_STYLE` still replaces it, and an empty value still turns it off.
+- A prompt that starts with `-` (`-v`, `--help`, `- fix the list`) is sent to every agent
+  as text: `claude -p`, `cursor-agent -p` and `codex exec` get it last, after `--`, and the
+  Codex and Cursor bridges get it as one `--prompt=...` argument, so it can no longer be
+  read as a command-line option.
+- One stream event an agent CLI sends in an unexpected shape no longer ends the turn as
+  "Request interrupted": the event is skipped (the first one of a run is logged
+  with its traceback, the rest only counted) and the
+  runner keeps reading, so the answer that follows still arrives.
+- Approvals: a rule names the program inside a subshell group (`(cat x)` gives `Bash: cat`), and git rules name the subcommand even after global options (`git -C ~/p status`
+  and `git -c core.pager=cat status` give `Bash: git status`; they used to give `Bash: git`,
+  which allowed every git command).
+- Approvals socket: a client that connects and sends nothing is dropped after 30 seconds,
+  a request that is not a JSON object is refused instead of ending its thread with a
+  traceback, and at most 32 requests are open at once (one more is refused with "too
+  many open approval requests"). The approval helpers no longer report a connection that
+  closed without a decision as "The owner denied this".
+- The transport interface is written down (`telegram.Transport`), and the test doubles
+  implement all of it (`tests/fakes.py`). The core no longer catches `TypeError` to retry
+  a send with fewer arguments, which could send a message twice when a real error inside
+  a send was a `TypeError`.
+- The audit log and the restart journal in the state file mask secrets in prompts and
+  errors (the same masking as outgoing messages, applied before the 200-character cut),
+  so a token pasted into a prompt is not kept on disk in clear.
+- A chat state or audit log that cannot be written (a full disk, a read-only home) is
+  now reported in the bot's log, once an hour, instead of failing silently; a half-written
+  state file no longer stays behind as `.tmp`.
+- A numeric setting that is not a number (`TG_AGENT_TIMEOUT_SEC`, `TG_AGENT_MAX_PROMPT_LEN`,
+  `TG_AGENT_STREAM_FLUSH_SEC`, `TG_AGENT_APPROVAL_TIMEOUT_SEC`) stops the bot with a clear
+  `[fatal] NAME must be a number` line instead of a Python traceback; an empty value means
+  the default.
+- Pro download: the build path in the license server's answer must be an absolute path on
+  the same server; anything that would send the license key to another host
+  (`@other.host/...`, `//other.host/...`, a full URL) is refused. The code was already
+  protected by the signed manifest; this protects the key.
+- Attachments are downloaded straight to disk instead of through memory, and a download
+  cut off midway leaves no half file. Sent documents use a random multipart boundary.
+- `python3 -m agentbot` no longer imports a `kickagents_pro.py` that happens to sit in the
+  directory it was started from (outside the install folder): Pro is loaded only from its
+  own folder or the installed package.
+- Diagnostics use Python's `logging` (`logging.getLogger(__name__)` in every module, set
+  up once in `app.main()`). The output keeps its shape for launchd, systemd and
+  `bin/supervise.py` logs: `[info] ...` on stdout, `[warn] ...` / `[error] ...` on stderr.
+  A failing update or request is now logged with its traceback (`logger.exception`), and
+  every log line is masked like outgoing messages. Secret masking also catches a bot token
+  inside a Bot API URL (`/bot<token>/`). The unit tests no longer print bot warnings.
+- Public-repo hygiene: no links to private folders or repositories, no personal names in
+  test data, English only; a test (`tests/test_public_hygiene.py`) keeps it that way.
+- `pip install` now gives a working bot. The helper programs the bot starts (the approvals
+  MCP server and the Cursor and Codex bridges) moved from `bin/` into the package
+  (`agentbot/helpers/`), so an installed copy finds them. A `pip install` adds the
+  `kickagents-bot` command and keeps settings in `~/.kickagents` (`secrets.env`, `pro/`)
+  instead of site-packages; a checkout or release tarball keeps them next to the code, as
+  before. `pyproject.toml` uses the PEP 639 license fields (`license = "FSL-1.1-MIT"`,
+  `license-files`), lists classifiers and project links, and holds the coverage settings
+  (`.coveragerc` is gone). CI builds the wheel and starts it. `kickagents setup` removes
+  the old copies of the moved helpers from `bin/` when it updates an install.
+- Development: ruff and mypy settings in `pyproject.toml` and a `lint` CI job (pinned dev
+  tools; the bot still needs nothing but the standard library). Unused imports and other
+  findings are fixed, the public seams (`pro_api`, `hooks`, `backends/base`, `telegram`,
+  `config`) carry type hints, `agentbot/py.typed` marks the package as typed, and
+  `pro_api` lists its names in `__all__`. CI runs with a read-only token by default and
+  cancels runs a newer push replaced.
+
 ## [0.2.0] - 2026-12-20
 
 - The minimum Python is now 3.9 (it was 3.8): the installers, the diag output and

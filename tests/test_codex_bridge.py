@@ -1,4 +1,4 @@
-"""bin/codex_bridge.py: Codex over its app-server with live approvals. The fake agent
+"""agentbot/helpers/codex_bridge.py: Codex over its app-server with live approvals. The fake agent
 (tests/integration/fake_agent.py in `app-server` mode) plays `codex app-server`; a tiny Unix
 socket server plays the bot's approvals broker. The bridge output is fed to the real Codex
 adapter, so these tests also pin the `codex exec --json` shape the adapter reads."""
@@ -15,13 +15,14 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_acp_bridge import SHORT_TMP, FakeBroker  # noqa: E402
+
 from agentbot import backends  # noqa: E402
 from agentbot.backends.base import is_auth_error  # noqa: E402
-from agentbot.state import ChatState  # noqa: E402
 from agentbot.config import Config  # noqa: E402
-from test_acp_bridge import FakeBroker, SHORT_TMP  # noqa: E402
+from agentbot.state import ChatState  # noqa: E402
 
-BRIDGE = os.path.join(ROOT, "bin", "codex_bridge.py")
+BRIDGE = os.path.join(ROOT, "agentbot", "helpers", "codex_bridge.py")
 FAKE = os.path.join(ROOT, "tests", "integration", "fake_agent.py")
 
 

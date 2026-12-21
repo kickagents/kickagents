@@ -6,9 +6,9 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import agent, backends  # noqa: E402
-from agentbot.config import Config  # noqa: E402
-from agentbot.state import ChatState  # noqa: E402
+from agentbot import agent, backends
+from agentbot.config import Config
+from agentbot.state import ChatState
 
 # a folder that exists on every OS ("/tmp" is not one on Windows)
 TMP = "/tmp" if os.name != "nt" else tempfile.gettempdir()
@@ -148,6 +148,48 @@ class BackgroundDoesNotBlockTests(unittest.TestCase):
         self.assertTrue(any("background task" in s for s in tg.sent))
 
 
+# A good event, two odd ones (a backend bug on one, a stray JSON list), then the result.
+ODD_SCRIPT = (
+    "import json, sys\n"
+    "for o in ({'type': 'text', 'text': 'working'}, {'type': 'boom'}, [1, 2],\n"
+    "          {'type': 'boom'}, {'type': 'boom'},\n"
+    "          {'type': 'result', 'result': 'final answer'}):\n"
+    "    sys.stdout.write(json.dumps(o) + '\\n')\n"
+)
+
+
+class OddEventBackend(backends.Backend):
+    name = "fake"
+
+    def build_argv(self, cfg, prompt, cwd, session, st):
+        return [sys.executable, "-c", ODD_SCRIPT]
+
+    def handle_event(self, o, sink):
+        if o["type"] == "boom":
+            raise AttributeError("'str' object has no attribute 'get'")   # a format change
+        if o["type"] == "text":
+            sink.emit(o["text"])
+        elif o["type"] == "result":
+            sink.result = o
+            sink.answer = o["result"]
+
+
+class OddEventTests(unittest.TestCase):
+    def test_one_bad_event_does_not_end_the_turn(self):
+        tg = FakeTG()
+        with self.assertLogs("agentbot.agent", "WARNING") as logged:
+            _sid, err = agent.run_stream(tg, cfg(), OddEventBackend(), "hi", TMP, None, 1,
+                                         ChatState(cwd=TMP))
+        self.assertIsNone(err)
+        self.assertIn("final answer", "\n".join(tg.sent))
+        self.assertFalse(any("interrupted" in s for s in tg.sent))
+        self.assertIn("bad fake event skipped", logged.output[0])
+        self.assertIn("AttributeError", logged.output[0])
+        # three bad events: one traceback, then a count, not three tracebacks
+        self.assertEqual(sum("Traceback" in line for line in logged.output), 1)
+        self.assertIn("3 fake events of this run could not be read", logged.output[-1])
+
+
 # Streams an intro line, a tool line, a final line, then a result that echoes the
 # intro+final concatenated (as Cursor really does). Text must appear in place -
 # intro before the tool, final after - and the echoed result must NOT be re-sent.
@@ -281,11 +323,16 @@ class CardTG(FakeTG):
     def __init__(self):
         super().__init__()
         self.cards = {}                       # message id -> (text, markup)
+        self.text_transforms = []
 
-    def send(self, chat_id, text, silent=False):
+    def backing_off(self):
+        return False
+
+    def send(self, chat_id, text, silent=False, into=None):
         self.sent.append(text)
+        return False
 
-    def send_card(self, chat_id, text, markup=None, html=False):
+    def send_card(self, chat_id, text, markup=None, html=False, silent=True):
         mid = len(self.cards) + 1
         self.cards[mid] = (text, markup)
         return mid

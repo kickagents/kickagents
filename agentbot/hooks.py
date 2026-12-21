@@ -9,10 +9,22 @@ of projects, agents) are answered by `allows`, which asks Pro when it is present
 
 from __future__ import annotations
 
-import sys
+import logging
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, Callable
+
+if TYPE_CHECKING:
+    from .agent import Runner
+
+logger = logging.getLogger(__name__)
+
+# fn(app, chat_id, st, arg): a Pro command
+CommandFn = Callable[[Any, int, Any, str], Any]
+# fn(app, cbq, chat_id, st, data): a Pro button
+CallbackFn = Callable[[Any, dict, int, Any, str], Any]
 
 # Free-edition soft limits. Pro answers `allows` itself when it is active.
-FREE_LIMITS = {
+FREE_LIMITS: dict[str, int] = {
     "projects": 2,     # configured projects usable at once
     "agents": 1,       # agents usable in one chat (switching mid-chat is Pro)
     "free_navigation": 0,   # whole-disk navigation (TG_AGENT_FREE_NAVIGATION) is Pro
@@ -32,59 +44,63 @@ EVENTS = ("startup", "before_prompt", "cancel", "text", "limit_hit", "auth_faile
 class Hooks:
     """What Pro registered. Every field is optional; defaults are the free edition."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.edition = "free"
-        self.runner_cls = None      # agent.Runner subclass, e.g. one that detaches
-        self.allows_fn = None       # callable(feature: str, n: int) -> bool
-        self.commands = {}          # "/name" -> fn(app, chat_id, st, arg)
-        self.callbacks = {}         # callback_data prefix -> fn(app, cbq, chat_id, st, data)
-        self.handlers = {}          # event -> [fn(app, ...)]; see EVENTS
-        self.help_lines = []        # extra /help lines for Pro commands
-        self.text_transforms = []   # fn(text) -> text, applied before rendering a message
+        # agent.Runner subclass, e.g. one that detaches
+        self.runner_cls: type[Runner] | None = None
+        self.allows_fn: Callable[[str, int], bool] | None = None
+        self.commands: dict[str, CommandFn] = {}            # "/name" -> fn
+        self.callbacks: dict[str, CallbackFn] = {}          # callback_data prefix -> fn
+        self.handlers: dict[str, list[Callable[..., Any]]] = {}   # event -> fns; see EVENTS
+        self.help_lines: list[str] = []                     # extra /help lines for Pro commands
+        # fn(text) -> text, applied before rendering a message
+        self.text_transforms: list[Callable[[str], str]] = []
 
-    def on(self, event, fn):
+    def on(self, event: str, fn: Callable[..., Any]) -> None:
         if event not in EVENTS:
             raise ValueError(f"unknown hook event: {event}")
         self.handlers.setdefault(event, []).append(fn)
 
-    def emit(self, event, *args):
+    def emit(self, event: str, *args: Any) -> bool:
         """Call every handler of `event`; return True if any returned truthy.
         A failing handler is logged and skipped, never raised into the core."""
         handled = False
         for fn in self.handlers.get(event, ()):
             try:
                 handled = bool(fn(*args)) or handled
-            except Exception as e:  # noqa: BLE001
-                print(f"[warn] pro hook {event}: {e}", file=sys.stderr)
+            except Exception as e:  # a Pro hook bug must not break the core
+                logger.warning("pro hook %s: %s", event, e, exc_info=True)
         return handled
 
-    def allows(self, feature, n):
+    def allows(self, feature: str, n: int) -> bool:
         """May the chat use `n` of `feature` (e.g. 3 projects)? Asks Pro when it is
         active; otherwise, or if Pro fails, applies FREE_LIMITS."""
         if self.allows_fn is not None:
             try:
                 return bool(self.allows_fn(feature, n))
-            except Exception as e:  # noqa: BLE001 - a Pro bug must not lock the user out
-                print(f"[warn] pro allows({feature}, {n}): {e}", file=sys.stderr)
+            except Exception as e:  # a Pro bug must not lock the user out
+                logger.warning("pro allows(%s, %s): %s", feature, n, e, exc_info=True)
         return n <= FREE_LIMITS.get(feature, 0)
 
 
-def load_pro(app, importer=None):
+def load_pro(app: Any, importer: Callable[[], Any] | None = None) -> ModuleType | None:
     """Try to activate Pro on `app`. Returns the Pro module or None (free edition).
     `importer` exists for tests."""
+    pro: Any
     try:
         if importer is not None:
             pro = importer()
         else:
-            import kickagents_pro as pro  # noqa: F401 - optional, closed package
+            import kickagents_pro
+            pro = kickagents_pro
     except ImportError:
         return None
     try:
         if pro.activate(app, app.hooks):
             app.hooks.edition = "pro"
             return pro
-    except Exception as e:  # noqa: BLE001 - never fail startup over Pro
-        print(f"[warn] Pro failed to activate, running the free edition: {e}",
-              file=sys.stderr)
+    except Exception as e:  # never fail startup over Pro
+        logger.warning("Pro failed to activate, running the free edition: %s", e,
+                       exc_info=True)
     app.hooks.__init__()                          # drop anything half-registered
     return None

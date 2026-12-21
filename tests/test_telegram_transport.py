@@ -17,7 +17,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import telegram  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # tests/ helpers
+from logcapture import bot_logs
+
+from agentbot import telegram
 
 TOKEN = "123456789:AA" + "b" * 33               # a Telegram-bot-token-shaped secret
 GH = "ghp_" + "a" * 36                          # a GitHub-token-shaped secret
@@ -81,6 +84,7 @@ class TransportCase(unittest.TestCase):
         p2 = mock.patch.object(sys, "stderr", self.stderr)
         p2.start()
         self.addCleanup(p2.stop)
+        bot_logs(self)
 
     def net(self, *outcomes):
         n = FakeNet(*outcomes)
@@ -293,6 +297,17 @@ class DocumentTests(TransportCase):
         self.assertNotIn(GH.encode(), body)
         self.assertIn(b"[hidden]", body)
 
+    def test_the_boundary_is_random_and_frames_the_file_once(self):
+        bodies = []
+        for _ in range(2):
+            net = self.net({"ok": True})
+            make_tg().send_document(7, self._file())
+            bodies.append(net.calls[0][1])
+        heads = [b.split(b"\r\n", 1)[0] for b in bodies]
+        self.assertNotEqual(heads[0], heads[1])                  # a new boundary each time
+        self.assertRegex(heads[0].decode(), r"^------kickagents-[0-9a-f]{32}$")
+        self.assertEqual(bodies[0].count(heads[0]), 3)           # two parts + the end
+
     def test_caption_is_truncated_to_1024(self):
         net = self.net({"ok": True})
         make_tg().send_document(7, self._file(), caption="c" * 3000)
@@ -443,6 +458,21 @@ class UpdatesAndFilesTests(TransportCase):
                                  b'"description":"Bad Request: file is too big"}'))
         with self.assertRaises(telegram.FileTooBig):
             make_tg().download("F1", "/nonexistent/x")
+
+    def test_a_download_cut_off_midway_leaves_no_half_file(self):
+        class Cut(_Resp):
+            def read(self, n=-1):
+                if self.tell():
+                    raise ConnectionResetError("cut off")
+                return super().read(4)
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(telegram.urllib.request, "urlopen",
+                                  side_effect=[_Resp(b'{"ok": true, "result": {"file_path": "a"}}'),
+                                               Cut(b"0123456789")]):
+            dest = os.path.join(d, "a.bin")
+            self.assertFalse(make_tg().download("F1", dest))
+            self.assertFalse(os.path.exists(dest))
 
     def test_download_error_is_false(self):
         self.net({"ok": True, "result": {"file_path": "a"}}, urllib.error.URLError("x"))

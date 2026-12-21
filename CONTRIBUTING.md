@@ -27,6 +27,7 @@ not even behind a flag.
 | `agentbot/navigation.py` | Project allowlist and folder navigation |
 | `agentbot/wizard.py` | Pairing the owner and the setup flow in Telegram |
 | `agentbot/hooks.py`, `agentbot/pro_api.py` | How the closed Pro package plugs in, and the only core names it may use |
+| `agentbot/helpers/` | Programs the bot starts: the approvals MCP server, the Cursor (ACP) and Codex (app-server) bridges |
 | `bin/bot.py`, `install.sh`, `start.sh` | Entry point, installer, start/stop (macOS launchd) |
 | `tests/`, `tests/integration/` | Unit tests; the real bot against a fake Bot API and fake agent CLIs |
 
@@ -57,6 +58,16 @@ KICKAGENTS_LIVE=1 python3 -m unittest tests.integration.test_it_live -v
 
 Run the suite before every push automatically: `git config core.hooksPath .githooks`.
 
+Lint and type check (dev tools only, settings in `pyproject.toml`; CI runs both):
+
+```bash
+python3 -m pip install ruff mypy    # in a virtualenv, never into the bot's Python
+ruff check . && mypy
+```
+
+The public seams (`pro_api`, `hooks`, `backends/base`, `telegram`, `config`) are fully
+annotated and checked with `disallow_untyped_defs`; add hints to any function you change.
+
 Every behaviour change needs a test. Prefer the fake Telegram / fake `Popen` pattern
 over mocks.
 
@@ -65,7 +76,9 @@ over mocks.
 - **Standard library only.** No pip dependencies, ever. Networking is `urllib`, JSON is
   `json`, concurrency is `threading`.
 - **Python 3.9+.** Use `from __future__ import annotations` for `str | None` hints; no
-  3.10+ only syntax at runtime.
+  3.10+ only syntax at runtime. 3.9 is past its upstream end of life; it stays supported
+  because it is the `python3` that macOS ships with the Command Line Tools, and is dropped
+  once that one is newer.
 - **English only** in code, comments, log lines and user-facing strings.
 - **No secrets** in code, tests, logs or issues. `secrets.env` and `*.state.json` are
   git-ignored; keep it that way.
@@ -106,3 +119,5 @@ Do **not** open a public issue for a vulnerability. Follow
 By contributing you agree that your contribution is licensed under the license of the
 core, FSL-1.1-MIT (see [LICENSE](LICENSE)), including its conversion to MIT two years after
 each release.
+
+By taking part you agree to the [Code of Conduct](CODE_OF_CONDUCT.md).

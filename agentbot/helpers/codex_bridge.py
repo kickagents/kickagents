@@ -6,7 +6,7 @@ approval and the owner can only allow it afterwards, in a new run. `codex app-se
 (JSON-RPC over stdio) sends `item/commandExecution/requestApproval` and
 `item/fileChange/requestApproval` instead and waits. This bridge drives one turn over the
 app-server, forwards each approval request to the bot over the approvals Unix socket (the
-same protocol as bin/approval_mcp.py) and prints the turn as `codex exec --json` lines, so
+same protocol as approval_mcp.py) and prints the turn as `codex exec --json` lines, so
 the bot's Codex adapter reads it unchanged.
 
 The thread runs with sandbox `workspace-write` and approval policy `on-request`: the OS
@@ -33,12 +33,19 @@ import subprocess
 import sys
 import threading
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import oscompat  # noqa: E402
+# started by file path (sys.executable + this file): make the `agentbot` package importable.
+# Only when missing: in a pip install that folder is site-packages, already on the path
+# after the standard library, which it must not shadow.
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from agentbot import oscompat  # noqa: E402 - after the path set-up above
 
 NOT_LOGGED_IN = "Not logged in to Codex (unauthorized). Run `codex login`."
 STATUS = {"completed": "completed", "failed": "failed", "declined": "declined",
           "inProgress": "in_progress"}
+NO_ANSWER = "kickagents gave no answer (the bot is busy or restarting): not allowed this time."
+
 
 
 class Bridge:
@@ -169,7 +176,7 @@ class Bridge:
                     "id": item.get("id"), "type": "command_execution",
                     "command": item.get("command", ""), "status": "in_progress"}})
         elif method == "item/completed":
-            self.on_item((p.get("item") or {}))
+            self.on_item(p.get("item") or {})
         elif method == "thread/tokenUsage/updated":
             usage = p.get("tokenUsage") or {}
             info = {"total_token_usage": snake(usage.get("total")),
@@ -353,7 +360,12 @@ def ask_bot(path, key, tool, tool_input):
                 if not chunk:
                     break
                 buf += chunk
-        answer = json.loads(buf.decode("utf-8") or "{}")
+        if not buf.strip():                 # closed without a decision: not the owner's "no"
+            return False, NO_ANSWER
+        answer = json.loads(buf.decode("utf-8"))
+    except (ConnectionResetError, ConnectionAbortedError):
+        # Windows reports a socket the bot closed without a decision as a reset
+        return False, NO_ANSWER
     except (OSError, ValueError) as e:
         return False, f"kickagents could not ask the owner: {e}"
     return bool(answer.get("allow")), answer.get("message") or ""
@@ -397,6 +409,8 @@ def parse(argv):
     ap.add_argument("--approval-socket", default="")
     ap.add_argument("--approval-key", default="")
     args = ap.parse_args(own)
+    if isinstance(args.prompt, list):      # argparse turns `--prompt=--` into []
+        args.prompt = "--"
     if args.prompt_stdin:
         args.prompt = read_stdin_prompt()
     elif args.prompt is None:

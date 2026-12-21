@@ -6,9 +6,10 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import agent, backends, outputs  # noqa: E402
-from agentbot.state import ChatState  # noqa: E402
-from test_e2e import FakePopen, cfg  # noqa: E402
+from test_e2e import FakePopen, cfg
+
+from agentbot import agent, backends, outputs
+from agentbot.state import ChatState
 
 
 def write(path, data="x"):
@@ -187,7 +188,7 @@ class SendMarkerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             write(os.path.join(d, "plan", "pic.png"), "PNG")     # existed before the turn
             answer = "Here it is again.\\n[[send: plan/pic.png]]\\n[[send: missing.png]]"
-            stream = ['{"type":"result","result":"%s","session_id":"s"}' % answer]
+            stream = ['{"type":"result","result":"' + answer + '","session_id":"s"}']
             st = ChatState(cwd=d)
             b = backends.get("claude")
 
@@ -233,6 +234,7 @@ if __name__ == "__main__":
 class SendRequestAllowlistTests(unittest.TestCase):
     def test_send_request_outside_the_projects_is_refused(self):
         import dataclasses
+
         from agentbot.config import Project
         docs = []
 

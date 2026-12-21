@@ -10,9 +10,10 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from agentbot import keyboard, ui  # noqa: E402
-from agentbot.config import Project  # noqa: E402
-from test_app import cfg, fake_app  # noqa: E402
+from test_app import cfg, fake_app
+
+from agentbot import keyboard, ui
+from agentbot.config import Project
 
 
 def calls_tg(bot):

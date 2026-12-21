@@ -7,11 +7,14 @@ agent, the folder and the live card, so the dead Stop button can be removed).
 """
 
 import json
+import logging
 import os
 import threading
 import time
 
-from . import oscompat
+from . import logs, oscompat, redact
+
+logger = logging.getLogger(__name__)
 
 _FIELDS = ("cwd", "backend", "session", "active",
            "claude_model", "cursor_model", "codex_model",
@@ -43,15 +46,21 @@ class Persist:
 
     def _write(self):
         # caller holds self._lock; snapshot under the lock so no thread mutates mid-dump
+        tmp = self.path + ".tmp"
         try:
-            tmp = self.path + ".tmp"
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # holds prompts
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(self.data, f)
             oscompat.make_private(tmp, 0o600)
             os.replace(tmp, self.path)
-        except OSError:
-            pass
+        except OSError as e:
+            # a full disk or a read-only home: the bot goes on, sessions are not kept
+            logs.warn_now_and_then(logger, "state:" + self.path,
+                                   "cannot save the chat state to %s: %s", self.path, e)
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
     def save_chat(self, chat_id, st):
         with self._lock:
@@ -76,10 +85,11 @@ class Persist:
             st.cancelled = False
 
     def inflight_set(self, chat_id, prompt, backend="", cwd=""):
-        """A run started: remember enough to tell the owner about it after a restart."""
+        """A run started: remember enough to tell the owner about it after a restart.
+        The prompt is masked like an outgoing message: owners paste tokens into prompts."""
         with self._lock:
             self.data["inflight"][str(chat_id)] = {
-                "prompt": str(prompt)[:200], "backend": str(backend or ""),
+                "prompt": redact.redact(str(prompt))[:200], "backend": str(backend or ""),
                 "cwd": str(cwd or ""), "started": time.time()}
             self._write()
 

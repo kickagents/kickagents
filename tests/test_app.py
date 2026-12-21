@@ -10,17 +10,21 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import app, backends, hooks, intake, navigation, oscompat  # noqa: E402
-from agentbot.config import Config, Project  # noqa: E402
-from agentbot.persist import Persist  # noqa: E402
-from agentbot.state import Store  # noqa: E402
+from agentbot import app, backends, hooks, intake, navigation, oscompat
+from agentbot.config import Config, Project
+from agentbot.persist import Persist
+from agentbot.state import Store
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # tests/ helpers
+from fakes import FakeTransport
 
 # a folder that exists on every OS ("/tmp" is not one on Windows)
 TMP = "/tmp" if os.name != "nt" else tempfile.gettempdir()
 
 
-class FakeTG:
+class FakeTG(FakeTransport):
     def __init__(self):
+        super().__init__()
         self.sent = []
         self.markup = []
         self.cbq = []
@@ -29,11 +33,17 @@ class FakeTG:
         self.edits = []
         self.documents = []
 
-    def send(self, chat_id, text):
+    def send(self, chat_id, text, silent=False, into=None):
         self.sent.append((chat_id, text))
+        return False
 
     def send_markup(self, chat_id, text, markup, html=False):
         self.markup.append((chat_id, text, markup))
+
+    def send_card(self, chat_id, text, markup=None, html=False, silent=True):
+        """A message with buttons that may be edited later: recorded with the others."""
+        self.markup.append((chat_id, text, markup))
+        return 500 + len(self.markup)
 
     def answer_cbq(self, cbq_id, text=None):
         self.cbq.append((cbq_id, text))
@@ -82,7 +92,45 @@ def fake_app(c):
     bot._continue_timers = {}
     bot._albums, bot._albums_lock, bot._bursts = {}, threading.Lock(), {}
     bot._run_lock = threading.Lock()
+    bot._wizard = app.wizard.Wizard(bot)
     return bot
+
+
+class CallbackRoutingTests(unittest.TestCase):
+    """handle_callback: core buttons first, then Pro's, then the older pickers."""
+
+    def tap(self, bot, data, message_id=5):
+        bot.handle_callback({"id": "q", "from": {"id": 1}, "data": data,
+                             "message": {"chat": {"id": 1}, "message_id": message_id}})
+
+    def test_core_buttons_come_before_pro_and_pickers_after(self):
+        bot = fake_app(cfg())
+        seen = []
+        for prefix in ("h:", "prj:", "x:"):
+            bot.hooks.callbacks[prefix] = lambda a, q, c, s, d, p=prefix: seen.append((p, d))
+        self.tap(bot, "h:home")                  # the home panel stays the core's
+        self.tap(bot, "prj:abc", message_id=6)   # Pro may take over an older picker
+        self.tap(bot, "x:1", message_id=7)
+        self.assertEqual(seen, [("prj:", "prj:abc"), ("x:", "x:1")])
+        self.assertTrue(bot.tg.edits or bot.tg.markup)       # the panel was drawn
+
+    def test_a_double_tap_acts_once_and_unknown_buttons_are_answered(self):
+        bot = fake_app(cfg())
+        seen = []
+        bot.hooks.callbacks["x:"] = lambda a, q, c, s, d: seen.append(d)
+        self.tap(bot, "x:1")
+        self.tap(bot, "x:1")                                 # within DOUBLE_TAP_SEC
+        self.assertEqual(seen, ["x:1"])
+        self.tap(bot, "zz:unknown", message_id=9)
+        self.assertEqual(bot.tg.cbq[-1], ("q", None))
+
+    def test_strangers_are_answered_and_ignored(self):
+        bot = fake_app(cfg())
+        seen = []
+        bot.hooks.callbacks["x:"] = lambda *a: seen.append(a)
+        bot.handle_callback({"id": "q", "from": {"id": 99}, "data": "x:1",
+                             "message": {"chat": {"id": 99}, "message_id": 1}})
+        self.assertEqual((seen, bot.tg.cbq), ([], [("q", None)]))
 
 
 class HelpTests(unittest.TestCase):

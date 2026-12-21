@@ -9,7 +9,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import agent, oscompat  # noqa: E402
+from agentbot import agent, oscompat
 
 # the "agent": starts a background command in a NEW session (own group), prints its pid,
 # then waits like an agent that is still working

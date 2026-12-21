@@ -6,9 +6,9 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import backends  # noqa: E402
-from agentbot.config import Config  # noqa: E402
-from agentbot.state import ChatState  # noqa: E402
+from agentbot import backends
+from agentbot.config import Config
+from agentbot.state import ChatState
 
 
 def cfg():
@@ -81,6 +81,14 @@ class ArgvTests(unittest.TestCase):
 
         self.assertEqual(argv[argv.index("--model") + 1], "gpt-test-high")
 
+    def test_approval_options_go_before_the_prompt(self):
+        from agentbot.backends.base import add_options
+        argv = backends.get("claude").build_argv(cfg(), "-x", "/repo", None, ChatState(cwd="/repo"))
+        out = add_options(argv, ["--mcp-config", "{}", "--permission-prompt-tool", "t"])
+        self.assertEqual(out[-2:], ["--", "-x"])
+        self.assertEqual(out[-6:-2], ["--mcp-config", "{}", "--permission-prompt-tool", "t"])
+        self.assertEqual(add_options(["a", "b"], ["c"]), ["a", "b", "c"])
+
     def test_codex_argv_resume_and_model(self):
         st = ChatState(cwd="/repo")
         st.codex_model = "gpt-5.2-codex"
@@ -91,7 +99,26 @@ class ArgvTests(unittest.TestCase):
         self.assertEqual(argv[:3], ["codex", "exec", "resume"])
         self.assertIn("-m", argv)
         self.assertIn('model_reasoning_effort="xhigh"', argv)
-        self.assertEqual(argv[-1], "task")          # prompt is last
+        self.assertEqual(argv[-2:], ["--", "task"])  # prompt is last, after `--`
+
+    def test_a_prompt_that_looks_like_an_option_stays_the_prompt(self):
+        import dataclasses
+        st = ChatState(cwd="/repo")
+        off, on = dataclasses.replace(cfg(), approvals=False), dataclasses.replace(cfg(), approvals=True)
+        for prompt in ("-v", "--help", "- fix the list", "--"):
+            for name in ("claude", "cursor"):         # `-p` flag, prompt last after `--`
+                argv = backends.get(name).build_argv(off, prompt, "/repo", "S", st)
+                self.assertEqual(argv[1], "-p", name)
+                self.assertEqual(argv[-2:], ["--", prompt], name)
+                self.assertEqual(argv.index("--"), len(argv) - 2, name)
+        for prompt in ("-v", "--help", "- fix the list"):
+            codex = backends.get("codex").build_argv(off, prompt, "/repo", None, st)
+            self.assertEqual(codex[-2:], ["--", prompt])
+            self.assertEqual(codex.count(prompt), 1)
+            for name in ("codex", "cursor"):          # the bridges: one `--prompt=` token
+                argv = backends.get(name).build_argv(on, prompt, "/repo", None, st)
+                self.assertIn("--prompt=" + prompt, argv, name)
+                self.assertNotIn(prompt, argv, name)
 
     def test_approvals_restrict_cursor_and_codex_until_the_owner_allows_once(self):
         import dataclasses
@@ -311,6 +338,17 @@ class LimitDetectionTests(unittest.TestCase):
         self.assertTrue(backends.is_limit_text("ActionRequiredError: You've hit your usage limit"))
         self.assertTrue(backends.is_limit_text("", "Claude usage limit reached; resets at 7pm"))
         self.assertFalse(backends.is_limit_text("all good", "here is the final answer"))
+
+
+class RegistryTests(unittest.TestCase):
+    def test_an_unknown_agent_falls_back_to_claude_and_says_so_once(self):
+        name = "claude-typo-" + str(id(self))
+        with self.assertLogs("agentbot.backends", "WARNING") as logged:
+            self.assertIs(backends.get(name), backends.REGISTRY["claude"])
+            self.assertIs(backends.get(name), backends.REGISTRY["claude"])
+        self.assertEqual(len(logged.output), 1)
+        self.assertIn(name, logged.output[0])
+        self.assertIs(backends.get("codex"), backends.REGISTRY["codex"])
 
 if __name__ == "__main__":
     unittest.main()

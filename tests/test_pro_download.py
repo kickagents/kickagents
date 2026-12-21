@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from agentbot import pro_download  # noqa: E402
+from agentbot import pro_download
 
 # A throwaway RSA-2048 key used ONLY by these tests to sign fake manifests. It has nothing to
 # do with the real release keys in agentbot/release_keys.py.
@@ -150,6 +150,28 @@ class ProDownloadTests(unittest.TestCase):
                              (401, "did not accept"), (500, "error 500")):
             with self.assertRaisesRegex(pro_download.DownloadError, text):
                 self.install(FakeServer(b"", status=status))
+
+    def test_a_download_path_that_leaves_the_server_is_refused(self):
+        class Redirecting(FakeServer):
+            def __init__(self, url_value):
+                super().__init__(archive({MOD: b"b"}))
+                self.url_value = url_value
+
+            def __call__(self, url, key, timeout=30):
+                if "/v1/updates" in url:
+                    self.seen.append((url, key))
+                    return io.BytesIO(json.dumps({"url": self.url_value}).encode())
+                return super().__call__(url, key, timeout)
+
+        for bad in ("@evil.example/x.tar.gz", "//evil.example/x.tar.gz",
+                    "https://evil.example/x.tar.gz", "/x\\@evil", "/a b", "", None, 7):
+            srv = Redirecting(bad)
+            self.assertRefused(srv, "bad download path")
+            self.assertEqual(len(srv.seen), 1, bad)      # the key went nowhere else
+        srv = FakeServer(archive({MOD: b"b"}))
+        srv_list = mock.Mock(side_effect=lambda url, key, timeout=30:
+                             io.BytesIO(b"[1, 2]") if "/v1/updates" in url else srv(url, key))
+        self.assertRefused(srv_list, "bad download path")  # not an object: no TypeError
 
     def test_disabled_server(self):
         with self.assertRaisesRegex(pro_download.DownloadError, "off"):

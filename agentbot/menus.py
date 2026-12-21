@@ -3,10 +3,6 @@
 import time
 from datetime import datetime
 
-from . import diag
-from .telegram import Telegram
-
-
 HELP = (
     "🤖 **Coding agents over Telegram**\n\n"
     "Open /menu to pick a project and agent with buttons, then just type the task.\n\n"

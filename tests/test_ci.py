@@ -39,8 +39,17 @@ class CiWorkflowTests(unittest.TestCase):
                                 ("windows-11-arm", "3.13")):
             self.assertRegex(self.ci, rf"- os: {re.escape(os_name)}\b[^\n]*\n\s+python: \"{python}\"")
         release = self.ci.split("\n  release:", 1)[1]
-        self.assertIn("needs: test", release)
+        self.assertIn("needs: [lint, test, package]", release)
         self.assertIn("startsWith(github.ref, 'refs/tags/v')", release)
+
+    def test_lint_job_and_read_only_default_token(self):
+        self.assertRegex(self.ci, r"\npermissions:\n  contents: read\n")
+        lint = self.ci.split("\n  lint:", 1)[1].split("\n  test:", 1)[0]
+        self.assertRegex(lint, r"pip install ruff==[\d.]+ mypy==[\d.]+")   # pinned dev tools
+        self.assertIn("ruff check", lint)
+        self.assertIn("run: mypy", lint)
+        self.assertIn("[tool.ruff]", read("pyproject.toml"))
+        self.assertIn("[tool.mypy]", read("pyproject.toml"))
 
     def test_no_second_test_workflow(self):
         workflows = sorted(os.listdir(os.path.join(ROOT, ".github", "workflows")))

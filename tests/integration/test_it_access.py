@@ -2,7 +2,6 @@
 API failures and message batching - against the real bot process (no network, no tokens)."""
 
 import json
-import os
 import time
 import unittest
 

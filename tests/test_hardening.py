@@ -9,10 +9,11 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import agent, backends, intake  # noqa: E402
-from agentbot.persist import Persist  # noqa: E402
-from agentbot.state import ChatState  # noqa: E402
-from test_e2e import CLAUDE_STREAM, FakePopen, FakeTelegram, cfg  # noqa: E402
+from test_e2e import CLAUDE_STREAM, FakePopen, FakeTelegram, cfg
+
+from agentbot import agent, backends, intake
+from agentbot.persist import Persist
+from agentbot.state import ChatState
 
 
 class HardeningTests(unittest.TestCase):

@@ -131,9 +131,12 @@ Telegram. Rebuild it any time with `bin/build-macos-app.sh`.
 
 Claude asks you in Telegram before a tool call its permission rules would block: Allow,
 Deny, or "Always allow" that kind of call in this project. Like Claude Code, a rule covers
-one program: "Always" on `ls -la && python3 t.py` allows `ls` and `python3`, and a later
+one program: "Always" on `ls -la && make test` allows `ls` and `make test`, and a later
 `ls && rm -rf x` still asks, because `rm` was never allowed. Commands with `$(...)`,
-backticks or file redirections are asked every time. File tools are allowed per folder:
+backticks or file redirections are asked every time. "Always" means always, as in Claude
+Code: a rule for `bash`, `python3` or `npm run` allows every later call of that program,
+so use it for programs you trust. Git rules name the subcommand: `git -C ~/p status`
+allows `git status`, not every git command. File tools are allowed per folder:
 "Always" on reading `~/proj/a.py` allows reading in `~/proj` and its subfolders, not
 anywhere on the Mac. Files you send the bot are saved to `~/.telegram-agent-bot-files`,
 and Claude reads them without asking. Cursor asks the same way while it
@@ -249,6 +252,13 @@ Also `logs` (last lines), `terminal` (run in this window) and `uninstall` (stop 
 the login task; files and settings stay). The scheduled task `kickagents` runs
 `bin/supervise.py` at every login (and checks every 5 minutes): it restarts the bot after a
 crash, keeps its logs in `logs\`, and after `stop` leaves it stopped until `start`.
+
+**With pip (advanced).** `pip install .` from a checkout (or the release tarball) installs
+the `agentbot` package and a `kickagents-bot` command that runs the bot in the foreground.
+It keeps its settings in `~/.kickagents/secrets.env` (a variable already set in the
+environment wins) and the Pro package in `~/.kickagents/pro`, never in site-packages. The
+installer, the background service, the pairing code and the macOS app need the full
+folder: use the steps above for those.
 
 **macOS menu bar indicator.** When `swift` is available, `start.sh` also starts a small
 status-bar icon that shows the bot is running (`Hide Icon`, `Quit kickagents`). It runs no
