@@ -76,7 +76,9 @@ over mocks.
 - **Standard library only.** No pip dependencies, ever. Networking is `urllib`, JSON is
   `json`, concurrency is `threading`.
 - **Python 3.9+.** Use `from __future__ import annotations` for `str | None` hints; no
-  3.10+ only syntax at runtime.
+  3.10+ only syntax at runtime. 3.9 is past its upstream end of life; it stays supported
+  because it is the `python3` that macOS ships with the Command Line Tools, and is dropped
+  once that one is newer.
 - **English only** in code, comments, log lines and user-facing strings.
 - **No secrets** in code, tests, logs or issues. `secrets.env` and `*.state.json` are
   git-ignored; keep it that way.
