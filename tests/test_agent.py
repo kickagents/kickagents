@@ -319,11 +319,16 @@ class CardTG(FakeTG):
     def __init__(self):
         super().__init__()
         self.cards = {}                       # message id -> (text, markup)
+        self.text_transforms = []
 
-    def send(self, chat_id, text, silent=False):
+    def backing_off(self):
+        return False
+
+    def send(self, chat_id, text, silent=False, into=None):
         self.sent.append(text)
+        return False
 
-    def send_card(self, chat_id, text, markup=None, html=False):
+    def send_card(self, chat_id, text, markup=None, html=False, silent=True):
         mid = len(self.cards) + 1
         self.cards[mid] = (text, markup)
         return mid

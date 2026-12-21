@@ -47,8 +47,7 @@ def ensure(app, chat_id, st, force=False):
     sig = signature(rows)
     if st.keyboard == sig and not force:
         return False
-    send = getattr(app.tg, "send_keyboard", None)
-    if send is None or not send(chat_id, "⌨️ Quick buttons are under the text field. "
+    if not app.tg.send_keyboard(chat_id, "⌨️ Quick buttons are under the text field. "
                                          "Everything else: 🏠 Menu.", markup(rows)):
         return False
     st.keyboard = sig

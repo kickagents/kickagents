@@ -13,23 +13,28 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from agentbot import approvals, oscompat  # noqa: E402
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # tests/ helpers
+from fakes import FakeTransport  # noqa: E402
+
 MCP = os.path.join(ROOT, "agentbot", "helpers", "approval_mcp.py")
 
 
-class FakeTG:
+class FakeTG(FakeTransport):
     def __init__(self):
+        super().__init__()
         self.cards, self.edits, self.sent, self.cbq = [], [], [], []
 
-    def send_card(self, chat_id, text, markup=None):
+    def send_card(self, chat_id, text, markup=None, html=False, silent=True):
         self.cards.append((chat_id, text, markup))
         return len(self.cards)
 
-    def edit_message(self, chat_id, message_id, text, markup=None):
+    def edit_message(self, chat_id, message_id, text, markup=None, html=False):
         self.edits.append((message_id, text, markup))
         return True
 
-    def send(self, chat_id, text):
+    def send(self, chat_id, text, silent=False, into=None):
         self.sent.append(text)
+        return False
 
     def answer_cbq(self, cbq_id, text=None):
         self.cbq.append(text)
@@ -174,7 +179,7 @@ class BrokerTests(unittest.TestCase):
         release = threading.Event()
         real_send = self.tg.send_card
 
-        def slow_send(chat_id, text, markup=None):
+        def slow_send(chat_id, text, markup=None, html=False, silent=True):
             real_send(chat_id, text, markup)
             sent.set()
             release.wait(3)                    # Telegram answers late: the id is not set yet

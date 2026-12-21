@@ -269,14 +269,7 @@ class Wizard:
         tg = self.app.tg
         if w.get("list_mid") and tg.edit_message(chat_id, w["list_mid"], text, markup):
             return
-        send_card = getattr(tg, "send_card", None)
-        if send_card is None:
-            tg.send_markup(chat_id, text, markup)
-            return
-        try:
-            w["list_mid"] = send_card(chat_id, text, markup, silent=False)
-        except TypeError:
-            w["list_mid"] = send_card(chat_id, text, markup)
+        w["list_mid"] = tg.send_card(chat_id, text, markup, silent=False)
 
     # -- 4. permissions --
     def _ask_permissions(self, chat_id, cbq=None):

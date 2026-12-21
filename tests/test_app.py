@@ -15,12 +15,16 @@ from agentbot.config import Config, Project
 from agentbot.persist import Persist
 from agentbot.state import Store
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # tests/ helpers
+from fakes import FakeTransport
+
 # a folder that exists on every OS ("/tmp" is not one on Windows)
 TMP = "/tmp" if os.name != "nt" else tempfile.gettempdir()
 
 
-class FakeTG:
+class FakeTG(FakeTransport):
     def __init__(self):
+        super().__init__()
         self.sent = []
         self.markup = []
         self.cbq = []
@@ -29,11 +33,17 @@ class FakeTG:
         self.edits = []
         self.documents = []
 
-    def send(self, chat_id, text):
+    def send(self, chat_id, text, silent=False, into=None):
         self.sent.append((chat_id, text))
+        return False
 
     def send_markup(self, chat_id, text, markup, html=False):
         self.markup.append((chat_id, text, markup))
+
+    def send_card(self, chat_id, text, markup=None, html=False, silent=True):
+        """A message with buttons that may be edited later: recorded with the others."""
+        self.markup.append((chat_id, text, markup))
+        return 500 + len(self.markup)
 
     def answer_cbq(self, cbq_id, text=None):
         self.cbq.append((cbq_id, text))
@@ -82,6 +92,7 @@ def fake_app(c):
     bot._continue_timers = {}
     bot._albums, bot._albums_lock, bot._bursts = {}, threading.Lock(), {}
     bot._run_lock = threading.Lock()
+    bot._wizard = app.wizard.Wizard(bot)
     return bot
 
 

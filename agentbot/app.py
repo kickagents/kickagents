@@ -48,11 +48,8 @@ class App(CommandsMixin, IntakeMixin):
         self._normalize_restored_state()
 
     def wiz(self):
-        """The setup wizard (created lazily so test doubles built with __new__ work)."""
-        w = getattr(self, "_wizard", None)
-        if w is None:
-            w = self._wizard = wizard.Wizard(self)
-        return w
+        """The setup wizard."""
+        return self._wizard
 
     def apply_edition(self):
         """Re-apply edition-dependent state after Pro turned on or off at runtime."""

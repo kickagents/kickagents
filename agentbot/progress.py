@@ -85,7 +85,7 @@ class ProgressCard:
         return render.md_to_html(text)
 
     def _body(self, lines):
-        return self.body(lines, getattr(self.tg, "text_transforms", ()) or ())
+        return self.body(lines, self.tg.text_transforms or ())
 
     def add(self, line):
         if not line or not line.strip():
@@ -112,16 +112,10 @@ class ProgressCard:
         return {"inline_keyboard": [[{"text": "⏹ Stop", "callback_data": self.stop_data}]]}
 
     def _send(self, text, markup):
-        try:
-            return self.tg.send_card(self.chat_id, text, markup, html=True)
-        except TypeError:                         # a transport without HTML cards
-            return self.tg.send_card(self.chat_id, text, markup)
+        return self.tg.send_card(self.chat_id, text, markup, html=True)
 
     def _edit(self, text, markup):
-        try:
-            return self.tg.edit_message(self.chat_id, self.message_id, text, markup, html=True)
-        except TypeError:
-            return self.tg.edit_message(self.chat_id, self.message_id, text, markup)
+        return self.tg.edit_message(self.chat_id, self.message_id, text, markup, html=True)
 
     def update(self, force=False):
         """Send the card the first time, then edit it at most every `min_interval`."""
@@ -131,8 +125,7 @@ class ProgressCard:
                 return                           # the agent's words go first, then the card
             if not force and self.message_id and now - self.last_edit < self.min_interval:
                 return
-            backing_off = getattr(self.tg, "backing_off", None)
-            if self.message_id and callable(backing_off) and backing_off():
+            if self.message_id and self.tg.backing_off():
                 return                           # Telegram said 429: the dirty flag keeps it
             icon = "⏸" if self.waiting else "⏳"
             idle = "<i>working…</i>" if self.closed else "<i>starting…</i>"

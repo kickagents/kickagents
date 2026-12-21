@@ -454,14 +454,8 @@ class ApprovalBroker:
             rows.append([{"text": f"✅ Always allow {req.rule}"[:100],
                           "callback_data": f"ap:{req.id}:a"}])
         markup = {"inline_keyboard": rows}
-        send_card = getattr(self.tg, "send_card", None)
-        if send_card is not None:
-            try:                                  # a question: this one notifies
-                req.message_id = send_card(run.chat_id, text, markup, silent=False)
-            except TypeError:
-                req.message_id = send_card(run.chat_id, text, markup)
-        else:
-            self.tg.send_markup(run.chat_id, text, markup)
+        # a question: this one notifies
+        req.message_id = self.tg.send_card(run.chat_id, text, markup, silent=False)
 
     def _set_waiting(self, run, waiting):
         card = run.card

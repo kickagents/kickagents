@@ -132,7 +132,6 @@ def _send_original(app, chat_id, offer):
         return "gone"
     if sig[0] > outputs.MAX_BYTES:
         return "big"
-    send = getattr(app.tg, "send_document", None)
-    if send is None or not send(chat_id, path, f"📎 {offer.label} (unmasked)"):
+    if not app.tg.send_document(chat_id, path, f"📎 {offer.label} (unmasked)"):
         return "failed"
     return "sent" if sig == offer.signature else "changed"

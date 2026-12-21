@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import os
@@ -9,7 +10,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Protocol
 
 from . import redact, render
 
@@ -22,6 +23,30 @@ Markup = dict[str, Any]          # an inline or reply keyboard, as the Bot API t
 
 MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
 MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024     # getFile refuses bigger files ("file is too big")
+
+
+class Transport(Protocol):
+    """What the rest of the bot (and Pro) may call on the transport. `Telegram` is the real
+    one; test doubles implement the same methods with the same keywords, so the core never
+    has to probe a transport for a method or a keyword."""
+
+    text_transforms: list[Callable[[str], str]]
+
+    def call(self, method: str, params: dict[str, Any], timeout: float = 65) -> Any: ...
+    def send(self, chat_id: int, text: str, silent: bool = False,
+             into: int | None = None) -> bool: ...
+    def send_markup(self, chat_id: int, text: str, markup: Markup,
+                    html: bool = False) -> None: ...
+    def send_card(self, chat_id: int, text: str, markup: Markup | None = None,
+                  html: bool = False, silent: bool = True) -> int | None: ...
+    def send_keyboard(self, chat_id: int, text: str, markup: Markup) -> bool: ...
+    def send_document(self, chat_id: int, path: str, caption: str = "") -> bool: ...
+    def edit_message(self, chat_id: int, message_id: int | None, text: str,
+                     markup: Markup | None = None, html: bool = False) -> bool: ...
+    def delete_message(self, chat_id: int, message_id: int | None) -> bool: ...
+    def answer_cbq(self, cbq_id: str | None, text: str | None = None) -> None: ...
+    def set_menu(self, chat_id: int, commands: list[dict[str, str]]) -> None: ...
+    def backing_off(self) -> bool: ...
 
 
 class FileTooBig(Exception):
@@ -338,12 +363,26 @@ class Telegram:
 
 
 def send_quiet(tg: Any, chat_id: int, text: str) -> None:
-    """Send a routine status line without a notification sound (test doubles and older
-    transports without the `silent` flag get a normal send)."""
-    try:
+    """Send a routine status line without a notification sound. A transport whose `send`
+    has no `silent` keyword (an older one) gets a normal send; decided by its signature,
+    so a TypeError raised inside a real send is never mistaken for that and resent."""
+    if _takes_keyword(tg.send, "silent"):
         tg.send(chat_id, text, silent=True)
-    except TypeError:
+    else:
         tg.send(chat_id, text)
+
+
+def _takes_keyword(fn: Callable[..., Any], name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return True
+    return any(p.name == name or p.kind is p.VAR_KEYWORD for p in params)
+
+
+if TYPE_CHECKING:
+    def _is_a_transport(tg: Telegram) -> Transport:     # mypy: Telegram implements it
+        return tg
 
 
 def _not_modified(err: BaseException) -> bool:

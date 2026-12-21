@@ -8,14 +8,18 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from agentbot import progress, render
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # tests/ helpers
+from fakes import FakeTransport
+
 BASH = "🔧 Bash\n```sh\npython3 - <<'PY'\nprint(1 < 2)\nPY\n```"
 
 
-class FakeTG:
+class FakeTG(FakeTransport):
     def __init__(self):
+        super().__init__()
         self.sent, self.edits, self.deleted, self.plain = [], [], [], []
 
-    def send_card(self, chat_id, text, markup=None, html=False):
+    def send_card(self, chat_id, text, markup=None, html=False, silent=True):
         self.sent.append((text, markup))
         return 100 + len(self.sent)
 
@@ -25,9 +29,11 @@ class FakeTG:
 
     def delete_message(self, chat_id, message_id):
         self.deleted.append(message_id)
+        return True
 
-    def send(self, chat_id, text, silent=False):
+    def send(self, chat_id, text, silent=False, into=None):
         self.plain.append(text)
+        return False
 
 
 class FormatTests(unittest.TestCase):

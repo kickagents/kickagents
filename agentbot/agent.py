@@ -323,12 +323,7 @@ class Runner:
         no sound, so the caller notifies another way."""
         spare = self.card.take_spare() if self.card is not None else None
         if spare is not None:
-            try:
-                return bool(self.tg.send(self.chat_id, text, silent=silent, into=spare))
-            except TypeError:                     # a transport without `into`
-                delete = getattr(self.tg, "delete_message", None)
-                if delete is not None:
-                    delete(self.chat_id, spare)
+            return bool(self.tg.send(self.chat_id, text, silent=silent, into=spare))
         if silent:
             self.tg.send(self.chat_id, text, silent=True)
         else:

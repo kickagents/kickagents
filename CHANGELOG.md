@@ -23,6 +23,10 @@ All notable changes to the open core are listed here. Versions follow
 - Approvals socket: a client that connects and sends nothing is dropped after 30 seconds,
   a request that is not a JSON object is refused instead of ending its thread with a
   traceback, and at most 32 requests are open at once.
+- The transport interface is written down (`telegram.Transport`), and the test doubles
+  implement all of it (`tests/fakes.py`). The core no longer catches `TypeError` to retry
+  a send with fewer arguments, which could send a message twice when a real error inside
+  a send was a `TypeError`.
 - Diagnostics use Python's `logging` (`logging.getLogger(__name__)` in every module, set
   up once in `app.main()`). The output keeps its shape for launchd, systemd and
   `bin/supervise.py` logs: `[info] ...` on stdout, `[warn] ...` / `[error] ...` on stderr.
