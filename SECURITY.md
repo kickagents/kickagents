@@ -117,9 +117,11 @@ through, and **files the agent sends are not changed**.
 ## Logs and data
 
 - `audit.log` (mode `0600`) records who sent what, when and with which agent (prompt
-  truncated to 200 characters), plus denied users.
+  truncated to 200 characters), plus denied users. Secrets in its text values are masked
+  the same way as outgoing messages, before the prompt is cut.
 - Chat state (current folder, session id, settings) is kept next to the audit log
-  (`<audit log>.state.json`).
+  (`<audit log>.state.json`), with the first 200 characters (masked) of a running
+  prompt so a restart can name it.
 - Nothing is sent anywhere except to Telegram and to the agent CLIs you run.
 - Pro: the license key is checked **offline** (a signature bound to your Telegram user id).
   Key renewal and updates contact the license server with your Telegram user id and

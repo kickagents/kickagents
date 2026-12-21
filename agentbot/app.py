@@ -10,7 +10,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import agent, approvals, backends, hooks, logs, navigation, oscompat, wizard
+from . import agent, approvals, backends, hooks, logs, navigation, oscompat, redact, wizard
 from .commands import CommandsMixin
 from .config import FREE_NAVIGATION_WARNING, Config, scrub_secret_env
 
@@ -64,6 +64,9 @@ class App(CommandsMixin, IntakeMixin):
 
     # -- audit --
     def audit(self, **kw):
+        """Append one JSON line to the audit log (0600). Text values are masked like an
+        outgoing message (redact.py): a prompt or an error can carry a pasted token."""
+        kw = {k: redact.redact(v) if isinstance(v, str) else v for k, v in kw.items()}
         kw["ts"] = datetime.now(timezone.utc).isoformat()
         line = json.dumps(kw, ensure_ascii=False)
         try:

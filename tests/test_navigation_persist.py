@@ -175,6 +175,15 @@ class PersistTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
         self.assertFalse(os.path.exists(self.path + ".tmp"))
 
+    def test_inflight_prompt_is_masked_before_it_is_cut(self):
+        p = Persist(self.path)
+        token = "ghp_" + "a" * 36
+        p.inflight_set(1, "x" * 170 + " " + token)      # the token crosses the 200 cut
+        with open(self.path, encoding="utf-8") as f:
+            raw = f.read()
+        self.assertNotIn("ghp_aaaa", raw.replace("ghp_[hidden]", ""))
+        self.assertIn("[hidden]", raw)
+
     def test_tilde_is_expanded(self):
         self.assertFalse(Persist("~/x.json").path.startswith("~"))
 

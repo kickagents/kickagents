@@ -6,7 +6,7 @@ import os
 import threading
 import time
 
-from . import backends, config, keyboard, navigation, oscompat, telegram, ui
+from . import backends, config, keyboard, navigation, oscompat, redact, telegram, ui
 from .agent import run_stream
 from .telegram import send_quiet
 
@@ -334,7 +334,7 @@ class IntakeMixin:
                 st.session = new_session
                 self.persist.save_chat(chat_id, st)
             self.audit(event="prompt", backend=backend.name, user_id=user_id,
-                       cwd=cwd, prompt=orig_text[:200], cancelled=st.cancelled,
+                       cwd=cwd, prompt=redact.redact(orig_text)[:200], cancelled=st.cancelled,
                        error=(err or "")[:200])
             if err and not st.cancelled:
                 self.tg.send(chat_id, err)

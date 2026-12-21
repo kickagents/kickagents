@@ -11,7 +11,7 @@ import os
 import threading
 import time
 
-from . import oscompat
+from . import oscompat, redact
 
 _FIELDS = ("cwd", "backend", "session", "active",
            "claude_model", "cursor_model", "codex_model",
@@ -76,10 +76,11 @@ class Persist:
             st.cancelled = False
 
     def inflight_set(self, chat_id, prompt, backend="", cwd=""):
-        """A run started: remember enough to tell the owner about it after a restart."""
+        """A run started: remember enough to tell the owner about it after a restart.
+        The prompt is masked like an outgoing message: owners paste tokens into prompts."""
         with self._lock:
             self.data["inflight"][str(chat_id)] = {
-                "prompt": str(prompt)[:200], "backend": str(backend or ""),
+                "prompt": redact.redact(str(prompt))[:200], "backend": str(backend or ""),
                 "cwd": str(cwd or ""), "started": time.time()}
             self._write()
 

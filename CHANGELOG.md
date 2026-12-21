@@ -27,6 +27,9 @@ All notable changes to the open core are listed here. Versions follow
   implement all of it (`tests/fakes.py`). The core no longer catches `TypeError` to retry
   a send with fewer arguments, which could send a message twice when a real error inside
   a send was a `TypeError`.
+- The audit log and the restart journal in the state file mask secrets in prompts and
+  errors (the same masking as outgoing messages, applied before the 200-character cut),
+  so a token pasted into a prompt is not kept on disk in clear.
 - Diagnostics use Python's `logging` (`logging.getLogger(__name__)` in every module, set
   up once in `app.main()`). The output keeps its shape for launchd, systemd and
   `bin/supervise.py` logs: `[info] ...` on stdout, `[warn] ...` / `[error] ...` on stderr.

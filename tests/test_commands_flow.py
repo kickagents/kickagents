@@ -655,6 +655,17 @@ class AppHelperTests(Case):
         if os.name != "nt":  # Windows: no Unix modes
             self.assertEqual(stat.S_IMODE(os.stat(b.cfg.log_path).st_mode), 0o600)
 
+    def test_audit_masks_secrets_in_text_values(self):
+        b, _ = self.bot()
+        token = "ghp_" + "a" * 36
+        b.audit(event="prompt", prompt=f"deploy with {token}", n=3)
+        with open(b.cfg.log_path, encoding="utf-8") as f:
+            raw = f.read()
+        self.assertNotIn(token, raw)
+        row = json.loads(raw)
+        self.assertIn("[hidden]", row["prompt"])
+        self.assertEqual(row["n"], 3)
+
     def test_audit_never_raises(self):
         b, _ = self.bot()
         b.cfg = dataclasses.replace(b.cfg, log_path=os.path.join(self.dir, "no", "a.log"))
