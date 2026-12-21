@@ -7,6 +7,7 @@ import os
 import sys
 from collections.abc import Iterable, MutableMapping
 from dataclasses import dataclass, field
+from typing import TypeVar
 
 from . import envfile
 
@@ -187,11 +188,9 @@ class Config:
             allowed_tools=_env_any(("TG_AGENT_CLAUDE_ALLOWED_TOOLS", "TGCLAUDE_ALLOWED_TOOLS")),
             disallowed_tools=_env_any(("TG_AGENT_CLAUDE_DISALLOWED_TOOLS", "TGCLAUDE_DISALLOWED_TOOLS")),
             max_budget_usd=_env_any(("TG_AGENT_CLAUDE_MAX_BUDGET_USD", "TGCLAUDE_MAX_BUDGET_USD")),
-            timeout_sec=int(_env_number(("TG_AGENT_TIMEOUT_SEC", "TGCLAUDE_TIMEOUT_SEC"), 0)),
-            max_prompt_len=int(_env_number(("TG_AGENT_MAX_PROMPT_LEN", "TGCLAUDE_MAX_PROMPT_LEN"),
-                                           32000)),
-            stream_flush_sec=_env_number(("TG_AGENT_STREAM_FLUSH_SEC", "TGCLAUDE_STREAM_FLUSH_SEC"),
-                                         3.0, whole=False),
+            timeout_sec=_env_number(("TG_AGENT_TIMEOUT_SEC", "TGCLAUDE_TIMEOUT_SEC"), 0),
+            max_prompt_len=_env_number(("TG_AGENT_MAX_PROMPT_LEN", "TGCLAUDE_MAX_PROMPT_LEN"), 32000),
+            stream_flush_sec=_env_number(("TG_AGENT_STREAM_FLUSH_SEC", "TGCLAUDE_STREAM_FLUSH_SEC"), 3.0),
             tg_style=_env_any(("TG_AGENT_CLAUDE_TG_STYLE", "TGCLAUDE_TG_STYLE"), _DEFAULT_STYLE),
             log_path=os.path.expanduser(os.path.expandvars(
                 _env_any(("TG_AGENT_LOG", "TGCLAUDE_LOG"), "~/.telegram-agent-bot-audit.log")
@@ -208,7 +207,7 @@ class Config:
             sandbox=_env_bool("TG_AGENT_SANDBOX", False),
             approvals=_env_bool("TG_AGENT_APPROVALS", True),
             keyboard=_env_bool("TG_AGENT_KEYBOARD", True),
-            approval_timeout_sec=int(_env_number(("TG_AGENT_APPROVAL_TIMEOUT_SEC",), 600)),
+            approval_timeout_sec=_env_number(("TG_AGENT_APPROVAL_TIMEOUT_SEC",), 600),
             progress=("messages" if _env("TG_AGENT_PROGRESS").strip().lower() == "messages"
                       else "card"),
             license_server=(os.environ["KICKAGENTS_LICENSE_SERVER"].strip()
@@ -302,18 +301,21 @@ def _parse_menu_commands(raw: str) -> tuple[str, ...]:
     return tuple(commands)
 
 
-def _env_number(names: tuple[str, ...], default: float, whole: bool = True) -> float:
-    """A numeric setting (the first of `names` that is set); an empty value is the default.
-    A value that is not a number stops the bot with a clear `[fatal]` line instead of a
-    traceback."""
+_Number = TypeVar("_Number", int, float)
+
+
+def _env_number(names: tuple[str, ...], default: _Number) -> _Number:
+    """A numeric setting of the default's type (the first of `names` that is set); an empty
+    value is the default. A value that is not a number stops the bot with a clear `[fatal]`
+    line instead of a traceback."""
     name = next((n for n in names if n in os.environ), names[0])
     raw = _env(name).strip()
     if not raw:
         return default
     try:
-        return int(raw) if whole else float(raw)
+        return type(default)(raw)
     except ValueError:
-        kind = "a whole number" if whole else "a number"
+        kind = "a whole number" if isinstance(default, int) else "a number"
         sys.exit(f"[fatal] {name} must be {kind}, not {raw!r}")
 
 
