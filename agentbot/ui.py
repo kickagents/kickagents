@@ -20,9 +20,9 @@ logger = logging.getLogger(__name__)
 PREFIX = "h:"
 MAX_CALLBACK_BYTES = 64
 AGENT_LABELS = {name: label for name, label, _ in wizard.AGENTS}
-# Pro commands the panel may open (each one sends its own message)
 FAILED_TOAST = "⚠️ That did not work, try again"
 PAGE_SIZE = 8                     # projects per page (Telegram guidance: short menus)
+# Pro commands the panel may open (each one sends its own message)
 PRO_SHORTCUTS = (("model", "🧠 Model"), ("limits", "📊 Limits"), ("bg", "🌙 Background task"),
                  ("cd", "📂 Folders"), ("ls", "🗂 Files"))
 

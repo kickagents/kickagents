@@ -361,7 +361,6 @@ class Telegram:
             logger.warning("setMyCommands: %s", e)
 
     def get_updates(self, offset: int | None, timeout: int = 50) -> Any:
-        """Long-poll for messages and button taps."""
         params = {"timeout": timeout,
                   "allowed_updates": json.dumps(["message", "callback_query"])}
         if offset is not None:

@@ -234,7 +234,6 @@ class Backend:
 
     def build_argv(self, cfg: Config, prompt: str, cwd: str, session: str | None,
                    st: ChatState) -> list[str]:
-        """The command line of one turn."""
         raise NotImplementedError
 
     def stdin_argv(self, argv: list[str], prompt: str) -> list[str] | None:
@@ -244,7 +243,6 @@ class Backend:
         return None
 
     def bin(self, cfg: Config) -> str:
-        """The CLI executable from the config."""
         raise NotImplementedError
 
     def handle_event(self, o: dict[str, Any], sink: Sink) -> None:

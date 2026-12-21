@@ -48,7 +48,6 @@ class App(CommandsMixin, IntakeMixin):
         self._normalize_restored_state()
 
     def wiz(self):
-        """The setup wizard."""
         return self._wizard
 
     def apply_edition(self):
