@@ -6,6 +6,8 @@ import inspect
 import json
 import logging
 import os
+import secrets
+import shutil
 import time
 import urllib.error
 import urllib.parse
@@ -92,13 +94,17 @@ class Telegram:
         if not fp:
             return False
         try:
-            with urllib.request.urlopen(self.file_api + fp, timeout=60) as r:
-                data = r.read()
-            with open(dest, "wb") as f:
-                f.write(data)
+            # streamed to disk: a file of up to 20 MB never sits in memory as a whole
+            with urllib.request.urlopen(self.file_api + fp, timeout=60) as r, \
+                    open(dest, "wb") as f:
+                shutil.copyfileobj(r, f, 65536)
             return True
         except Exception as e:  # noqa: BLE001
             logger.warning("download: %s", e)
+            try:
+                os.remove(dest)                    # no half file left behind
+            except OSError:
+                pass
             return False
 
     def _safe(self, text: Any) -> Any:
@@ -228,7 +234,8 @@ class Telegram:
                 return False
             filename = os.path.basename(path) or "file"
             filename = filename.replace('"', "_").replace("\r", "_").replace("\n", "_")
-            boundary = f"----telegram-agent-bot-{int(time.time() * 1000)}"
+            # random: a boundary must never occur inside the file it frames
+            boundary = f"----kickagents-{secrets.token_hex(16)}"
             fields = {"chat_id": str(chat_id)}
             if caption:
                 fields["caption"] = self._safe(str(caption))[:1024]

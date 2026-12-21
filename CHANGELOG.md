@@ -41,6 +41,8 @@ All notable changes to the open core are listed here. Versions follow
   the same server; anything that would send the license key to another host
   (`@other.host/...`, `//other.host/...`, a full URL) is refused. The code was already
   protected by the signed manifest; this protects the key.
+- Attachments are downloaded straight to disk instead of through memory, and a download
+  cut off midway leaves no half file. Sent documents use a random multipart boundary.
 - Diagnostics use Python's `logging` (`logging.getLogger(__name__)` in every module, set
   up once in `app.main()`). The output keeps its shape for launchd, systemd and
   `bin/supervise.py` logs: `[info] ...` on stdout, `[warn] ...` / `[error] ...` on stderr.
