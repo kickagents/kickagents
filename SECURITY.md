@@ -78,6 +78,8 @@ that need the network or files outside the project to fail; that is the point.
 | Telegram is not end-to-end encrypted for bots | Telegram's servers can see prompts and answers | Do not paste secrets into the chat; for regulated code, wait for the Slack / Teams / Matrix adapters or keep the bot to non-sensitive projects. |
 | A runaway command | Long or destructive runs | `/cancel` kills the whole process group; `TG_AGENT_TIMEOUT_SEC` sets a hard limit; a watchdog reports long silent steps. |
 | Free navigation left on | The whole disk is reachable from the chat | Off by default, Pro only, warns on every start. |
+| "Always allow" on a command that runs other commands | A rule for `bash`, `python3` or `sudo` would allow anything | Not offered: shells, interpreters and wrappers (`bash -c`, `python3`, `node -e`, `env`, `eval`, `xargs`, `sudo`, `find -exec`, ...) are asked every time, with Allow and Deny only. "Always" rules are per chat and project and last until the bot restarts. |
+| Another local process talks to the approvals socket | It could try to answer a pending request | The socket is in a private (0700) temp folder and every request needs the random key of a live run. A client that connects and sends nothing is dropped after 30 s, a message that is not a JSON object is refused, and at most 32 requests are open at once. On Windows the channel is loopback TCP, so the key is the only guard; it is passed to Claude in its `--mcp-config` argument, which other processes of the same machine can read. |
 
 ## Secret masking
 

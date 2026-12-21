@@ -283,7 +283,7 @@ def listen(path):
 
 
 def connect(address, timeout=None):
-    """Connect to an address from listen(). The helpers in bin/ carry a copy of this."""
+    """Connect to an address from listen() (the approvals socket the helpers use)."""
     if address.startswith(TCP_PREFIX):
         host, port = address[len(TCP_PREFIX):].rsplit(":", 1)
         return socket.create_connection((host, int(port)), timeout=timeout)

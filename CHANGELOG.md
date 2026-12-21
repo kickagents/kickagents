@@ -16,6 +16,13 @@ All notable changes to the open core are listed here. Versions follow
 - One stream event an agent CLI sends in an unexpected shape no longer ends the turn as
   "Request interrupted": the event is skipped (and logged with its traceback) and the
   runner keeps reading, so the answer that follows still arrives.
+- Approvals: "Always allow" is no longer offered for shells, interpreters and wrappers
+  (`bash -c ...`, `sh`, `python3`, `node -e`, `npx`, `env`, `eval`, `xargs`, `sudo`,
+  `find -exec`, ...). A stored `Bash: bash` or `Bash: python3` rule allowed every command
+  for the rest of the bot's life; these calls now get Allow and Deny only.
+- Approvals socket: a client that connects and sends nothing is dropped after 30 seconds,
+  a request that is not a JSON object is refused instead of ending its thread with a
+  traceback, and at most 32 requests are open at once.
 - Diagnostics use Python's `logging` (`logging.getLogger(__name__)` in every module, set
   up once in `app.main()`). The output keeps its shape for launchd, systemd and
   `bin/supervise.py` logs: `[info] ...` on stdout, `[warn] ...` / `[error] ...` on stderr.

@@ -36,6 +36,8 @@ BROKER = None                     # the app's broker (set by App.run); None in u
 REMIND_AFTER_SEC = 120
 PREVIEW_CHARS = 700
 REQUEST_ID_BYTES = 6              # `ap:<12 hex>:y`: unique across restarts, far below 64 bytes
+READ_TIMEOUT_SEC = 30             # a client that connects must send its request by then
+MAX_CONNECTIONS = 32              # open requests at once; more are closed right away
 DIR_PREFIX = "kickagents-approvals-"
 SOCKET_NAME = "approve.sock"
 # `<prefix><pid>-<mkdtemp suffix>`: mkdtemp uses lowercase letters, digits and `_`
@@ -52,6 +54,45 @@ _UNCHECKABLE = re.compile(r"`|\$\(|[<>\n\r]")
 _OPERATORS = {"&&", "||", ";", "|", "&", ";;", "|&"}
 # harmless redirections that are not file writes: `2>&1`, `>/dev/null`, `2>/dev/null`
 _HARMLESS = re.compile(r"(?<!\S)\d?>&\d(?!\S)|(?<!\S)\d?>\s*/dev/null(?!\S)")
+
+
+# Programs that run another command or a script given to them (`bash -c ...`, `python3 x.py`,
+# `env X=1 rm ...`, `sudo ...`, `xargs rm`): a rule for one of them would allow anything at
+# all for the rest of the bot's life, so they get no "Always" (asked every time, like the
+# uncheckable parts above). `find` only with an action that runs or deletes.
+_WRAPPERS = frozenset((
+    "sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh",
+    "env", "eval", "exec", "command", "builtin", "source", ".", "xargs", "parallel",
+    "sudo", "doas", "su", "pkexec", "runas", "nohup", "timeout", "nice", "time", "watch",
+    "stdbuf", "caffeinate", "ssh",
+    "node", "nodejs", "npx", "deno", "bun", "bunx", "perl", "ruby", "php", "lua", "tclsh",
+    "osascript", "awk", "gawk", "mawk", "nawk",
+    "pwsh", "powershell", "cmd", "wsl",
+))
+_PYTHON = re.compile(r"python[0-9.]*w?|py|pypy[0-9.]*")
+_FIND_ACTIONS = frozenset(("-exec", "-execdir", "-ok", "-okdir", "-delete"))
+
+
+def _program(words):
+    """The program a simple command runs: the first word that is not `NAME=value`, without
+    its folder (`/usr/bin/env` -> `env`) or a Windows `.exe`/`.cmd`/`.bat`."""
+    for w in words:
+        if "=" in w and not w.startswith("-"):
+            continue
+        name = re.split(r"[\\/]", w)[-1].lower()
+        for ext in (".exe", ".cmd", ".bat", ".com"):
+            if name.endswith(ext):
+                name = name[:-len(ext)]
+        return name
+    return ""
+
+
+def runs_other_commands(words):
+    """True when an "Always" rule for this command would allow arbitrary commands."""
+    prog = _program(words)
+    if prog in _WRAPPERS or _PYTHON.fullmatch(prog):
+        return True
+    return prog == "find" and any(w in _FIND_ACTIONS for w in words)
 
 
 def _head(words, raw):
@@ -129,7 +170,8 @@ def rules_for(tool, tool_input, cwd=None):
     """The 'always allow' rules a call needs: one per program for shell tools
     (`Bash: git push`), the folder for file tools (`Read in /Users/me/proj`), the tool name
     for everything else. None when the call can never be allowed by a rule (see
-    command_parts): it is asked every time."""
+    command_parts, and runs_other_commands for shells and interpreters): it is asked every
+    time, with Allow and Deny only."""
     if not isinstance(tool_input, dict):
         return (tool,)
     cmd = tool_input.get("command")
@@ -142,7 +184,7 @@ def rules_for(tool, tool_input, cwd=None):
             return (f"{tool} in {os.path.realpath(cwd)}",)
         return (tool,)
     parts = command_parts(cmd)
-    if parts is None:
+    if parts is None or any(runs_other_commands(words) for words in parts):
         return None
     rules = []
     for words in parts:
@@ -282,6 +324,7 @@ class ApprovalBroker:
         oscompat.make_private(self.dir, 0o700)
         self.path = os.path.join(self.dir, SOCKET_NAME)
         self.sock = None
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
 
     # -- lifecycle --
     def start(self):
@@ -334,11 +377,17 @@ class ApprovalBroker:
                 conn, _ = self.sock.accept()
             except OSError:
                 return
+            if not self.slots.acquire(blocking=False):      # a flood: never pile up threads
+                logger.warning("approvals: too many open requests, one refused")
+                conn.close()
+                continue
             threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
 
     def _serve(self, conn):
         with conn:
             try:
+                # a local client that connects and sends nothing must not hold a thread
+                conn.settimeout(READ_TIMEOUT_SEC)
                 buf = b""
                 while not buf.endswith(b"\n") and len(buf) < 1_000_000:
                     chunk = conn.recv(65536)
@@ -346,11 +395,16 @@ class ApprovalBroker:
                         break
                     buf += chunk
                 msg = json.loads(buf.decode("utf-8") or "{}")
-                allow, reason = self.ask(msg.get("key", ""), str(msg.get("tool_name") or ""),
-                                         msg.get("input") or {})
+                if not isinstance(msg, dict):
+                    raise ValueError("the request is not a JSON object")
+                key, tool_input = msg.get("key"), msg.get("input")
+                allow, reason = self.ask(key if isinstance(key, str) else "",
+                                         str(msg.get("tool_name") or ""), tool_input or {})
                 conn.sendall((json.dumps({"allow": allow, "message": reason}) + "\n").encode())
             except (OSError, ValueError) as e:
                 logger.warning("approvals: %s", e)
+            finally:
+                self.slots.release()
 
     # -- the decision --
     def ask(self, key, tool, tool_input):

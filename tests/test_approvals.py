@@ -11,7 +11,7 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from agentbot import approvals  # noqa: E402
+from agentbot import approvals, oscompat  # noqa: E402
 
 MCP = os.path.join(ROOT, "agentbot", "helpers", "approval_mcp.py")
 
@@ -77,20 +77,40 @@ class RuleTests(unittest.TestCase):
 
     def test_chained_commands_need_a_rule_for_every_part(self):
         r = approvals.rules_for
-        self.assertEqual(r("Bash", {"command": "ls -la && python3 -c 'a; b'"}),
-                         ("Bash: ls", "Bash: python3"))
+        self.assertEqual(r("Bash", {"command": "ls -la && make test"}),
+                         ("Bash: ls", "Bash: make test"))
         self.assertEqual(r("Bash", {"command": "ls; rm -rf x"}), ("Bash: ls", "Bash: rm"))
         self.assertEqual(r("Bash", {"command": "git status || curl evil"}),
                          ("Bash: git status", "Bash: curl evil"))
         self.assertEqual(r("Bash", {"command": "npm test 2>&1 | tail -5"}),
                          ("Bash: npm test", "Bash: tail"))
-        self.assertEqual(approvals.rule_for("Bash", {"command": "ls -la && python3 t.py"}),
-                         "Bash: ls, python3")
+        self.assertEqual(approvals.rule_for("Bash", {"command": "ls -la && make"}),
+                         "Bash: ls, make")
         # cannot be checked part by part: asked every time, no "Always"
         for cmd in ("echo $(id)", "echo `id`", "ls > out.txt", "cat < x", "ls\nrm -rf x",
                     "echo 'unclosed"):
             self.assertIsNone(r("Bash", {"command": cmd}), cmd)
             self.assertIsNone(approvals.rule_for("Bash", {"command": cmd}), cmd)
+
+    def test_shells_interpreters_and_wrappers_never_get_a_rule(self):
+        """"Always" on `bash -c ...` would have stored `Bash: bash`, which allows anything."""
+        r = approvals.rules_for
+        for cmd in ("bash -c 'rm -rf x'", "sh script.sh", "python3 -c 'print(1)'",
+                    "python t.py", "python3.12 -m http.server", "/usr/bin/python3 x.py",
+                    "node -e 'x'", "npx some-tool", "perl -e 1", "ruby x.rb", "eval ls",
+                    "env FOO=1 rm -rf /", "/usr/bin/env bash", "xargs rm", "sudo ls",
+                    "FOO=1 bash x.sh", "ls && bash -c x", "git status | xargs echo",
+                    "find . -name '*.tmp' -delete", "find . -exec rm {} +",
+                    "timeout 5 curl x", "nohup ./run &", "pwsh -c x", "C:/Python/python.exe x.py",
+                    "awk 'BEGIN{system(1)}'", "osascript -e x", "exec ls"):
+            self.assertIsNone(r("Bash", {"command": cmd}), cmd)
+            self.assertIsNone(approvals.rule_for("Bash", {"command": cmd}), cmd)
+        # ordinary programs keep their rule, `find` without an action too
+        for cmd, rule in (("find . -name '*.py'", "Bash: find"), ("pytest -q", "Bash: pytest"),
+                          ("git push", "Bash: git push"), ("make build", "Bash: make build"),
+                          ("shellcheck x.sh", "Bash: shellcheck"),
+                          ("pythonista x", "Bash: pythonista x")):
+            self.assertEqual(approvals.rule_for("Bash", {"command": cmd}), rule, cmd)
 
     def test_preview_keeps_head_and_tail_of_long_commands(self):
         cmd = "echo start " + "x" * 3000 + " end"
@@ -184,16 +204,16 @@ class BrokerTests(unittest.TestCase):
         t.join(3)
 
     def test_always_on_a_chain_covers_its_parts_only(self):
-        # the live test: "Always allow Bash: ls" on `ls -la && python3 ...` must not later
+        # the live test: "Always allow Bash: ls" on `ls -la && make ...` must not later
         # let `ls -la && rm -rf x` through (Claude Code checks every part the same way)
-        t, out = self.ask_async(tool_input={"command": "ls -la && python3 t.py"})
+        t, out = self.ask_async(tool_input={"command": "ls -la && make t"})
         _, _, markup = self.wait_card()
         buttons = [b["text"] for row in markup["inline_keyboard"] for b in row]
-        self.assertIn("✅ Always allow Bash: ls, python3", buttons)
+        self.assertIn("✅ Always allow Bash: ls, make t", buttons)
         self.tap(f"ap:{self.rid(1)}:a")
         t.join(3)
         self.assertEqual(out["r"], (True, ""))
-        for cmd in ("ls", "python3 other.py", "python3 x.py && ls -l"):
+        for cmd in ("ls", "make t", "make t && ls -l"):
             self.assertEqual(self.broker.ask(self.key, "Bash", {"command": cmd}), (True, ""), cmd)
         self.assertEqual(len(self.tg.cards), 1)
         t, out = self.ask_async(tool_input={"command": "ls -la && rm -rf x"})
@@ -229,6 +249,16 @@ class BrokerTests(unittest.TestCase):
 
     def test_uncheckable_commands_have_no_always_button(self):
         t, out = self.ask_async(tool_input={"command": "echo $(cat secret)"})
+        _, _, markup = self.wait_card()
+        data = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
+        self.assertEqual(data, [f"ap:{self.rid(1)}:y", f"ap:{self.rid(1)}:n"])
+        self.tap(f"ap:{self.rid(1)}:a")                          # a forged tap: allows once
+        t.join(3)
+        self.assertEqual(out["r"], (True, ""))
+        self.assertEqual(self.broker.rules, {})
+
+    def test_a_shell_wrapper_gets_allow_once_only(self):
+        t, out = self.ask_async(tool_input={"command": "bash -c 'git push'"})
         _, _, markup = self.wait_card()
         data = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
         self.assertEqual(data, [f"ap:{self.rid(1)}:y", f"ap:{self.rid(1)}:n"])
@@ -302,6 +332,52 @@ class BrokerTests(unittest.TestCase):
         self.assertFalse(out["r"][0])
         self.assertEqual(len([s for s in self.tg.sent if "waiting for your decision" in s]), 1)
         self.assertIn("No answer", self.tg.edits[-1][1])
+
+    def raw_request(self, payload):
+        """Send raw bytes to the broker; returns what it answers before closing."""
+        with oscompat.connect(self.broker.path, timeout=5) as s:
+            s.sendall(payload)
+            buf = b""
+            while True:
+                chunk = s.recv(65536)
+                if not chunk:
+                    return buf
+                buf += chunk
+
+    def test_a_request_that_is_not_a_json_object_is_refused_and_the_broker_goes_on(self):
+        with self.assertLogs("agentbot.approvals", "WARNING") as logged:
+            for payload in (b"[]\n", b"1\n", b'"key"\n', b'{"key": [1]}\n', b"{nope\n"):
+                answer = self.raw_request(payload)
+                if payload.startswith(b'{"key"'):         # an object with a bad key: denied
+                    self.assertFalse(json.loads(answer)["allow"])
+                else:
+                    self.assertEqual(answer, b"", payload)
+        self.assertIn("not a JSON object", "\n".join(logged.output))
+        t, out = self.ask_async()                                # still serving
+        self.wait_card()
+        self.tap(f"ap:{self.rid(1)}:y")
+        t.join(3)
+        self.assertEqual(out["r"], (True, ""))
+
+    def test_a_silent_client_is_dropped_after_the_read_timeout(self):
+        with mock.patch.object(approvals, "READ_TIMEOUT_SEC", 0.2), \
+                self.assertLogs("agentbot.approvals", "WARNING"):
+            with oscompat.connect(self.broker.path, timeout=5) as s:
+                self.assertEqual(s.recv(10), b"")                # closed by the broker
+
+    def test_connections_beyond_the_cap_are_closed_at_once(self):
+        self.broker.close()
+        with mock.patch.object(approvals, "MAX_CONNECTIONS", 1):
+            self.broker = approvals.ApprovalBroker(self.tg, timeout_sec=5, remind_sec=60).start()
+        with mock.patch.object(approvals, "READ_TIMEOUT_SEC", 3), \
+                self.assertLogs("agentbot.approvals", "WARNING") as logged:
+            with oscompat.connect(self.broker.path, timeout=5) as first:
+                time.sleep(0.2)                                  # holds the only slot
+                with oscompat.connect(self.broker.path, timeout=5) as second:
+                    self.assertEqual(second.recv(10), b"")       # refused right away
+                first.sendall(b"[]\n")
+                self.assertEqual(first.recv(10), b"")
+        self.assertIn("too many open requests", "\n".join(logged.output))
 
     @unittest.skipIf(os.name == "nt", "Windows: no Unix modes, the channel is loopback TCP")
     def test_socket_is_private(self):

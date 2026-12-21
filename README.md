@@ -131,9 +131,12 @@ Telegram. Rebuild it any time with `bin/build-macos-app.sh`.
 
 Claude asks you in Telegram before a tool call its permission rules would block: Allow,
 Deny, or "Always allow" that kind of call in this project. Like Claude Code, a rule covers
-one program: "Always" on `ls -la && python3 t.py` allows `ls` and `python3`, and a later
+one program: "Always" on `ls -la && make test` allows `ls` and `make test`, and a later
 `ls && rm -rf x` still asks, because `rm` was never allowed. Commands with `$(...)`,
-backticks or file redirections are asked every time. File tools are allowed per folder:
+backticks or file redirections are asked every time, and so are shells, interpreters and
+wrappers (`bash`, `sh`, `python3`, `node`, `npx`, `env`, `eval`, `xargs`, `sudo`,
+`find -exec`, ...): a rule for one of them would allow any command, so they get Allow
+and Deny only. File tools are allowed per folder:
 "Always" on reading `~/proj/a.py` allows reading in `~/proj` and its subfolders, not
 anywhere on the Mac. Files you send the bot are saved to `~/.telegram-agent-bot-files`,
 and Claude reads them without asking. Cursor asks the same way while it
