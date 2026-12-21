@@ -81,6 +81,14 @@ class ArgvTests(unittest.TestCase):
 
         self.assertEqual(argv[argv.index("--model") + 1], "gpt-test-high")
 
+    def test_approval_options_go_before_the_prompt(self):
+        from agentbot.backends.base import add_options
+        argv = backends.get("claude").build_argv(cfg(), "-x", "/repo", None, ChatState(cwd="/repo"))
+        out = add_options(argv, ["--mcp-config", "{}", "--permission-prompt-tool", "t"])
+        self.assertEqual(out[-2:], ["--", "-x"])
+        self.assertEqual(out[-6:-2], ["--mcp-config", "{}", "--permission-prompt-tool", "t"])
+        self.assertEqual(add_options(["a", "b"], ["c"]), ["a", "b", "c"])
+
     def test_codex_argv_resume_and_model(self):
         st = ChatState(cwd="/repo")
         st.codex_model = "gpt-5.2-codex"
@@ -97,6 +105,12 @@ class ArgvTests(unittest.TestCase):
         import dataclasses
         st = ChatState(cwd="/repo")
         off, on = dataclasses.replace(cfg(), approvals=False), dataclasses.replace(cfg(), approvals=True)
+        for prompt in ("-v", "--help", "- fix the list", "--"):
+            for name in ("claude", "cursor"):         # `-p` flag, prompt last after `--`
+                argv = backends.get(name).build_argv(off, prompt, "/repo", "S", st)
+                self.assertEqual(argv[1], "-p", name)
+                self.assertEqual(argv[-2:], ["--", prompt], name)
+                self.assertEqual(argv.index("--"), len(argv) - 2, name)
         for prompt in ("-v", "--help", "- fix the list"):
             codex = backends.get("codex").build_argv(off, prompt, "/repo", None, st)
             self.assertEqual(codex[-2:], ["--", prompt])

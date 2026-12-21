@@ -220,7 +220,8 @@ class ClaudeArgvTests(unittest.TestCase):
         c = cfg(tg_style="STYLE", allowed_tools="Read Bash", disallowed_tools="WebFetch",
                 max_budget_usd=" 2.5 ")
         argv = ClaudeBackend().build_argv(c, "do it", "/tmp", "sess-1", st)
-        self.assertEqual(argv[:3], ["claude", "-p", "do it"])
+        self.assertEqual(argv[:3], ["claude", "-p", "--output-format"])
+        self.assertEqual(argv[-2:], ["--", "do it"])              # the prompt is last
         for pair in (["--model", "opus"], ["--effort", "high"],
                      ["--append-system-prompt", "STYLE"], ["--resume", "sess-1"],
                      ["--disallowedTools", "WebFetch"], ["--max-budget-usd", "2.5"]):

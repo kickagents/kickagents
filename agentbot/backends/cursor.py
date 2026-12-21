@@ -104,7 +104,8 @@ class CursorBackend(Backend):
             # --trust: the owner picked this folder as a project; without it a fresh machine
             # fails with "Workspace Trust Required" (the `-p` runs below pass it too)
             return argv + ["--", cfg.cursor_bin, "acp", "--trust"]
-        argv = [cfg.cursor_bin, "-p", prompt, "--output-format", "stream-json"]
+        # `-p` is a flag, the prompt is positional: last, after `--` (see ClaudeBackend)
+        argv = [cfg.cursor_bin, "-p", "--output-format", "stream-json"]
         if getattr(cfg, "approvals", False) and not st.allow_all_once:
             argv += ["--trust"]       # not allowlisted -> rejected, the owner is asked after
         else:
@@ -116,7 +117,7 @@ class CursorBackend(Backend):
             argv += ["--model", model]
         if session:
             argv += ["--resume", session]
-        return argv
+        return argv + ["--", prompt]
 
     def stdin_argv(self, argv, prompt):
         """Only the ACP bridge (`--prompt-stdin`); `cursor-agent -p` needs its argument."""

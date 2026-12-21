@@ -86,7 +86,9 @@ class StdinArgvTests(unittest.TestCase):
         out = backends.get("claude").stdin_argv(argv, "PROMPT")
         self.assertNotIn("PROMPT", out)
         self.assertEqual(out[:3], ["claude", "-p", "--output-format"])
-        self.assertEqual([a for a in argv if a != "PROMPT"], out)
+        self.assertEqual(argv[:-2], out)                          # `-- PROMPT` dropped
+        self.assertEqual(backends.get("claude").stdin_argv(
+            ["claude", "-p", "PROMPT", "--verbose"], "PROMPT"), ["claude", "-p", "--verbose"])
 
     def test_codex_exec_reads_dash(self):
         st = ChatState(cwd="/repo")

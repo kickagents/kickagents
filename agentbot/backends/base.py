@@ -203,6 +203,14 @@ def _split_model_effort(model: object) -> tuple[str, str]:
     return (base, match.group(1).lower()) if base else (text, "")
 
 
+def add_options(argv: list[str], extra: list[str]) -> list[str]:
+    """`argv` with `extra` options added before a final `-- PROMPT` (after it they would be
+    read as more prompt text), or at the end when there is none."""
+    if len(argv) >= 2 and argv[-2] == "--":
+        return argv[:-2] + extra + argv[-2:]
+    return argv + extra
+
+
 def bridge_stdin_argv(argv: list[str], prompt: str) -> list[str] | None:
     """helpers/acp_bridge.py and helpers/codex_bridge.py: `--prompt=TEXT` (or the older
     `--prompt TEXT`) -> `--prompt-stdin`."""

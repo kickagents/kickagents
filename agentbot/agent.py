@@ -20,6 +20,7 @@ import time
 
 from . import approvals, config, navigation, oscompat, outputs, progress, secretfiles, secretsend
 from .backends import Sink, is_auth_error, is_limit_answer, is_limit_text
+from .backends.base import add_options
 from .telegram import send_quiet
 
 logger = logging.getLogger(__name__)
@@ -549,7 +550,7 @@ class Runner:
         st.allow_all_once = False                # one run only, consumed by build_argv
         if self.approval_key:
             if backend.name == "claude":
-                argv += approvals.BROKER.claude_argv(self.approval_key)
+                argv = add_options(argv, approvals.BROKER.claude_argv(self.approval_key))
             else:                                 # Cursor over ACP: the bridge asks the bot
                 argv = backend.approval_argv(argv, approvals.BROKER.path, self.approval_key)
         if self.card is not None:

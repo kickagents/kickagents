@@ -10,9 +10,10 @@ All notable changes to the open core are listed here. Versions follow
   headers, fenced code with a language tag, short lines and paragraphs. The code-review
   persona it carried (severity emoji legend, a Java example) is gone.
   `TG_AGENT_CLAUDE_TG_STYLE` still replaces it, and an empty value still turns it off.
-- A prompt that starts with `-` (`-v`, `--help`, `- fix the list`) is sent to Codex as
-  text: `codex exec` gets it after `--`, and the Codex and Cursor bridges get it as one
-  `--prompt=...` argument, so it can no longer be read as a command-line option.
+- A prompt that starts with `-` (`-v`, `--help`, `- fix the list`) is sent to every agent
+  as text: `claude -p`, `cursor-agent -p` and `codex exec` get it last, after `--`, and the
+  Codex and Cursor bridges get it as one `--prompt=...` argument, so it can no longer be
+  read as a command-line option.
 - One stream event an agent CLI sends in an unexpected shape no longer ends the turn as
   "Request interrupted": the event is skipped (the first one of a run is logged
   with its traceback, the rest only counted) and the

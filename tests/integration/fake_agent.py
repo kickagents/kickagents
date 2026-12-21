@@ -46,7 +46,8 @@ def parse(argv):
         return argv[-1], session
     if "-p" not in argv:
         return None, None
-    prompt = argv[argv.index("-p") + 1]
+    # the bot puts the prompt last, after `--` (`-p` is a flag)
+    prompt = argv[-1] if "--" in argv else argv[argv.index("-p") + 1]
     session = argv[argv.index("--resume") + 1] if "--resume" in argv else None
     return prompt, session
 
