@@ -8,7 +8,8 @@ limits are Pro: `kickagents_pro.agent_data` installs them onto these classes; th
 `Backend` defaults below are the free-edition answers.
 """
 
-import subprocess  # noqa: F401  (tests patch backends.subprocess.run)
+import logging
+import subprocess  # noqa: F401  (the Pro tests patch backends.subprocess.run)
 
 from .base import (  # noqa: F401
     Backend,
@@ -32,5 +33,17 @@ from .cursor import CursorBackend
 REGISTRY = {b.name: b for b in (ClaudeBackend(), CursorBackend(), CodexBackend())}
 
 
+logger = logging.getLogger(__name__)
+_warned: set = set()
+
+
 def get(name):
-    return REGISTRY.get(name) or REGISTRY["claude"]
+    """The backend called `name`. An unknown name (a damaged state file, a typo) falls back
+    to Claude, as before, but says so in the log once per name."""
+    backend = REGISTRY.get(name)
+    if backend is None:
+        if name not in _warned:
+            _warned.add(name)
+            logger.warning("unknown agent %r: using Claude", name)
+        backend = REGISTRY["claude"]
+    return backend

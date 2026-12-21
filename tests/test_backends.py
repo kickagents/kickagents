@@ -325,6 +325,17 @@ class LimitDetectionTests(unittest.TestCase):
         self.assertTrue(backends.is_limit_text("", "Claude usage limit reached; resets at 7pm"))
         self.assertFalse(backends.is_limit_text("all good", "here is the final answer"))
 
+
+class RegistryTests(unittest.TestCase):
+    def test_an_unknown_agent_falls_back_to_claude_and_says_so_once(self):
+        name = "claude-typo-" + str(id(self))
+        with self.assertLogs("agentbot.backends", "WARNING") as logged:
+            self.assertIs(backends.get(name), backends.REGISTRY["claude"])
+            self.assertIs(backends.get(name), backends.REGISTRY["claude"])
+        self.assertEqual(len(logged.output), 1)
+        self.assertIn(name, logged.output[0])
+        self.assertIs(backends.get("codex"), backends.REGISTRY["codex"])
+
 if __name__ == "__main__":
     unittest.main()
 
