@@ -57,47 +57,104 @@ _HARMLESS = re.compile(r"(?<!\S)\d?>&\d(?!\S)|(?<!\S)\d?>\s*/dev/null(?!\S)")
 
 
 # Programs that run another command or a script given to them (`bash -c ...`, `python3 x.py`,
-# `env X=1 rm ...`, `sudo ...`, `xargs rm`): a rule for one of them would allow anything at
-# all for the rest of the bot's life, so they get no "Always" (asked every time, like the
-# uncheckable parts above). `find` only with an action that runs or deletes.
+# `env X=1 rm ...`, `sudo ...`, `xargs rm`, `npm run x`): a rule for one of them would allow
+# anything at all for the rest of the bot's life, so they get no "Always" (asked every time,
+# like the uncheckable parts above). See runs_other_commands for the exact cases.
 _WRAPPERS = frozenset((
-    "sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh",
+    # shells and shell built-ins that run their arguments
+    "sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "busybox",
     "env", "eval", "exec", "command", "builtin", "source", ".", "xargs", "parallel",
-    "sudo", "doas", "su", "pkexec", "runas", "nohup", "timeout", "nice", "time", "watch",
-    "stdbuf", "caffeinate", "ssh",
-    "node", "nodejs", "npx", "deno", "bun", "bunx", "perl", "ruby", "php", "lua", "tclsh",
-    "osascript", "awk", "gawk", "mawk", "nawk",
-    "pwsh", "powershell", "cmd", "wsl",
+    # run a command as another user, in another place or under a supervisor
+    "sudo", "doas", "su", "pkexec", "runas", "chroot", "nohup", "timeout", "nice", "time",
+    "watch", "stdbuf", "unbuffer", "caffeinate", "arch", "script", "flock", "setsid",
+    "systemd-run", "nix-shell", "ssh", "gdb", "lldb", "open", "start", "wsl",
+    # interpreters and runtimes (a script or an inline program)
+    "node", "nodejs", "npx", "deno", "bun", "bunx", "uvx", "perl", "ruby", "php", "lua",
+    "tclsh", "java", "rscript", "julia", "swift", "dotnet", "osascript",
+    "awk", "gawk", "mawk", "nawk", "vim", "nvim", "vi", "ex", "emacs",
+    "pwsh", "powershell", "cmd", "iex", "invoke-expression", "start-process",
 ))
 _PYTHON = re.compile(r"python[0-9.]*w?|py|pypy[0-9.]*")
 _FIND_ACTIONS = frozenset(("-exec", "-execdir", "-ok", "-okdir", "-delete"))
+# tools whose subcommand runs a package's script or an arbitrary program
+_RUNNERS = frozenset(("npm", "pnpm", "yarn", "bun", "deno", "uv", "poetry", "pipx", "pdm",
+                      "hatch", "go", "cargo", "docker", "podman", "kubectl", "dotnet"))
+_RUN_SUBCOMMANDS = frozenset(("run", "run-script", "exec", "dlx", "x", "shell"))
+# a program named by a path, or a script file: the agent can rewrite it before the next run
+_SCRIPT_SUFFIXES = (".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd", ".py", ".pl", ".rb",
+                    ".js", ".mjs", ".ts")
+# git options that come before the subcommand; those in _GIT_WITH_VALUE take the next word
+_GIT_WITH_VALUE = frozenset(("-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                             "--super-prefix", "--config-env", "--exec-path", "--attr-source",
+                             "--list-cmds"))
+# ...and the ones that run commands: `-c alias.x='!cmd'`, `-c core.sshCommand=...`
+_GIT_RUNS = ("-c", "--config-env", "--exec-path")
+
+
+def _program_index(words):
+    """Index of the program a simple command runs: the first word that is not
+    `NAME=value`, or None."""
+    for i, w in enumerate(words):
+        if "=" in w and not w.startswith("-"):
+            continue
+        return i
+    return None
 
 
 def _program(words):
-    """The program a simple command runs: the first word that is not `NAME=value`, without
-    its folder (`/usr/bin/env` -> `env`) or a Windows `.exe`/`.cmd`/`.bat`."""
-    for w in words:
-        if "=" in w and not w.startswith("-"):
-            continue
-        name = re.split(r"[\\/]", w)[-1].lower()
-        for ext in (".exe", ".cmd", ".bat", ".com"):
-            if name.endswith(ext):
-                name = name[:-len(ext)]
-        return name
-    return ""
+    """The program a simple command runs, without its folder (`/usr/bin/env` -> `env`) or a
+    Windows `.exe`/`.cmd`/`.bat`."""
+    i = _program_index(words)
+    if i is None:
+        return ""
+    name = re.split(r"[\\/]", words[i])[-1].lower()
+    for ext in (".exe", ".cmd", ".bat", ".com"):
+        if name.endswith(ext):
+            name = name[:-len(ext)]
+    return name
+
+
+def _git_split(args):
+    """(global options, subcommand and its arguments) of the words after `git`."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        opt = args[i]
+        i += 2 if opt in _GIT_WITH_VALUE else 1
+    return args[:i], args[i:]
 
 
 def runs_other_commands(words):
-    """True when an "Always" rule for this command would allow arbitrary commands."""
-    prog = _program(words)
+    """True when an "Always" rule for this command would allow arbitrary commands:
+    - a shell, interpreter or wrapper (_WRAPPERS, python*);
+    - a program named by a path (`./deploy.sh`, `/usr/local/bin/x`) or a script file;
+    - `find` with -exec, -execdir, -ok, -okdir or -delete;
+    - `npm run`, `pnpm dlx`, `uv run`, `go run`, `docker exec`, ... (_RUNNERS + _RUN_SUBCOMMANDS);
+    - `git` with `-c`, `--config-env` or `--exec-path` before the subcommand."""
+    i = _program_index(words)
+    if i is None:
+        return False
+    word, prog, rest = words[i], _program(words), words[i + 1:]
     if prog in _WRAPPERS or _PYTHON.fullmatch(prog):
         return True
-    return prog == "find" and any(w in _FIND_ACTIONS for w in words)
+    if "/" in word or "\\" in word or word.lower().endswith(_SCRIPT_SUFFIXES):
+        return True
+    if prog == "find":
+        return any(w in _FIND_ACTIONS for w in rest)
+    if prog in _RUNNERS:
+        sub = next((w for w in rest if not w.startswith("-")), "")
+        return sub.lower() in _RUN_SUBCOMMANDS
+    if prog == "git":
+        options, _ = _git_split(rest)
+        return any(o == r or o.startswith(r + "=") for o in options for r in _GIT_RUNS)
+    return False
 
 
 def _head(words, raw):
-    """`git push` from `git push origin main`, `make` from `FOO=1 make`."""
+    """`git push` from `git push origin main` (also `git -C /p --no-pager push`), `make`
+    from `FOO=1 make`."""
     words = [w for w in words if "=" not in w or w.startswith("-")]
+    if words and words[0] == "git":
+        words = ["git"] + _git_split(words[1:])[1]
     head = [w for w in words[:2] if w and w[0] not in "-|&;<>$(\"'"]
     if len(head) == 2 and not head[1].replace("-", "").replace("_", "").isalnum():
         head = head[:1]

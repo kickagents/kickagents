@@ -117,6 +117,45 @@ class RuleTests(unittest.TestCase):
                           ("pythonista x", "Bash: pythonista x")):
             self.assertEqual(approvals.rule_for("Bash", {"command": cmd}), rule, cmd)
 
+    def test_git_rules_name_the_real_subcommand(self):
+        """`git -C /p status` used to store `Bash: git`, which matched every git command."""
+        r = approvals.rule_for
+        for cmd, rule in (("git -C /p status", "Bash: git status"),
+                          ("git --no-pager log -5", "Bash: git log"),
+                          ("git --git-dir=/x/.git --work-tree /x diff", "Bash: git diff"),
+                          ("git -C /p --namespace n push origin", "Bash: git push"),
+                          ("git commit -c HEAD", "Bash: git commit")):
+            self.assertEqual(r("Bash", {"command": cmd}), rule, cmd)
+        allowed = set(approvals.rules_for("Bash", {"command": "git -C /p status"}))
+        later = approvals.rules_for("Bash", {"command": "git -C /p reset --hard"})
+        self.assertFalse(all(approvals.covered(x, allowed) for x in later))
+
+    def test_git_options_that_run_commands_get_no_rule(self):
+        for cmd in ("git -c alias.x='!rm -rf ~' x", "git -c core.sshCommand=evil fetch",
+                    "git --config-env=core.pager=P log", "git --exec-path=/tmp/x status",
+                    "git -C /p -c x=y status"):
+            self.assertIsNone(approvals.rules_for("Bash", {"command": cmd}), cmd)
+
+    def test_runners_paths_and_more_wrappers_get_no_rule(self):
+        r = approvals.rules_for
+        for cmd in ("arch -arm64 rm -rf x", "chroot / ls", "script -q x ls", "flock f ls",
+                    "setsid ls", "unbuffer ls", "systemd-run ls", "nix-shell --run x",
+                    "busybox sh", "gdb -batch -ex x", "open -a Terminal x", "vim -c ':!ls'",
+                    "java -jar x.jar", "Rscript x.R", "julia x.jl", "swift x.swift",
+                    "dotnet run", "uvx tool", "iex x", "Invoke-Expression x",
+                    "Start-Process x", "start x",
+                    "npm run build", "npm exec x", "pnpm dlx x", "yarn dlx x", "npx x",
+                    "bunx x", "uv run x", "poetry run x", "pipx run x", "go run .",
+                    "cargo run", "docker run img", "docker exec c sh", "podman run img",
+                    "kubectl exec p -- sh", "npm --silent run build",
+                    "./deploy.sh", "bin/tool", "/usr/local/bin/x", "deploy.sh",
+                    "tools\\run.ps1"):
+            self.assertIsNone(r("Bash", {"command": cmd}), cmd)
+        for cmd, rule in (("npm install left-pad", "Bash: npm install"),
+                          ("npm test", "Bash: npm test"), ("go build", "Bash: go build"),
+                          ("docker ps", "Bash: docker ps"), ("cargo build", "Bash: cargo build")):
+            self.assertEqual(approvals.rule_for("Bash", {"command": cmd}), rule, cmd)
+
     def test_preview_keeps_head_and_tail_of_long_commands(self):
         cmd = "echo start " + "x" * 3000 + " end"
         text = approvals.preview("Bash", {"command": cmd})
