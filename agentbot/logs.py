@@ -52,15 +52,6 @@ class _StdStream(logging.StreamHandler):
         pass                                   # StreamHandler.__init__ sets it: ignore
 
 
-class _Below(logging.Filter):
-    def __init__(self, level: int) -> None:
-        super().__init__()
-        self.level = level
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        return record.levelno < self.level
-
-
 def setup(level: int = logging.INFO) -> logging.Logger:
     """Route the package's records to stdout (below WARNING) and stderr. Safe to call
     again: it replaces the handlers it added before."""
@@ -70,7 +61,7 @@ def setup(level: int = logging.INFO) -> logging.Logger:
             log.removeHandler(h)
     fmt = _Formatter("[%(short)s] %(message)s")
     out = _StdStream("stdout")
-    out.addFilter(_Below(logging.WARNING))
+    out.addFilter(lambda record: record.levelno < logging.WARNING)
     err = _StdStream("stderr")
     err.setLevel(logging.WARNING)
     for h in (out, err):
