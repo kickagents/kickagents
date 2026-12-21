@@ -39,7 +39,7 @@ class CiWorkflowTests(unittest.TestCase):
                                 ("windows-11-arm", "3.13")):
             self.assertRegex(self.ci, rf"- os: {re.escape(os_name)}\b[^\n]*\n\s+python: \"{python}\"")
         release = self.ci.split("\n  release:", 1)[1]
-        self.assertIn("needs: test", release)
+        self.assertIn("needs: [lint, test, package]", release)
         self.assertIn("startsWith(github.ref, 'refs/tags/v')", release)
 
     def test_lint_job_and_read_only_default_token(self):
