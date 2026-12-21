@@ -59,12 +59,7 @@ class ClaudeBackend(Backend):
 
     def stdin_argv(self, argv, prompt):
         """`claude -p` without a prompt argument reads the prompt from stdin."""
-        if argv[-2:] == ["--", prompt]:
-            return argv[:-2]
-        for i in range(len(argv) - 1):           # the older form: `-p PROMPT`
-            if argv[i] == "-p" and argv[i + 1] == prompt:
-                return argv[:i + 1] + argv[i + 2:]
-        return None
+        return argv[:-2] if argv[-2:] == ["--", prompt] else None
 
     def handle_event(self, o, sink):
         if o.get("session_id"):

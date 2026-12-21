@@ -87,8 +87,6 @@ class StdinArgvTests(unittest.TestCase):
         self.assertNotIn("PROMPT", out)
         self.assertEqual(out[:3], ["claude", "-p", "--output-format"])
         self.assertEqual(argv[:-2], out)                          # `-- PROMPT` dropped
-        self.assertEqual(backends.get("claude").stdin_argv(
-            ["claude", "-p", "PROMPT", "--verbose"], "PROMPT"), ["claude", "-p", "--verbose"])
 
     def test_codex_exec_reads_dash(self):
         st = ChatState(cwd="/repo")
@@ -99,11 +97,8 @@ class StdinArgvTests(unittest.TestCase):
         self.assertEqual(out[:4], ["codex", "exec", "resume", "T1"])
         self.assertEqual(out[-2:], ["--", "-"])          # still after the separator
 
-    def test_bridges_accept_the_older_two_token_prompt(self):
-        self.assertEqual(backends.base.bridge_stdin_argv(
-            ["py", "b.py", "--prompt", "P", "--", "x"], "P"),
-            ["py", "b.py", "--prompt-stdin", "--", "x"])
-        self.assertIsNone(backends.base.bridge_stdin_argv(["py", "--", "--prompt", "P"], "P"))
+    def test_bridges_leave_the_agent_command_alone(self):
+        self.assertIsNone(backends.base.bridge_stdin_argv(["py", "--", "--prompt=P"], "P"))
 
     def test_bridges_take_prompt_stdin(self):
         st = ChatState(cwd="/repo")

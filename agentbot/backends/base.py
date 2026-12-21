@@ -212,14 +212,11 @@ def add_options(argv: list[str], extra: list[str]) -> list[str]:
 
 
 def bridge_stdin_argv(argv: list[str], prompt: str) -> list[str] | None:
-    """helpers/acp_bridge.py and helpers/codex_bridge.py: `--prompt=TEXT` (or the older
-    `--prompt TEXT`) -> `--prompt-stdin`."""
+    """helpers/acp_bridge.py and helpers/codex_bridge.py: `--prompt=TEXT` -> `--prompt-stdin`."""
     end = argv.index("--") if "--" in argv else len(argv)
     for i in range(end):
         if argv[i] == "--prompt=" + prompt:
             return argv[:i] + ["--prompt-stdin"] + argv[i + 1:]
-        if argv[i] == "--prompt" and i + 1 < end and argv[i + 1] == prompt:
-            return argv[:i] + ["--prompt-stdin"] + argv[i + 2:]
     return None
 
 
