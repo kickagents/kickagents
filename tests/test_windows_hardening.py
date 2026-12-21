@@ -95,6 +95,13 @@ class StdinArgvTests(unittest.TestCase):
         out = backends.get("codex").stdin_argv(argv, "PROMPT")
         self.assertEqual(out, argv[:-1] + ["-"])
         self.assertEqual(out[:4], ["codex", "exec", "resume", "T1"])
+        self.assertEqual(out[-2:], ["--", "-"])          # still after the separator
+
+    def test_bridges_accept_the_older_two_token_prompt(self):
+        self.assertEqual(backends.base.bridge_stdin_argv(
+            ["py", "b.py", "--prompt", "P", "--", "x"], "P"),
+            ["py", "b.py", "--prompt-stdin", "--", "x"])
+        self.assertIsNone(backends.base.bridge_stdin_argv(["py", "--", "--prompt", "P"], "P"))
 
     def test_bridges_take_prompt_stdin(self):
         st = ChatState(cwd="/repo")
@@ -125,6 +132,11 @@ class StdinArgvTests(unittest.TestCase):
             self.assertEqual(agent_argv, ["x", "y"])
             args, _ = mod.parse(["--cwd", "/r", "--prompt", "hi", "--", "x"])
             self.assertEqual(args.prompt, "hi")
+            # what the backends pass: one token, so a prompt that looks like an option
+            # stays the prompt
+            for prompt in ("-x", "--help", "- fix the list", "--"):
+                args, agent_argv = mod.parse(["--cwd", "/r", "--prompt=" + prompt, "--", "x"])
+                self.assertEqual((args.prompt, agent_argv), (prompt, ["x"]), (name, prompt))
 
 
 class FitCommandLineTests(unittest.TestCase):

@@ -10,6 +10,9 @@ All notable changes to the open core are listed here. Versions follow
   headers, fenced code with a language tag, short lines and paragraphs. The code-review
   persona it carried (severity emoji legend, a Java example) is gone.
   `TG_AGENT_CLAUDE_TG_STYLE` still replaces it, and an empty value still turns it off.
+- A prompt that starts with `-` (`-v`, `--help`, `- fix the list`) is sent to Codex as
+  text: `codex exec` gets it after `--`, and the Codex and Cursor bridges get it as one
+  `--prompt=...` argument, so it can no longer be read as a command-line option.
 - Diagnostics use Python's `logging` (`logging.getLogger(__name__)` in every module, set
   up once in `app.main()`). The output keeps its shape for launchd, systemd and
   `bin/supervise.py` logs: `[info] ...` on stdout, `[warn] ...` / `[error] ...` on stderr.

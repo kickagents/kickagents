@@ -89,7 +89,8 @@ class CursorBackend(Backend):
             # one ACP session for every turn: "allow everything" (once, or as the setting)
             # auto-answers the prompts instead of switching to `-p --force` (ACP and `-p`
             # sessions do not share history)
-            argv = [sys.executable, BRIDGE, "--cwd", cwd or ".", "--prompt", prompt]
+            # one token: argparse would read a prompt like "-x" as an option
+            argv = [sys.executable, BRIDGE, "--cwd", cwd or ".", "--prompt=" + prompt]
             if st.allow_all_once or not live:
                 argv.append("--auto-allow")
             model = self._model_arg(st)

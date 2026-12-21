@@ -555,6 +555,8 @@ def parse(argv):
     ap.add_argument("--approval-socket", default="")
     ap.add_argument("--approval-key", default="")
     args = ap.parse_args(own)
+    if isinstance(args.prompt, list):      # argparse turns `--prompt=--` into []
+        args.prompt = "--"
     if args.prompt_stdin:
         args.prompt = read_stdin_prompt()
     elif args.prompt is None:

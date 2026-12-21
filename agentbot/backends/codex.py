@@ -56,7 +56,8 @@ class CodexBackend(Backend):
 
     def build_argv(self, cfg, prompt, cwd, session, st):
         if self.live_approvals(cfg):
-            argv = [sys.executable, BRIDGE, "--cwd", cwd or ".", "--prompt", prompt]
+            # one token: argparse would read a prompt like "-x" as an option
+            argv = [sys.executable, BRIDGE, "--cwd", cwd or ".", "--prompt=" + prompt]
             if st.allow_all_once:
                 argv.append("--auto-allow")
             if st.model_for("codex").strip():
@@ -88,11 +89,13 @@ class CodexBackend(Backend):
         effort = st.effort_for("codex").strip()
         if effort:
             argv += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
-        argv += [prompt]
+        # `--`: a prompt that starts with "-" ("-v", "--help", "- fix the list") is text,
+        # never one of `codex exec`'s options
+        argv += ["--", prompt]
         return argv
 
     def stdin_argv(self, argv, prompt):
-        """The bridge reads `--prompt-stdin`; `codex exec ... -` reads the prompt from stdin."""
+        """The bridge reads `--prompt-stdin`; `codex exec ... -- -` reads the prompt from stdin."""
         if BRIDGE in argv:
             return bridge_stdin_argv(argv, prompt)
         if len(argv) > 2 and argv[1] == "exec" and argv[-1] == prompt:

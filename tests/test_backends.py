@@ -91,7 +91,20 @@ class ArgvTests(unittest.TestCase):
         self.assertEqual(argv[:3], ["codex", "exec", "resume"])
         self.assertIn("-m", argv)
         self.assertIn('model_reasoning_effort="xhigh"', argv)
-        self.assertEqual(argv[-1], "task")          # prompt is last
+        self.assertEqual(argv[-2:], ["--", "task"])  # prompt is last, after `--`
+
+    def test_a_prompt_that_looks_like_an_option_stays_the_prompt(self):
+        import dataclasses
+        st = ChatState(cwd="/repo")
+        off, on = dataclasses.replace(cfg(), approvals=False), dataclasses.replace(cfg(), approvals=True)
+        for prompt in ("-v", "--help", "- fix the list"):
+            codex = backends.get("codex").build_argv(off, prompt, "/repo", None, st)
+            self.assertEqual(codex[-2:], ["--", prompt])
+            self.assertEqual(codex.count(prompt), 1)
+            for name in ("codex", "cursor"):          # the bridges: one `--prompt=` token
+                argv = backends.get(name).build_argv(on, prompt, "/repo", None, st)
+                self.assertIn("--prompt=" + prompt, argv, name)
+                self.assertNotIn(prompt, argv, name)
 
     def test_approvals_restrict_cursor_and_codex_until_the_owner_allows_once(self):
         import dataclasses
