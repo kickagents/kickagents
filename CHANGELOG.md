@@ -33,6 +33,10 @@ All notable changes to the open core are listed here. Versions follow
 - A chat state or audit log that cannot be written (a full disk, a read-only home) is
   now reported in the bot's log, once an hour, instead of failing silently; a half-written
   state file no longer stays behind as `.tmp`.
+- A numeric setting that is not a number (`TG_AGENT_TIMEOUT_SEC`, `TG_AGENT_MAX_PROMPT_LEN`,
+  `TG_AGENT_STREAM_FLUSH_SEC`, `TG_AGENT_APPROVAL_TIMEOUT_SEC`) stops the bot with a clear
+  `[fatal] NAME must be a number` line instead of a Python traceback; an empty value means
+  the default.
 - Diagnostics use Python's `logging` (`logging.getLogger(__name__)` in every module, set
   up once in `app.main()`). The output keeps its shape for launchd, systemd and
   `bin/supervise.py` logs: `[info] ...` on stdout, `[warn] ...` / `[error] ...` on stderr.
