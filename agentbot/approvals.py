@@ -75,6 +75,10 @@ def _git_split(args):
 def _head(words, raw):
     """`git push` from `git push origin main` (also `git -C /p --no-pager push`), `make`
     from `FOO=1 make`."""
+    # a subshell group `(cat x || echo y)`: the program is `cat`, not the word after it
+    words = [w.rstrip(")") for w in words if w.strip("()")]
+    if words:
+        words[0] = words[0].lstrip("(")
     lead = 0
     while lead < len(words) and "=" in words[lead] and not words[lead].startswith("-"):
         lead += 1                                   # `FOO=1 make`: the program comes after

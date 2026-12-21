@@ -41,6 +41,11 @@ class FakeTG(FakeTransport):
 
 
 class RuleTests(unittest.TestCase):
+    def test_a_subshell_group_names_its_program(self):
+        cmd = 'ls -la && (cat .gitignore 2>/dev/null || echo "(none)") && ( git status )'
+        self.assertEqual(approvals.rules_for("Bash", {"command": cmd}),
+                         ("Bash: ls", "Bash: cat", "Bash: echo", "Bash: git status"))
+
     def test_shells_and_interpreters_get_an_always_rule_like_any_program(self):
         """"Always" means always, as in Claude Code: the owner decides what to trust."""
         for cmd, rule in (("bash -c 'make x'", "Bash: bash"), ("python3 tools/x.py", "Bash: python3"),

@@ -18,7 +18,7 @@ All notable changes to the open core are listed here. Versions follow
   "Request interrupted": the event is skipped (the first one of a run is logged
   with its traceback, the rest only counted) and the
   runner keeps reading, so the answer that follows still arrives.
-- Approvals: git rules name the subcommand even after global options (`git -C ~/p status`
+- Approvals: a rule names the program inside a subshell group (`(cat x)` gives `Bash: cat`), and git rules name the subcommand even after global options (`git -C ~/p status`
   and `git -c core.pager=cat status` give `Bash: git status`; they used to give `Bash: git`,
   which allowed every git command).
 - Approvals socket: a client that connects and sends nothing is dropped after 30 seconds,
