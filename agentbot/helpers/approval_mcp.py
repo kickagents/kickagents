@@ -16,9 +16,13 @@ import json
 import os
 import sys
 
-# started by file path (sys.executable + this file): make the `agentbot` package importable
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from agentbot import oscompat
+# started by file path (sys.executable + this file): make the `agentbot` package importable.
+# Only when missing: in a pip install that folder is site-packages, already on the path
+# after the standard library, which it must not shadow.
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from agentbot import oscompat  # noqa: E402 - after the path set-up above
 
 PROTOCOL_FALLBACK = "2025-06-18"
 NO_ANSWER = "kickagents gave no answer (the bot is busy or restarting): not allowed this time."
