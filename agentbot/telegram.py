@@ -56,8 +56,6 @@ class FileTooBig(Exception):
 
 
 class Telegram:
-    """The Bot API over stdlib urllib: sends (masked, retried), edits, files, polling."""
-
     def __init__(self, cfg: Config) -> None:
         self.api = cfg.api
         base = getattr(cfg, "api_base", "") or "https://api.telegram.org"
@@ -351,7 +349,6 @@ class Telegram:
             logger.warning("answerCallbackQuery: %s", e)
 
     def set_menu(self, chat_id: int, commands: list[dict[str, str]]) -> None:
-        """The '/' command menu of one chat."""
         try:
             self.call("setMyCommands", {
                 "commands": json.dumps(commands, ensure_ascii=False),

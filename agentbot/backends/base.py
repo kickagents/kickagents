@@ -277,7 +277,6 @@ class Backend:
         return []
 
     def effort_label(self, cfg: Config, st: ChatState, model: str) -> str:
-        """The effort shown for `model` in this chat."""
         return st.effort_for(self.name) or "default"
 
     def effort_note(self, model: str) -> str:
