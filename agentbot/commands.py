@@ -293,7 +293,18 @@ class CommandsMixin:
         return True
 
     # -- callbacks --
-    def handle_callback(self, cbq):  # noqa: C901, PLR0912 - to be split up
+    # Core buttons, routed before Pro's (hooks.callbacks) ...
+    _CORE_BUTTONS = (("wz:", "_cb_wizard"),                  # setup wizard
+                     (ui.PREFIX, "_cb_home"),                # home panel
+                     ("ap:", "_cb_approval"),                # Allow / Deny a tool call
+                     (secretsend.PREFIX, "_cb_secret"),      # send a secret file unmasked
+                     ("ab:", "_allow_blocked"),              # Cursor/Codex: allow + continue
+                     ("r:stop:", "_cb_stop"))                # Stop on a progress card
+    # ... and the older project / agent pickers, after them
+    _PICKER_BUTTONS = (("prj:", "_cb_project"), ("act:", "_cb_project_action"),
+                       ("bck:", "_cb_agent"))
+
+    def handle_callback(self, cbq):
         cbq_id = cbq.get("id")
         user_id = cbq.get("from", {}).get("id")
         chat_id = cbq.get("message", {}).get("chat", {}).get("id")
@@ -303,89 +314,101 @@ class CommandsMixin:
             return
         st = self.store.get(chat_id)
         self._ensure_allowed_state(chat_id, st)
-        message_id = (cbq.get("message") or {}).get("message_id")
-        now = time.monotonic()
-        last = st.last_tap
-        st.last_tap = (message_id, data, now)
-        if last and last[:2] == (message_id, data) and now - last[2] < DOUBLE_TAP_SEC:
+        if self._double_tap(cbq, st, data):
             self.tg.answer_cbq(cbq_id)                        # a double tap: act once
             return
-        if data.startswith("wz:"):                            # setup wizard
-            self.wiz().on_callback(cbq, chat_id, data)
-            return
-        if data.startswith(ui.PREFIX):                        # home panel
-            ui.on_callback(self, cbq, chat_id, st, data)
-            return
-        if data.startswith("ap:"):                            # Allow / Deny a tool call
-            if approvals.BROKER is not None:
-                approvals.BROKER.on_callback(cbq, chat_id, data)
-            else:
-                self.tg.answer_cbq(cbq_id, "This request has already been answered")
-            return
-        if data.startswith(secretsend.PREFIX):                # Send a secret file unmasked
-            secretsend.on_callback(self, cbq, chat_id, data)
-            return
-        if data.startswith("ab:"):                            # Cursor/Codex: allow + continue
-            self._allow_blocked(cbq, chat_id, st, data)
-            return
-        if data.startswith("r:stop:"):                        # Stop on a progress card
-            token = getattr(st, "run_token", "")
-            if st.running and token and data == f"r:stop:{token}":
-                self._cancel_running(st)
-                self.hooks.emit("cancel", self, chat_id, st)
-                self.tg.answer_cbq(cbq_id, "Stopping…")
-            else:
-                self.tg.answer_cbq(cbq_id, "This task has already ended")
-            return
+        for prefix, name in self._CORE_BUTTONS:
+            if data.startswith(prefix):
+                getattr(self, name)(cbq, chat_id, st, data)
+                return
         for prefix, fn in self.hooks.callbacks.items():      # Pro buttons
             if data.startswith(prefix):
                 fn(self, cbq, chat_id, st, data)
                 return
-        if data.startswith("prj:"):
-            real = st.nav_map.get(data[4:])
-            if real and os.path.isdir(real) and navigation.is_allowed_path(self.cfg, real):
-                self._cancel_running(st)
-                navigation.enter_dir(st, real)
-                self.set_menu_for(chat_id, st)
-                self.persist.save_chat(chat_id, st)
-                project = navigation.project_for_path(self.cfg, real)
-                self.tg.answer_cbq(cbq_id, project.name if project else "Project selected")
-                text, markup = self._project_actions_payload(st)
-                if not self._edit_callback_message(cbq, text, markup):
-                    self._send_project_actions(chat_id, st)
-            else:                                 # a button from before a restart
-                self.tg.answer_cbq(cbq_id, "This menu is outdated")
-                ui.show(self, cbq, chat_id, st, "prj")
-        elif data.startswith("act:"):
-            action = data[4:]
-            self.tg.answer_cbq(cbq_id)
-            if action == "new":
-                self._edit_callback_message(
-                    cbq, self._project_action_selected_text(st, "▶️ New selected")
-                )
-                self._start_new_action(chat_id, st)
-            elif action == "resume":
-                self._edit_callback_message(
-                    cbq, self._project_action_selected_text(st, "▶️ Resume selected")
-                )
-                self._start_resume_action(chat_id, st)
-        elif data.startswith("bck:"):
-            backend_name = data[4:]
-            if backend_name not in ("claude", "cursor", "codex"):
-                self.tg.answer_cbq(cbq_id, "Agent is not available")
+        for prefix, name in self._PICKER_BUTTONS:
+            if data.startswith(prefix):
+                getattr(self, name)(cbq, chat_id, st, data)
                 return
-            if not self._agent_allowed(chat_id, st, backend_name):
-                self.tg.answer_cbq(cbq_id, "Switching agents is Pro")
-                return
-            st.backend = backend_name
-            st.backend_chosen = True
-            self.persist.save_chat(chat_id, st)
-            self.tg.answer_cbq(cbq_id, f"Agent: {backend_name.capitalize()}")
-            self._edit_callback_message(cbq, f"Agent: {backend_name.capitalize()}")
-            if not self.run_pending_prompt(chat_id, st):
-                self._continue_pending_action(chat_id, st)
+        self.tg.answer_cbq(cbq_id)
+
+    @staticmethod
+    def _double_tap(cbq, st, data):
+        """True for the second tap of the same button within DOUBLE_TAP_SEC."""
+        message_id = (cbq.get("message") or {}).get("message_id")
+        now = time.monotonic()
+        last = st.last_tap
+        st.last_tap = (message_id, data, now)
+        return bool(last) and last[:2] == (message_id, data) and now - last[2] < DOUBLE_TAP_SEC
+
+    def _cb_wizard(self, cbq, chat_id, st, data):
+        self.wiz().on_callback(cbq, chat_id, data)
+
+    def _cb_home(self, cbq, chat_id, st, data):
+        ui.on_callback(self, cbq, chat_id, st, data)
+
+    def _cb_approval(self, cbq, chat_id, st, data):
+        if approvals.BROKER is not None:
+            approvals.BROKER.on_callback(cbq, chat_id, data)
         else:
-            self.tg.answer_cbq(cbq_id)
+            self.tg.answer_cbq(cbq.get("id"), "This request has already been answered")
+
+    def _cb_secret(self, cbq, chat_id, st, data):
+        secretsend.on_callback(self, cbq, chat_id, data)
+
+    def _cb_stop(self, cbq, chat_id, st, data):
+        token = getattr(st, "run_token", "")
+        if st.running and token and data == f"r:stop:{token}":
+            self._cancel_running(st)
+            self.hooks.emit("cancel", self, chat_id, st)
+            self.tg.answer_cbq(cbq.get("id"), "Stopping…")
+        else:
+            self.tg.answer_cbq(cbq.get("id"), "This task has already ended")
+
+    def _cb_project(self, cbq, chat_id, st, data):
+        cbq_id = cbq.get("id")
+        real = st.nav_map.get(data[4:])
+        if not (real and os.path.isdir(real) and navigation.is_allowed_path(self.cfg, real)):
+            self.tg.answer_cbq(cbq_id, "This menu is outdated")    # from before a restart
+            ui.show(self, cbq, chat_id, st, "prj")
+            return
+        self._cancel_running(st)
+        navigation.enter_dir(st, real)
+        self.set_menu_for(chat_id, st)
+        self.persist.save_chat(chat_id, st)
+        project = navigation.project_for_path(self.cfg, real)
+        self.tg.answer_cbq(cbq_id, project.name if project else "Project selected")
+        text, markup = self._project_actions_payload(st)
+        if not self._edit_callback_message(cbq, text, markup):
+            self._send_project_actions(chat_id, st)
+
+    def _cb_project_action(self, cbq, chat_id, st, data):
+        action = data[4:]
+        self.tg.answer_cbq(cbq.get("id"))
+        if action == "new":
+            self._edit_callback_message(
+                cbq, self._project_action_selected_text(st, "▶️ New selected"))
+            self._start_new_action(chat_id, st)
+        elif action == "resume":
+            self._edit_callback_message(
+                cbq, self._project_action_selected_text(st, "▶️ Resume selected"))
+            self._start_resume_action(chat_id, st)
+
+    def _cb_agent(self, cbq, chat_id, st, data):
+        cbq_id = cbq.get("id")
+        backend_name = data[4:]
+        if backend_name not in ("claude", "cursor", "codex"):
+            self.tg.answer_cbq(cbq_id, "Agent is not available")
+            return
+        if not self._agent_allowed(chat_id, st, backend_name):
+            self.tg.answer_cbq(cbq_id, "Switching agents is Pro")
+            return
+        st.backend = backend_name
+        st.backend_chosen = True
+        self.persist.save_chat(chat_id, st)
+        self.tg.answer_cbq(cbq_id, f"Agent: {backend_name.capitalize()}")
+        self._edit_callback_message(cbq, f"Agent: {backend_name.capitalize()}")
+        if not self.run_pending_prompt(chat_id, st):
+            self._continue_pending_action(chat_id, st)
 
     def _allow_blocked(self, cbq, chat_id, st, data):
         cbq_id = cbq.get("id")

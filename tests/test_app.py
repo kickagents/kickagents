@@ -96,6 +96,43 @@ def fake_app(c):
     return bot
 
 
+class CallbackRoutingTests(unittest.TestCase):
+    """handle_callback: core buttons first, then Pro's, then the older pickers."""
+
+    def tap(self, bot, data, message_id=5):
+        bot.handle_callback({"id": "q", "from": {"id": 1}, "data": data,
+                             "message": {"chat": {"id": 1}, "message_id": message_id}})
+
+    def test_core_buttons_come_before_pro_and_pickers_after(self):
+        bot = fake_app(cfg())
+        seen = []
+        for prefix in ("h:", "prj:", "x:"):
+            bot.hooks.callbacks[prefix] = lambda a, q, c, s, d, p=prefix: seen.append((p, d))
+        self.tap(bot, "h:home")                  # the home panel stays the core's
+        self.tap(bot, "prj:abc", message_id=6)   # Pro may take over an older picker
+        self.tap(bot, "x:1", message_id=7)
+        self.assertEqual(seen, [("prj:", "prj:abc"), ("x:", "x:1")])
+        self.assertTrue(bot.tg.edits or bot.tg.markup)       # the panel was drawn
+
+    def test_a_double_tap_acts_once_and_unknown_buttons_are_answered(self):
+        bot = fake_app(cfg())
+        seen = []
+        bot.hooks.callbacks["x:"] = lambda a, q, c, s, d: seen.append(d)
+        self.tap(bot, "x:1")
+        self.tap(bot, "x:1")                                 # within DOUBLE_TAP_SEC
+        self.assertEqual(seen, ["x:1"])
+        self.tap(bot, "zz:unknown", message_id=9)
+        self.assertEqual(bot.tg.cbq[-1], ("q", None))
+
+    def test_strangers_are_answered_and_ignored(self):
+        bot = fake_app(cfg())
+        seen = []
+        bot.hooks.callbacks["x:"] = lambda *a: seen.append(a)
+        bot.handle_callback({"id": "q", "from": {"id": 99}, "data": "x:1",
+                             "message": {"chat": {"id": 99}, "message_id": 1}})
+        self.assertEqual((seen, bot.tg.cbq), ([], [("q", None)]))
+
+
 class HelpTests(unittest.TestCase):
     def test_help_uses_clickable_plain_commands(self):
         self.assertIn("/project - choose project", app.HELP)
