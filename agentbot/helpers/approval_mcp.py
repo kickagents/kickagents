@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from agentbot import oscompat
 
 PROTOCOL_FALLBACK = "2025-06-18"
+NO_ANSWER = "kickagents gave no answer (the bot is busy or restarting): not allowed this time."
 TOOL = {
     "name": "approve",
     "description": "Ask the bot owner in Telegram whether a tool call may run.",
@@ -49,7 +50,9 @@ def ask_bot(tool_name, tool_input):
                 if not chunk:
                     break
                 buf += chunk
-        answer = json.loads(buf.decode("utf-8") or "{}")
+        if not buf.strip():                 # closed without a decision: not the owner's "no"
+            return {"behavior": "deny", "message": NO_ANSWER}
+        answer = json.loads(buf.decode("utf-8"))
     except (OSError, ValueError) as e:
         return {"behavior": "deny", "message": f"kickagents could not ask the owner: {e}"}
     if answer.get("allow"):

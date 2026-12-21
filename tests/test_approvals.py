@@ -409,7 +409,7 @@ class BrokerTests(unittest.TestCase):
             with oscompat.connect(self.broker.path, timeout=5) as s:
                 self.assertEqual(s.recv(10), b"")                # closed by the broker
 
-    def test_connections_beyond_the_cap_are_closed_at_once(self):
+    def test_connections_beyond_the_cap_are_refused_as_busy(self):
         self.broker.close()
         with mock.patch.object(approvals, "MAX_CONNECTIONS", 1):
             self.broker = approvals.ApprovalBroker(self.tg, timeout_sec=5, remind_sec=60).start()
@@ -418,10 +418,48 @@ class BrokerTests(unittest.TestCase):
             with oscompat.connect(self.broker.path, timeout=5) as first:
                 time.sleep(0.2)                                  # holds the only slot
                 with oscompat.connect(self.broker.path, timeout=5) as second:
-                    self.assertEqual(second.recv(10), b"")       # refused right away
+                    buf = b""                                    # refused right away, saying why
+                    while not buf.endswith(b"\n"):
+                        chunk = second.recv(4096)
+                        if not chunk:
+                            break
+                        buf += chunk
+                    self.assertEqual(json.loads(buf), {"allow": False, "message": approvals.BUSY})
                 first.sendall(b"[]\n")
                 self.assertEqual(first.recv(10), b"")
         self.assertIn("too many open requests", "\n".join(logged.output))
+
+    def test_the_helpers_do_not_blame_the_owner_for_a_closed_connection(self):
+        """A bot that closes without a decision (restarting, busy): "no answer", never "the
+        owner denied this"."""
+        import tempfile
+
+        from agentbot.helpers import acp_bridge, approval_mcp, codex_bridge
+        d = tempfile.mkdtemp(dir="/tmp" if os.name != "nt" else None)
+        sock, addr = oscompat.listen(os.path.join(d, "s.sock"))
+        stop = threading.Event()
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    conn, _ = sock.accept()
+                except OSError:
+                    return
+                conn.close()
+        threading.Thread(target=serve, daemon=True).start()
+        try:
+            for mod in (acp_bridge, codex_bridge):
+                self.assertEqual(mod.ask_bot(addr, "k", "Bash", {}), (False, mod.NO_ANSWER))
+            env = {"KICKAGENTS_APPROVAL_SOCKET": addr, "KICKAGENTS_APPROVAL_KEY": "k"}
+            with mock.patch.dict(os.environ, env):
+                self.assertEqual(approval_mcp.ask_bot("Bash", {}),
+                                 {"behavior": "deny", "message": approval_mcp.NO_ANSWER})
+            self.assertNotIn("owner", approval_mcp.NO_ANSWER)
+        finally:
+            stop.set()
+            sock.close()
+            import shutil
+            shutil.rmtree(d, True)
 
     @unittest.skipIf(os.name == "nt", "Windows: no Unix modes, the channel is loopback TCP")
     def test_socket_is_private(self):

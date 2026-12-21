@@ -29,7 +29,9 @@ All notable changes to the open core are listed here. Versions follow
   every git command).
 - Approvals socket: a client that connects and sends nothing is dropped after 30 seconds,
   a request that is not a JSON object is refused instead of ending its thread with a
-  traceback, and at most 32 requests are open at once.
+  traceback, and at most 32 requests are open at once (one more is refused with "too
+  many open approval requests"). The approval helpers no longer report a connection that
+  closed without a decision as "The owner denied this".
 - The transport interface is written down (`telegram.Transport`), and the test doubles
   implement all of it (`tests/fakes.py`). The core no longer catches `TypeError` to retry
   a send with fewer arguments, which could send a message twice when a real error inside

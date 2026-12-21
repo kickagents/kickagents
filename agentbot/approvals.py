@@ -37,7 +37,8 @@ REMIND_AFTER_SEC = 120
 PREVIEW_CHARS = 700
 REQUEST_ID_BYTES = 6              # `ap:<12 hex>:y`: unique across restarts, far below 64 bytes
 READ_TIMEOUT_SEC = 30             # a client that connects must send its request by then
-MAX_CONNECTIONS = 32              # open requests at once; more are closed right away
+MAX_CONNECTIONS = 32              # open requests at once; more are refused right away
+BUSY = "kickagents has too many open approval requests: not allowed this time, try again."
 DIR_PREFIX = "kickagents-approvals-"
 SOCKET_NAME = "approve.sock"
 # `<prefix><pid>-<mkdtemp suffix>`: mkdtemp uses lowercase letters, digits and `_`
@@ -436,9 +437,19 @@ class ApprovalBroker:
                 return
             if not self.slots.acquire(blocking=False):      # a flood: never pile up threads
                 logger.warning("approvals: too many open requests, one refused")
-                conn.close()
+                self._refuse_busy(conn)
                 continue
             threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    @staticmethod
+    def _refuse_busy(conn):
+        """Say why before closing, so the agent hears "busy", not "the owner denied"."""
+        with conn:
+            try:
+                conn.settimeout(1)
+                conn.sendall((json.dumps({"allow": False, "message": BUSY}) + "\n").encode())
+            except OSError:
+                pass
 
     def _serve(self, conn):
         with conn:

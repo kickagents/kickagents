@@ -40,6 +40,8 @@ from agentbot import oscompat
 NOT_LOGGED_IN = "Not logged in to Codex (unauthorized). Run `codex login`."
 STATUS = {"completed": "completed", "failed": "failed", "declined": "declined",
           "inProgress": "in_progress"}
+NO_ANSWER = "kickagents gave no answer (the bot is busy or restarting): not allowed this time."
+
 
 
 class Bridge:
@@ -354,7 +356,9 @@ def ask_bot(path, key, tool, tool_input):
                 if not chunk:
                     break
                 buf += chunk
-        answer = json.loads(buf.decode("utf-8") or "{}")
+        if not buf.strip():                 # closed without a decision: not the owner's "no"
+            return False, NO_ANSWER
+        answer = json.loads(buf.decode("utf-8"))
     except (OSError, ValueError) as e:
         return False, f"kickagents could not ask the owner: {e}"
     return bool(answer.get("allow")), answer.get("message") or ""
