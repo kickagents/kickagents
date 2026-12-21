@@ -152,6 +152,7 @@ class BackgroundDoesNotBlockTests(unittest.TestCase):
 ODD_SCRIPT = (
     "import json, sys\n"
     "for o in ({'type': 'text', 'text': 'working'}, {'type': 'boom'}, [1, 2],\n"
+    "          {'type': 'boom'}, {'type': 'boom'},\n"
     "          {'type': 'result', 'result': 'final answer'}):\n"
     "    sys.stdout.write(json.dumps(o) + '\\n')\n"
 )
@@ -176,7 +177,7 @@ class OddEventBackend(backends.Backend):
 class OddEventTests(unittest.TestCase):
     def test_one_bad_event_does_not_end_the_turn(self):
         tg = FakeTG()
-        with self.assertLogs("agentbot.agent", "ERROR") as logged:
+        with self.assertLogs("agentbot.agent", "WARNING") as logged:
             _sid, err = agent.run_stream(tg, cfg(), OddEventBackend(), "hi", TMP, None, 1,
                                          ChatState(cwd=TMP))
         self.assertIsNone(err)
@@ -184,6 +185,9 @@ class OddEventTests(unittest.TestCase):
         self.assertFalse(any("interrupted" in s for s in tg.sent))
         self.assertIn("bad fake event skipped", logged.output[0])
         self.assertIn("AttributeError", logged.output[0])
+        # three bad events: one traceback, then a count, not three tracebacks
+        self.assertEqual(sum("Traceback" in line for line in logged.output), 1)
+        self.assertIn("3 fake events of this run could not be read", logged.output[-1])
 
 
 # Streams an intro line, a tool line, a final line, then a result that echoes the

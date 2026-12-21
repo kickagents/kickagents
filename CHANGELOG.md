@@ -14,7 +14,8 @@ All notable changes to the open core are listed here. Versions follow
   text: `codex exec` gets it after `--`, and the Codex and Cursor bridges get it as one
   `--prompt=...` argument, so it can no longer be read as a command-line option.
 - One stream event an agent CLI sends in an unexpected shape no longer ends the turn as
-  "Request interrupted": the event is skipped (and logged with its traceback) and the
+  "Request interrupted": the event is skipped (the first one of a run is logged
+  with its traceback, the rest only counted) and the
   runner keeps reading, so the answer that follows still arrives.
 - Approvals: "Always allow" is no longer offered for commands that run other commands:
   shells, interpreters and wrappers (`bash -c ...`, `sh`, `python3`, `node -e`, `npx`,

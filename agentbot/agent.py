@@ -186,6 +186,7 @@ class Runner:
         self.said = ""                          # the agent's words already sent (card mode)
         self.card = None                        # progress card (one edited message per run)
         self.hard_timer = None                  # TG_AGENT_TIMEOUT_SEC: kills the run
+        self.bad_events = 0                     # stream events the backend could not read
         # the Stop button acts on this run only: a card from an earlier run or from before
         # a restart carries another token
         self.stop_token = secrets.token_hex(6)
@@ -417,22 +418,32 @@ class Runner:
                     continue
                 try:
                     self.backend.handle_event(o, sink)
-                except Exception:                  # one odd event must not lose the answer
+                except Exception:  # noqa: BLE001 - one odd event must not lose the answer
                     # the CLIs change their stream format now and then: skip the event,
                     # keep reading (the answer and the result usually follow)
-                    logger.exception("bad %s event skipped: %.200s", self.backend.name, raw)
+                    self.bad_event(raw)
                     continue
                 if sink.result:
                     self.fg_done.set()
                     if not sink.bg_seen:
                         break
         finally:
+            if self.bad_events > 1:
+                logger.warning("%d %s events of this run could not be read and were skipped",
+                               self.bad_events, self.backend.name)
             self.fg_done.set()
             with self.reap_lock:           # atomic vs the end-of-turn detach decision
                 self.reader_done.set()
                 owned = self.is_detached()
             if owned:                      # the turn already ended; own the cleanup
                 self.cleanup_detached()
+
+    def bad_event(self, raw):
+        """An event the backend could not read: the traceback once per run (a format change
+        would otherwise log one for every event), then only a count at the end."""
+        self.bad_events += 1
+        if self.bad_events == 1:
+            logger.exception("bad %s event skipped: %.200s", self.backend.name, raw)
 
     def shown(self, text):
         """Already in the chat: streamed (messages mode) or sent as the agent's words."""
