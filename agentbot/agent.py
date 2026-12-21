@@ -419,10 +419,12 @@ class Runner:
                     continue
                 try:
                     self.backend.handle_event(o, sink)
-                except Exception:  # noqa: BLE001 - one odd event must not lose the answer
-                    # the CLIs change their stream format now and then: skip the event,
-                    # keep reading (the answer and the result usually follow)
-                    self.bad_event(raw)
+                except Exception:  # one odd event must not lose the answer
+                    # the CLIs change their stream format now and then: skip the event, keep
+                    # reading; the traceback once per run, then only a count at the end
+                    self.bad_events += 1
+                    if self.bad_events == 1:
+                        logger.exception("bad %s event skipped: %.200s", self.backend.name, raw)
                     continue
                 if sink.result:
                     self.fg_done.set()
@@ -438,13 +440,6 @@ class Runner:
                 owned = self.is_detached()
             if owned:                      # the turn already ended; own the cleanup
                 self.cleanup_detached()
-
-    def bad_event(self, raw):
-        """An event the backend could not read: the traceback once per run (a format change
-        would otherwise log one for every event), then only a count at the end."""
-        self.bad_events += 1
-        if self.bad_events == 1:
-            logger.exception("bad %s event skipped: %.200s", self.backend.name, raw)
 
     def shown(self, text):
         """Already in the chat: streamed (messages mode) or sent as the agent's words."""
