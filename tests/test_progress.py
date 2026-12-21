@@ -35,14 +35,14 @@ class FormatTests(unittest.TestCase):
         lines = [BASH, "🔧 webFetch · https://x.si/a", "⛔ not allowed: webFetchToolCall"]
         old = render.md_to_html("\n".join(lines))              # what the old stream sent
         tg = FakeTG()
-        card = progress.ProgressCard(tg, 1, "Cursor · kisel", "r:stop:1", min_interval=1)
+        card = progress.ProgressCard(tg, 1, "Cursor · demo", "r:stop:1", min_interval=1)
         for line in lines:
             card.add(line)
         card.update(force=True)
         live = tg.sent[-1][0]
         self.assertIn('<pre><code class="language-sh">python3 - &lt;&lt;', live)
         self.assertTrue(live.endswith(old))                    # header on top, then the same
-        self.assertTrue(live.startswith("⏳ <b>Cursor · kisel</b>"))
+        self.assertTrue(live.startswith("⏳ <b>Cursor · demo</b>"))
         card.finish("done")
         self.assertEqual(tg.edits[-1][1], old)                 # closed: the old message
         self.assertIsNone(tg.edits[-1][2])

@@ -51,6 +51,23 @@ class ConfigEnvTests(unittest.TestCase):
         c.hide = (".*",)
         self.assertTrue(navigation.is_hidden(c, ".github"))
 
+    def test_default_claude_style_is_neutral_formatting_and_env_replaces_it(self):
+        base = {"TG_BOT_TOKEN": "t", "TG_ALLOWED_USER_IDS": "1", "TG_AGENT_FREE_NAVIGATION": "1"}
+        for extra, want in (({}, None), ({"TG_AGENT_CLAUDE_TG_STYLE": "Be brief."}, "Be brief."),
+                            ({"TG_AGENT_CLAUDE_TG_STYLE": ""}, ""),
+                            ({"TGCLAUDE_TG_STYLE": "legacy"}, "legacy")):
+            with mock.patch.dict(os.environ, dict(base, **extra), clear=True), \
+                    mock.patch("sys.stderr", io.StringIO()):
+                style = Config.from_env().tg_style
+            if want is not None:
+                self.assertEqual(style, want)
+                continue
+            self.assertIn("Telegram", style)
+            self.assertIn("language tag", style)
+            # formatting only: no review persona, severity legend or one language's example
+            for persona in ("Blocker", "Nit", "Praise", "severit", "java", "review"):
+                self.assertNotIn(persona, style)
+
     def test_new_env_names_override_legacy_names(self):
         with tempfile.TemporaryDirectory() as d:
             one = os.path.join(d, "one")

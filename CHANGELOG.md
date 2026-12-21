@@ -6,6 +6,12 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+- Claude's default formatting note (appended to its system prompt) is now neutral: bold
+  headers, fenced code with a language tag, short lines and paragraphs. The code-review
+  persona it carried (severity emoji legend, a Java example) is gone.
+  `TG_AGENT_CLAUDE_TG_STYLE` still replaces it, and an empty value still turns it off.
+- Public-repo hygiene: no links to private folders or repositories, no personal names in
+  test data, English only; a test (`tests/test_public_hygiene.py`) keeps it that way.
 - `pip install` now gives a working bot. The helper programs the bot starts (the approvals
   MCP server and the Cursor and Codex bridges) moved from `bin/` into the package
   (`agentbot/helpers/`), so an installed copy finds them. A `pip install` adds the

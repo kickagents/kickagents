@@ -37,7 +37,7 @@ Never in CI from forks; run it locally or on a self-hosted runner, at most night
 KICKAGENTS_E2E=1 ../.venv-e2e/bin/python -m unittest tests.e2e.test_real_telegram -v
 ```
 
-Rules the tests follow (from the research in `bot-sales/reports/Тестирование Telegram бота.md`):
+Rules the tests follow:
 
 - wait on events with a deadline, never fixed sleeps; at least 1 s between user actions;
   on `FloodWaitError` sleep the time Telegram asks for;

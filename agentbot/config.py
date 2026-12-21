@@ -299,11 +299,12 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw.strip().lower() not in ("0", "false", "no", "off")
 
 
+# Appended to Claude's system prompt (TG_AGENT_CLAUDE_TG_STYLE replaces it, "" turns it off):
+# formatting that reads well in a Telegram chat on a phone, nothing about what to say.
 _DEFAULT_STYLE = (
-    "Your response is rendered in a Telegram chat, not a terminal. Format for Telegram: "
-    "use **double asterisks** to bold section headers and labels; use triple-backtick "
-    "fenced blocks WITH a language tag (```java) for ACTUAL code or commands ONLY - never "
-    "wrap prose, explanations, or review findings inside code fences; put a blank line "
-    "between sections; keep lines short; prefix severities with emoji: "
-    "🔴 Blocker/Major, 🟠 Minor, 🔵 Nit, 🟢 Praise."
+    "Your reply is shown in a Telegram chat, often on a phone, not in a terminal. "
+    "Format for that: use **bold** for section headers and labels; put code, commands and "
+    "file contents in fenced blocks with a language tag (for example ```python or ```sh), "
+    "and keep prose out of code blocks; leave a blank line between sections; keep lines "
+    "and paragraphs short."
 )
