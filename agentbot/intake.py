@@ -1,6 +1,7 @@
 """Message intake of the App: batching albums and split texts, saving attachments,
 claiming the chat and starting the agent worker."""
 
+import logging
 import os
 import threading
 import time
@@ -8,6 +9,8 @@ import time
 from . import backends, config, keyboard, navigation, oscompat, telegram, ui
 from .agent import run_stream
 from .telegram import send_quiet
+
+logger = logging.getLogger(__name__)
 
 UPLOAD_KEEP_DAYS = 14       # files you sent the bot are deleted after this many days
 
@@ -341,7 +344,8 @@ class IntakeMixin:
             if st.auth_failed and not st.cancelled and \
                     not self.hooks.emit("auth_failed", self, chat_id, st):
                 self._login_notice(chat_id, st)
-        except Exception as e:  # noqa: BLE001 - never let the worker die silently
+        except Exception as e:
+            logger.exception("request in chat %s failed", chat_id)
             self.audit(event="prompt_error", backend=backend.name, error=str(e)[:300])
             try:
                 self.tg.send(chat_id, f"❌ Request failed: {e}")

@@ -17,6 +17,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from logcapture import bot_logs
+
 from agentbot import telegram
 
 TOKEN = "123456789:AA" + "b" * 33               # a Telegram-bot-token-shaped secret
@@ -81,6 +83,7 @@ class TransportCase(unittest.TestCase):
         p2 = mock.patch.object(sys, "stderr", self.stderr)
         p2.start()
         self.addCleanup(p2.stop)
+        bot_logs(self)
 
     def net(self, *outcomes):
         n = FakeNet(*outcomes)

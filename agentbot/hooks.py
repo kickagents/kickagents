@@ -9,12 +9,14 @@ of projects, agents) are answered by `allows`, which asks Pro when it is present
 
 from __future__ import annotations
 
-import sys
+import logging
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from .agent import Runner
+
+logger = logging.getLogger(__name__)
 
 # fn(app, chat_id, st, arg): a Pro command
 CommandFn = Callable[[Any, int, Any, str], Any]
@@ -66,8 +68,8 @@ class Hooks:
         for fn in self.handlers.get(event, ()):
             try:
                 handled = bool(fn(*args)) or handled
-            except Exception as e:  # noqa: BLE001
-                print(f"[warn] pro hook {event}: {e}", file=sys.stderr)
+            except Exception as e:
+                logger.warning("pro hook %s: %s", event, e, exc_info=True)
         return handled
 
     def allows(self, feature: str, n: int) -> bool:
@@ -76,8 +78,8 @@ class Hooks:
         if self.allows_fn is not None:
             try:
                 return bool(self.allows_fn(feature, n))
-            except Exception as e:  # noqa: BLE001 - a Pro bug must not lock the user out
-                print(f"[warn] pro allows({feature}, {n}): {e}", file=sys.stderr)
+            except Exception as e:
+                logger.warning("pro allows(%s, %s): %s", feature, n, e, exc_info=True)
         return n <= FREE_LIMITS.get(feature, 0)
 
 
@@ -97,8 +99,8 @@ def load_pro(app: Any, importer: Callable[[], Any] | None = None) -> ModuleType 
         if pro.activate(app, app.hooks):
             app.hooks.edition = "pro"
             return pro
-    except Exception as e:  # noqa: BLE001 - never fail startup over Pro
-        print(f"[warn] Pro failed to activate, running the free edition: {e}",
-              file=sys.stderr)
+    except Exception as e:
+        logger.warning("Pro failed to activate, running the free edition: %s", e,
+                       exc_info=True)
     app.hooks.__init__()                          # drop anything half-registered
     return None

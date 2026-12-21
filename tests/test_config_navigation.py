@@ -6,6 +6,8 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from logcapture import bot_logs
+
 from agentbot import navigation
 from agentbot.config import Config, Project
 
@@ -178,6 +180,9 @@ class ProjectBoundaryTests(unittest.TestCase):
 
 class SafeDefaultTests(unittest.TestCase):
     """No project list means no access: free navigation is an explicit opt-in."""
+
+    def setUp(self):
+        bot_logs(self)
 
     def test_no_projects_starts_in_setup_mode_with_nothing_allowed(self):
         env = {"TG_BOT_TOKEN": "token", "TG_ALLOWED_USER_IDS": "1"}

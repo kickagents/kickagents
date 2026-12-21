@@ -9,10 +9,13 @@ path itself, so the buttons survive restarts and a changed list is detected.
 """
 
 import dataclasses
+import logging
 import os
 import zlib
 
 from . import envfile, navigation, wizard
+
+logger = logging.getLogger(__name__)
 
 PREFIX = "h:"
 MAX_CALLBACK_BYTES = 64
@@ -186,7 +189,7 @@ def set_free_navigation(app, on):
                                     "TG_AGENT_RESTRICT_TO_PROJECT": None})
             saved = True
         except OSError as e:
-            print(f"[warn] free navigation: cannot write {path}: {e}", flush=True)
+            logger.warning("free navigation: cannot write %s: %s", path, e)
     app.cfg = dataclasses.replace(app.cfg, restrict_to_project=not on)
     for chat_id, st in app.store.items():
         if not on and not navigation.is_allowed_path(app.cfg, st.cwd):
@@ -239,7 +242,7 @@ def set_permissions(app, allow_all):
             envfile.set_vars(path, values)
             saved = True
         except OSError as e:
-            print(f"[warn] permissions: cannot write {path}: {e}", flush=True)
+            logger.warning("permissions: cannot write %s: %s", path, e)
     app.cfg = dataclasses.replace(app.cfg, approvals=not allow_all, permission_mode=mode)
     if not allow_all and hasattr(app, "start_approvals"):
         app.start_approvals()            # started in "allow everything": no broker yet

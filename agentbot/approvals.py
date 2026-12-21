@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import atexit
 import json
+import logging
 import os
 import re
 import secrets
@@ -28,6 +29,8 @@ import threading
 import time
 
 from . import helpers, oscompat
+
+logger = logging.getLogger(__name__)
 
 BROKER = None                     # the app's broker (set by App.run); None in unit tests
 REMIND_AFTER_SEC = 120
@@ -347,7 +350,7 @@ class ApprovalBroker:
                                          msg.get("input") or {})
                 conn.sendall((json.dumps({"allow": allow, "message": reason}) + "\n").encode())
             except (OSError, ValueError) as e:
-                print(f"[warn] approvals: {e}", file=sys.stderr)
+                logger.warning("approvals: %s", e)
 
     # -- the decision --
     def ask(self, key, tool, tool_input):
@@ -412,8 +415,8 @@ class ApprovalBroker:
             card.waiting = "waiting for your approval" if waiting else ""
             try:
                 card.update(force=True)
-            except Exception as e:  # noqa: BLE001 - a card glitch must not block a decision
-                print(f"[warn] approvals card: {e}", file=sys.stderr)
+            except Exception as e:
+                logger.warning("approvals card: %s", e, exc_info=True)
 
     def _resolve(self, req, allow, reason, card_text):
         with self.lock:

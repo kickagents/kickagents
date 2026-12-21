@@ -55,8 +55,15 @@ class RedactTests(unittest.TestCase):
         self.assertIn("postgres://app:", out)
         self.assertIn("@db:5432/x", out)
 
+    def test_bot_token_inside_a_bot_api_url(self):
+        token = "123456789:AA" + "h" * 33
+        out = R(f"<urlopen error> https://api.telegram.org/bot{token}/getMe")
+        self.assertNotIn(token, out)
+        self.assertIn("/bot1234[hidden]/getMe", out)
+
     def test_ordinary_text_untouched(self):
         for text in [
+            "build 12345678901234:AA" + "h" * 33,          # a longer number is not a bot id
             "max_tokens: 4096", "context 12,345 tokens", "Edited src/auth/token_store.py",
             "the password field is required", "def get_token(self):", "https://example.com/a:b",
             "<b>token</b>: none", "",

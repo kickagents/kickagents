@@ -11,16 +11,18 @@ The closed Pro package subclasses it to detach instead (see the override points)
 
 import collections
 import json
+import logging
 import os
 import secrets
 import subprocess
-import sys
 import threading
 import time
 
 from . import approvals, config, navigation, oscompat, outputs, progress, secretfiles, secretsend
 from .backends import Sink, is_auth_error, is_limit_answer, is_limit_text
 from .telegram import send_quiet
+
+logger = logging.getLogger(__name__)
 
 IDLE_WARN_SEC = 120        # first heartbeat after this much silence (then backs off)
 HELD_TEXT_SEC = 3          # card mode: the agent spoke, then went quiet: show its words
@@ -87,8 +89,8 @@ def _send_new_files(tg, cfg, chat_id, cwd, before, touched, since, requested=(),
     try:
         files += [p for p in outputs.new_files(cwd, before, touched, since, exclude, existed)
                   if p not in files]
-    except Exception as e:  # noqa: BLE001 - never fail a turn over this
-        print(f"[warn] new-file scan: {e}", file=sys.stderr)
+    except Exception as e:
+        logger.warning("new-file scan: %s", e, exc_info=True)
     if not files:
         return
 
@@ -205,8 +207,8 @@ class Runner:
         if callable(note):
             try:
                 note(**fields)
-            except Exception as e:  # noqa: BLE001 - never fail a run over this
-                print(f"[warn] run journal: {e}", file=sys.stderr)
+            except Exception as e:
+                logger.warning("run journal: %s", e, exc_info=True)
 
     # -- override points (free edition behaviour) --
     def wait_background(self):
@@ -595,8 +597,8 @@ class Runner:
                 quiet_answer = True              # sent silently while the agent thought
             try:
                 foot = self.footer_lines()
-            except Exception as e:  # noqa: BLE001 - a footer must never turn an answer into an error
-                print(f"[warn] footer: {e}", file=sys.stderr)
+            except Exception as e:
+                logger.warning("footer: %s", e, exc_info=True)
                 foot = None
             if foot:
                 if quiet_answer:                 # one sound when the turn is over

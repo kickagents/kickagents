@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
-import sys
 import time
 import urllib.error
 import urllib.parse
@@ -15,6 +15,8 @@ from . import redact, render
 
 if TYPE_CHECKING:
     from .config import Config
+
+logger = logging.getLogger(__name__)
 
 Markup = dict[str, Any]          # an inline or reply keyboard, as the Bot API takes it
 
@@ -50,12 +52,12 @@ class Telegram:
                 body = e.read().decode("utf-8", "replace")
             except Exception:  # noqa: BLE001
                 body = ""
-            print(f"[warn] getFile: {e} {body[:200]}", file=sys.stderr)
+            logger.warning("getFile: %s %s", e, body[:200])
             if "too big" in body.lower():
                 raise FileTooBig() from None
             return None
         except Exception as e:  # noqa: BLE001
-            print(f"[warn] getFile: {e}", file=sys.stderr)
+            logger.warning("getFile: %s", e)
             return None
 
     def download(self, file_id: str, dest: str) -> bool:
@@ -71,7 +73,7 @@ class Telegram:
                 f.write(data)
             return True
         except Exception as e:  # noqa: BLE001
-            print(f"[warn] download: {e}", file=sys.stderr)
+            logger.warning("download: %s", e)
             return False
 
     def _safe(self, text: Any) -> Any:
@@ -120,7 +122,7 @@ class Telegram:
                 return True
             except urllib.error.HTTPError as e:
                 if e.code == 400:                      # bad markup -> caller falls back
-                    print(f"[warn] sendMessage 400 ({parse_mode})", file=sys.stderr)
+                    logger.warning("sendMessage 400 (%s)", parse_mode)
                     return False
                 wait = 1.5 * (attempt + 1)
                 if e.code == 429:                      # respect Telegram's retry_after
@@ -131,13 +133,13 @@ class Telegram:
                 if attempt < retries - 1:
                     time.sleep(min(float(wait), 30))
                     continue
-                print(f"[warn] sendMessage HTTP {e.code}: giving up", file=sys.stderr)
+                logger.warning("sendMessage HTTP %s: giving up", e.code)
                 return False
             except Exception as e:  # noqa: BLE001  (network blip etc.)
                 if attempt < retries - 1:
                     time.sleep(1.5 * (attempt + 1))
                     continue
-                print(f"[warn] sendMessage failed: {e}", file=sys.stderr)
+                logger.warning("sendMessage failed: %s", e)
                 return False
         return False
 
@@ -155,8 +157,8 @@ class Telegram:
         for transform in self.text_transforms:     # Pro: tables as cards, pretty JSON
             try:
                 text = transform(text)
-            except Exception as e:  # noqa: BLE001 - never lose a message over formatting
-                print(f"[warn] text transform: {e}", file=sys.stderr)
+            except Exception as e:
+                logger.warning("text transform: %s", e, exc_info=True)
         used = False
         for chunk in render.split_md(text):
             html = render.md_to_html(chunk)
@@ -180,7 +182,7 @@ class Telegram:
         except Exception as e:  # noqa: BLE001
             if html and getattr(e, "code", None) == 400:
                 return self.send_markup(chat_id, render.strip_tags(text), markup)
-            print(f"[warn] sendMessage(markup): {e}", file=sys.stderr)
+            logger.warning("sendMessage(markup): %s", e)
             self.send(chat_id, render.strip_tags(text) if html else text)
 
     def send_keyboard(self, chat_id: int, text: str, markup: Markup) -> bool:
@@ -191,7 +193,7 @@ class Telegram:
                                       "reply_markup": json.dumps(markup)}, timeout=30)
             return True
         except Exception as e:  # noqa: BLE001 - buttons are a convenience, never a blocker
-            print(f"[warn] quick buttons: {e}", file=sys.stderr)
+            logger.warning("quick buttons: %s", e)
             return False
 
     def send_document(self, chat_id: int, path: str, caption: str = "") -> bool:
@@ -230,7 +232,7 @@ class Telegram:
             with urllib.request.urlopen(req, timeout=90) as r:
                 return bool(json.load(r).get("ok"))
         except Exception as e:  # noqa: BLE001
-            print(f"[warn] sendDocument: {e}", file=sys.stderr)
+            logger.warning("sendDocument: %s", e)
             return False
 
     def edit_message(self, chat_id: int, message_id: int | None, text: str,
@@ -253,7 +255,7 @@ class Telegram:
             if html and getattr(e, "code", None) == 400:
                 return self.edit_message(chat_id, message_id, render.strip_tags(text), markup)
             self._note_retry_after(e)
-            print(f"[warn] editMessageText: {e}", file=sys.stderr)
+            logger.warning("editMessageText: %s", e)
             return False
 
     def delete_message(self, chat_id: int, message_id: int | None) -> bool:
@@ -265,7 +267,7 @@ class Telegram:
             self.call("deleteMessage", {"chat_id": chat_id, "message_id": message_id}, timeout=15)
             return True
         except Exception as e:  # noqa: BLE001
-            print(f"[warn] deleteMessage: {e}", file=sys.stderr)
+            logger.warning("deleteMessage: %s", e)
             return False
 
     def send_card(self, chat_id: int, text: str, markup: Markup | None = None, html: bool = False,
@@ -288,7 +290,7 @@ class Telegram:
             if html and getattr(e, "code", None) == 400:
                 return self.send_card(chat_id, render.strip_tags(text), markup, silent=silent)
             self._note_retry_after(e)
-            print(f"[warn] sendMessage(card): {e}", file=sys.stderr)
+            logger.warning("sendMessage(card): %s", e)
             return None
 
     def _note_retry_after(self, err: Any) -> None:
@@ -314,7 +316,7 @@ class Telegram:
         try:
             self.call("answerCallbackQuery", params, timeout=15)
         except Exception as e:  # noqa: BLE001
-            print(f"[warn] answerCallbackQuery: {e}", file=sys.stderr)
+            logger.warning("answerCallbackQuery: %s", e)
 
     def set_menu(self, chat_id: int, commands: list[dict[str, str]]) -> None:
         """The '/' command menu of one chat."""
@@ -324,7 +326,7 @@ class Telegram:
                 "scope": json.dumps({"type": "chat", "chat_id": chat_id}),
             }, timeout=30)
         except Exception as e:  # noqa: BLE001
-            print(f"[warn] setMyCommands: {e}", file=sys.stderr)
+            logger.warning("setMyCommands: %s", e)
 
     def get_updates(self, offset: int | None, timeout: int = 50) -> Any:
         """Long-poll for messages and button taps."""

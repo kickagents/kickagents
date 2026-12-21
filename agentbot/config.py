@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from collections.abc import Iterable, MutableMapping
 from dataclasses import dataclass, field
 
 from . import envfile
+
+logger = logging.getLogger(__name__)
 
 
 def _env(name: str, default: str = "") -> str:
@@ -258,10 +261,10 @@ def _free_navigation(projects: tuple[Project, ...]) -> bool:
     free = _env_bool("TG_AGENT_FREE_NAVIGATION", False) or \
         not _env_bool("TG_AGENT_RESTRICT_TO_PROJECT", True)
     if not projects and not free:
-        print("[info] No projects configured yet: the bot runs nothing until you pick "
-              "projects in Telegram (/setup) or set TG_AGENT_PROJECTS.", flush=True)
+        logger.info("No projects configured yet: the bot runs nothing until you pick "
+                    "projects in Telegram (/setup) or set TG_AGENT_PROJECTS.")
     if free:
-        print(f"[warn] {FREE_NAVIGATION_WARNING}", file=sys.stderr, flush=True)
+        logger.warning(FREE_NAVIGATION_WARNING)
     return free
 
 

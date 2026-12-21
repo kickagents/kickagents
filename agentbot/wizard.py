@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import dataclasses
 import hmac
+import logging
 import os
 import re
 import shutil
@@ -32,6 +33,8 @@ import sys
 
 from . import envfile, hooks, keyboard, oscompat
 from .config import Project
+
+logger = logging.getLogger(__name__)
 
 STORE_BOT = "kickagents_bot"     # official store bot: trials, purchases, your license key
 
@@ -163,7 +166,7 @@ class Wizard:
             envfile.set_vars(path, values)
             return True
         except OSError as e:
-            print(f"[warn] setup: cannot write {path}: {e}", flush=True)
+            logger.warning("setup: cannot write %s: %s", path, e)
             return False
 
     # -- 1. pairing --

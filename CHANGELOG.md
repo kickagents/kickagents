@@ -10,6 +10,12 @@ All notable changes to the open core are listed here. Versions follow
   headers, fenced code with a language tag, short lines and paragraphs. The code-review
   persona it carried (severity emoji legend, a Java example) is gone.
   `TG_AGENT_CLAUDE_TG_STYLE` still replaces it, and an empty value still turns it off.
+- Diagnostics use Python's `logging` (`logging.getLogger(__name__)` in every module, set
+  up once in `app.main()`). The output keeps its shape for launchd, systemd and
+  `bin/supervise.py` logs: `[info] ...` on stdout, `[warn] ...` / `[error] ...` on stderr.
+  A failing update or request is now logged with its traceback (`logger.exception`), and
+  every log line is masked like outgoing messages. Secret masking also catches a bot token
+  inside a Bot API URL (`/bot<token>/`). The unit tests no longer print bot warnings.
 - Public-repo hygiene: no links to private folders or repositories, no personal names in
   test data, English only; a test (`tests/test_public_hygiene.py`) keeps it that way.
 - `pip install` now gives a working bot. The helper programs the bot starts (the approvals

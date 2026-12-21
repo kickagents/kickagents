@@ -783,7 +783,8 @@ class AppRunLoopTests(Case):
         with mock.patch.object(app.time, "sleep", sleeps.append), \
                 mock.patch.object(sys, "stdout", io.StringIO()), \
                 mock.patch.object(approvals, "BROKER", None), \
-                mock.patch.object(b.cfg, "approvals", False, create=True):
+                mock.patch.object(b.cfg, "approvals", False, create=True), \
+                self.assertLogs("agentbot.app", "ERROR") as logged:
             with self.assertRaises(Stop):
                 b.run()
         self.assertEqual(handled, ["boom", "hi", "cbq:x"])
@@ -791,7 +792,9 @@ class AppRunLoopTests(Case):
         self.assertEqual(sleeps, [3, 3])
         self.assertIn("The bot restarted while your request was running (“build the thing”)",
                       self.texts(b)[0])
-        self.assertIn("[error] update: handler bug", sys.stderr.getvalue())
+        # the failing update is logged with its traceback, the loop goes on
+        self.assertIn("update 5 failed", logged.output[0])
+        self.assertIn("RuntimeError: handler bug", logged.output[0])
 
 
 class RestartNoticeTests(Case):

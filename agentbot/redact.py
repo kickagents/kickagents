@@ -22,7 +22,8 @@ _TOKEN_PATTERNS = [
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),                          # AWS access key id
     re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{10,}"),              # Slack
     re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b"),                    # Google API key
-    re.compile(r"\b\d{8,10}:AA[A-Za-z0-9_\-]{33}\b"),             # Telegram bot token
+    # Telegram bot token, also inside a Bot API URL (`/bot<token>/`, as in an error text)
+    re.compile(r"(?<![0-9])\d{8,10}:AA[A-Za-z0-9_\-]{33}\b"),
     re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),  # JWT
 ]
 
