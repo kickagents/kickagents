@@ -1,4 +1,4 @@
-"""bin/acp_bridge.py: Cursor over ACP with live permission prompts. The fake agent
+"""agentbot/helpers/acp_bridge.py: Cursor over ACP with live permission prompts. The fake agent
 (tests/integration/fake_agent.py in `acp` mode) plays `cursor-agent acp`; a tiny Unix socket
 server plays the bot's approvals broker. The bridge output is fed to the real Cursor adapter."""
 
@@ -18,7 +18,7 @@ from agentbot.backends.base import is_auth_error  # noqa: E402
 from agentbot.config import Config  # noqa: E402
 from agentbot.state import ChatState  # noqa: E402
 
-BRIDGE = os.path.join(ROOT, "bin", "acp_bridge.py")
+BRIDGE = os.path.join(ROOT, "agentbot", "helpers", "acp_bridge.py")
 FAKE = os.path.join(ROOT, "tests", "integration", "fake_agent.py")
 # a short path for AF_UNIX socket names (Windows uses TCP, any temp folder works)
 SHORT_TMP = None if os.name == "nt" else "/tmp"
@@ -314,8 +314,7 @@ class ModelNameTests(unittest.TestCase):
            "glm-5p3[reasoning=high]", "glm-5p3-flash[reasoning=high]", "default[]"]
 
     def match(self, wanted):
-        sys.path.insert(0, os.path.join(ROOT, "bin"))
-        import acp_bridge
+        from agentbot.helpers import acp_bridge
         return acp_bridge.match_model(wanted, [{"modelId": m} for m in self.ACP])
 
     def test_effort_speed_and_thinking_words_map_to_the_family(self):
@@ -332,8 +331,7 @@ class ModelNameTests(unittest.TestCase):
         self.assertEqual(self.match("gpt-9-sol-high"), "")
 
     def test_status_reads_effort_and_speed_from_the_acp_id(self):
-        sys.path.insert(0, os.path.join(ROOT, "bin"))
-        import acp_bridge
+        from agentbot.helpers import acp_bridge
         self.assertEqual(acp_bridge.model_status(self.ACP[0]),
                          {"model": "grok-4.7", "effort": "high", "fast": True})
         self.assertEqual(acp_bridge.model_status("default[]"), {"model": "auto"})

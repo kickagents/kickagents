@@ -1,18 +1,23 @@
-"""Run the bot: `python3 -m agentbot` from the repo root, or `bin/bot.py`."""
+"""Run the bot: `python3 -m agentbot` from the repo root, `bin/bot.py`, or the
+`kickagents-bot` command of a `pip install`."""
 
 import os
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# Pro (optional): KICKAGENTS_PRO_PATH, or a `pro/` folder next to the core.
-PRO = os.environ.get("KICKAGENTS_PRO_PATH") or os.path.join(ROOT, "pro")
-if os.path.isdir(PRO):
-    sys.path.append(PRO)                      # after the stdlib: Pro can never shadow it
+from agentbot import config
 
-from agentbot.app import main  # noqa: E402
+
+def _add_pro_path():
+    """Pro (optional): KICKAGENTS_PRO_PATH, or `pro/` in the app folder (config.app_dir)."""
+    pro = config.pro_path()
+    if os.path.isdir(pro) and pro not in sys.path:
+        sys.path.append(pro)                  # after the stdlib: Pro can never shadow it
 
 
 def run():
+    config.load_app_env()                     # pip install: ~/.kickagents/secrets.env
+    _add_pro_path()
+    from agentbot.app import main
     try:
         main()
     except KeyboardInterrupt:

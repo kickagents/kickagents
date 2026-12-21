@@ -1,7 +1,12 @@
-# Project metadata and tool settings. kickagents runs from the source tarball (see README):
-# there are no dependencies to install. `python3 -m agentbot` is the same as `bin/bot.py`.
+# Project metadata and tool settings. kickagents has no runtime dependencies.
+#
+# The supported install is the release tarball or `kickagents setup` (install.sh / install.ps1:
+# background service, pairing, logs). `pip install .` also works: it installs the `agentbot`
+# package with its helper programs and the `kickagents-bot` command, which runs the bot in
+# the foreground and keeps its settings in ~/.kickagents (secrets.env, pro/), never in
+# site-packages. `python3 -m agentbot` from the repo root is the same as `bin/bot.py`.
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,17 +14,63 @@ name = "kickagents"
 dynamic = ["version"]
 description = "Drive Claude Code, Codex and Cursor from your own Telegram bot, on your own machine."
 readme = "README.md"
-license = { text = "FSL-1.1-MIT" }
+license = "FSL-1.1-MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Aliaksei Kisel" }]
 requires-python = ">=3.9"
 dependencies = []
+keywords = ["telegram", "bot", "claude-code", "codex", "cursor", "ai-agents", "cli"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Communications :: Chat",
+    "Topic :: Software Development",
+]
+
+[project.scripts]
+kickagents-bot = "agentbot.__main__:run"
 
 [project.urls]
 Homepage = "https://kickagents.com"
 Source = "https://github.com/kickagents/kickagents"
+Issues = "https://github.com/kickagents/kickagents/issues"
+Changelog = "https://github.com/kickagents/kickagents/blob/main/CHANGELOG.md"
+Security = "https://github.com/kickagents/kickagents/blob/main/SECURITY.md"
 
-[tool.setuptools]
-packages = ["agentbot", "agentbot.backends"]
+[tool.setuptools.packages.find]
+include = ["agentbot*"]
+
+[tool.setuptools.package-data]
+agentbot = ["py.typed"]
 
 [tool.setuptools.dynamic]
 version = { attr = "agentbot.__version__" }
+
+# Dev-only: coverage.py measures the suite (the bot itself has no dependencies).
+#   python3 -m venv ../.venv-dev && ../.venv-dev/bin/pip install "coverage[toml]"
+#   ../.venv-dev/bin/coverage run -m unittest discover -s tests && ../.venv-dev/bin/coverage combine && ../.venv-dev/bin/coverage report
+# Child processes (the bot in integration tests, the MCP server, the fake agents) are
+# measured too (patch = subprocess).
+[tool.coverage.run]
+branch = true
+parallel = true
+patch = ["subprocess"]
+sigterm = true
+source = ["agentbot", "bin"]
+omit = ["tests/*"]
+
+[tool.coverage.report]
+show_missing = false
+skip_empty = true
+precision = 1

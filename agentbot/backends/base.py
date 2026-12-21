@@ -195,7 +195,7 @@ def _split_model_effort(model):
 
 
 def bridge_stdin_argv(argv, prompt):
-    """bin/acp_bridge.py and bin/codex_bridge.py: `--prompt TEXT` -> `--prompt-stdin`."""
+    """helpers/acp_bridge.py and helpers/codex_bridge.py: `--prompt TEXT` -> `--prompt-stdin`."""
     end = argv.index("--") if "--" in argv else len(argv)
     for i in range(end - 1):
         if argv[i] == "--prompt" and argv[i + 1] == prompt:

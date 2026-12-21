@@ -117,7 +117,7 @@ class StdinArgvTests(unittest.TestCase):
 
     def test_bridge_parse_reads_utf8_stdin(self):
         for name in ("acp_bridge", "codex_bridge"):
-            mod = _load(name + "_t", "bin/" + name + ".py")
+            mod = _load(name + "_t", "agentbot/helpers/" + name + ".py")
             text = "line one\nline two: café ✓"
             fake = mock.Mock(buffer=io.BytesIO(text.encode("utf-8")))
             with mock.patch.object(mod.sys, "stdin", fake):

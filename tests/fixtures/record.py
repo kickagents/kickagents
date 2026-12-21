@@ -124,7 +124,7 @@ def run(agent, name, flags, prompt):
     if name == "permission":
         sock_path = os.path.join(project, "a.sock")
         sock, _seen = allow_all_socket(sock_path)
-        server = os.path.join(ROOT, "bin", "approval_mcp.py")
+        server = os.path.join(ROOT, "agentbot", "helpers", "approval_mcp.py")
         cfg = {"mcpServers": {"kickagents": {"command": sys.executable, "args": [server], "env": {
             "KICKAGENTS_APPROVAL_SOCKET": sock_path, "KICKAGENTS_APPROVAL_KEY": "rec"}}}}
         argv += ["--mcp-config", json.dumps(cfg), "--permission-prompt-tool",

@@ -7,12 +7,11 @@ import re
 import subprocess
 import sys
 
-from .. import oscompat, render
+from .. import helpers, oscompat, render
 from .base import Backend, _cmd_block, _note_paths, _emit_tool, _short_input, is_auth_error, _usage_input_tokens, _window_from_name, _split_model_effort, bridge_stdin_argv
 
 
-BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
-    __file__)))), "bin", "acp_bridge.py")
+BRIDGE = helpers.path("acp_bridge")
 
 
 def _turn_tokens_line(used, window):
@@ -52,7 +51,7 @@ class CursorBackend(Backend):
     @staticmethod
     def restore_file(cfg):
         """Where the ACP bridge remembers the owner's Cursor default model while the bot's
-        choice replaces it (see bin/acp_bridge.py); '' when the bot has no folder of its own."""
+        choice replaces it (see helpers/acp_bridge.py); '' when the bot has no folder of its own."""
         base = getattr(cfg, "log_path", "") or getattr(cfg, "secrets_path", "")
         if not base:
             return ""

@@ -1,6 +1,6 @@
 """Approve or deny an agent's tool call from Telegram.
 
-Claude Code asks through `bin/approval_mcp.py` (its `--permission-prompt-tool`), which
+Claude Code asks through `helpers/approval_mcp.py` (its `--permission-prompt-tool`), which
 connects to the broker's Unix socket with the run's random key. The broker sends the owner
 a card ("🔐 Claude wants to run: ...") with Allow / Deny / Always buttons, marks the progress
 card as waiting, reminds once, and denies on timeout. "Always" stores a rule for this chat
@@ -27,7 +27,7 @@ import tempfile
 import threading
 import time
 
-from . import oscompat
+from . import helpers, oscompat
 
 BROKER = None                     # the app's broker (set by App.run); None in unit tests
 REMIND_AFTER_SEC = 120
@@ -314,8 +314,7 @@ class ApprovalBroker:
 
     def claude_argv(self, key):
         """Extra `claude` arguments that route permission prompts to this broker."""
-        server = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                              "bin", "approval_mcp.py")
+        server = helpers.path("approval_mcp")
         config = {"mcpServers": {"kickagents": {"command": sys.executable, "args": [server],
                                                 "env": self.env(key)}}}
         return ["--mcp-config", json.dumps(config),

@@ -1,4 +1,4 @@
-"""Approve/Deny broker (agentbot/approvals.py) and the MCP server (bin/approval_mcp.py)."""
+"""Approve/Deny broker (agentbot/approvals.py) and the MCP server (agentbot/helpers/approval_mcp.py)."""
 
 import json
 import os
@@ -13,7 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from agentbot import approvals  # noqa: E402
 
-MCP = os.path.join(ROOT, "bin", "approval_mcp.py")
+MCP = os.path.join(ROOT, "agentbot", "helpers", "approval_mcp.py")
 
 
 class FakeTG:

@@ -4,6 +4,8 @@ import os
 import sys
 from dataclasses import dataclass, field
 
+from . import envfile
+
 
 def _env(name, default=""):
     return os.environ.get(name, default)
@@ -16,7 +18,44 @@ def _env_any(names, default=""):
     return default
 
 
+# The folder that holds the `agentbot` package: the source checkout or release tarball, or
+# site-packages after `pip install`.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def is_checkout(root=ROOT):
+    """True when the bot runs from a copy of the repository or the release tarball (what
+    install.sh, start.sh and the Windows scripts use), False for a `pip install`."""
+    return os.path.isfile(os.path.join(root, "bin", "bot.py"))
+
+
+def app_dir(root=ROOT):
+    """Where the bot keeps its own files (secrets.env, the Pro package): the folder of the
+    code for a checkout, as always; ~/.kickagents for a `pip install`, never site-packages."""
+    return root if is_checkout(root) else os.path.expanduser("~/.kickagents")
+
+
+def pro_path(environ=None):
+    """Where the optional Pro package lives: KICKAGENTS_PRO_PATH, or `pro/` in app_dir()."""
+    environ = os.environ if environ is None else environ
+    return os.path.expanduser(environ.get("KICKAGENTS_PRO_PATH") or os.path.join(app_dir(), "pro"))
+
+
+def load_app_env(environ=None, root=ROOT):
+    """`pip install` only: read app_dir()/secrets.env into the environment (a value already
+    set in the environment wins). A checkout does nothing here: start.sh, launchd, systemd
+    and bin/supervise.py load secrets.env themselves. Returns the names it set."""
+    environ = os.environ if environ is None else environ
+    if is_checkout(root):
+        return []
+    path = environ.get("TG_AGENT_SECRETS_FILE") or os.path.join(app_dir(root), "secrets.env")
+    added = []
+    for name, value in envfile.read(path).items():
+        if name not in environ:
+            environ[name] = value
+            added.append(name)
+    environ.setdefault("TG_AGENT_SECRETS_FILE", path)
+    return added
 
 
 def default_cursor_bin(environ=None):
@@ -48,7 +87,9 @@ def scrub_secret_env(environ=None):
     environ = os.environ if environ is None else environ
     for name in SECRET_ENV:
         environ.pop(name, None)
-DEFAULT_SECRETS = os.path.join(ROOT, "secrets.env")
+
+
+DEFAULT_SECRETS = os.path.join(app_dir(), "secrets.env")
 
 # Like VS Code: folders that start with a dot (.github, .claude) are shown, only clutter is
 # left out. TG_AGENT_HIDE replaces the list (names or patterns like ".*"; empty shows all).
@@ -158,7 +199,7 @@ class Config:
             license_server=(os.environ["KICKAGENTS_LICENSE_SERVER"].strip()
                             if "KICKAGENTS_LICENSE_SERVER" in os.environ
                             else "https://license.kickagents.com"),
-            pro_dir=os.path.expanduser(_env("KICKAGENTS_PRO_PATH") or os.path.join(ROOT, "pro")),
+            pro_dir=pro_path(),
             license_file=os.path.expanduser(_env("KICKAGENTS_LICENSE_FILE")
                                             or "~/.kickagents/license.key"),
             secrets_path=os.path.expanduser(_env("TG_AGENT_SECRETS_FILE") or DEFAULT_SECRETS),

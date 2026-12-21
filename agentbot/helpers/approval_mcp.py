@@ -16,7 +16,8 @@ import json
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# started by file path (sys.executable + this file): make the `agentbot` package importable
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from agentbot import oscompat  # noqa: E402
 
 PROTOCOL_FALLBACK = "2025-06-18"

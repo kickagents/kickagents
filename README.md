@@ -250,6 +250,13 @@ the login task; files and settings stay). The scheduled task `kickagents` runs
 `bin/supervise.py` at every login (and checks every 5 minutes): it restarts the bot after a
 crash, keeps its logs in `logs\`, and after `stop` leaves it stopped until `start`.
 
+**With pip (advanced).** `pip install .` from a checkout (or the release tarball) installs
+the `agentbot` package and a `kickagents-bot` command that runs the bot in the foreground.
+It keeps its settings in `~/.kickagents/secrets.env` (a variable already set in the
+environment wins) and the Pro package in `~/.kickagents/pro`, never in site-packages. The
+installer, the background service, the pairing code and the macOS app need the full
+folder: use the steps above for those.
+
 **macOS menu bar indicator.** When `swift` is available, `start.sh` also starts a small
 status-bar icon that shows the bot is running (`Hide Icon`, `Quit kickagents`). It runs no
 commands. Disable it with `TG_AGENT_MENU_BAR="0"`.

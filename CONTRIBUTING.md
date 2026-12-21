@@ -27,6 +27,7 @@ not even behind a flag.
 | `agentbot/navigation.py` | Project allowlist and folder navigation |
 | `agentbot/wizard.py` | Pairing the owner and the setup flow in Telegram |
 | `agentbot/hooks.py`, `agentbot/pro_api.py` | How the closed Pro package plugs in, and the only core names it may use |
+| `agentbot/helpers/` | Programs the bot starts: the approvals MCP server, the Cursor (ACP) and Codex (app-server) bridges |
 | `bin/bot.py`, `install.sh`, `start.sh` | Entry point, installer, start/stop (macOS launchd) |
 | `tests/`, `tests/integration/` | Unit tests; the real bot against a fake Bot API and fake agent CLIs |
 

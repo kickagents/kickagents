@@ -5,7 +5,7 @@
 the allowlist and the owner can only allow it afterwards, in a new run. `cursor-agent acp`
 (Agent Client Protocol, JSON-RPC over stdio) sends `session/request_permission` instead and
 waits. This bridge speaks ACP to the agent, forwards each permission request to the bot over
-the approvals Unix socket (the same protocol as bin/approval_mcp.py) and prints the session
+the approvals Unix socket (the same protocol as approval_mcp.py) and prints the session
 as Cursor `stream-json` lines, so the bot's Cursor adapter reads it unchanged.
 
 Usage:
@@ -32,7 +32,8 @@ import subprocess
 import sys
 import threading
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# started by file path (sys.executable + this file): make the `agentbot` package importable
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from agentbot import oscompat  # noqa: E402
 
 PROTOCOL_VERSION = 1

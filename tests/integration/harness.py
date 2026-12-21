@@ -81,7 +81,7 @@ class BotProcess:
             self.env.update({"USERPROFILE": self.home, "PYTHONUTF8": "1",
                              "APPDATA": os.path.join(self.home, "AppData", "Roaming"),
                              "LOCALAPPDATA": os.path.join(self.home, "AppData", "Local")})
-        # coverage.py measures child processes through its env vars (dev-only, see .coveragerc)
+        # coverage.py measures child processes through its env vars (dev-only, see [tool.coverage] in pyproject.toml)
         self.env.update({k: v for k, v in os.environ.items() if k.startswith("COVERAGE_")})
         if agent_bins:
             # real CLIs need the user's login (Keychain looks up USER/LOGNAME etc.): inherit

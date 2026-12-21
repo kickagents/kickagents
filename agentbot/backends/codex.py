@@ -8,11 +8,11 @@ import sys
 import time
 from datetime import datetime
 
-from .. import oscompat
+from .. import helpers, oscompat
 from .base import Backend, _cmd_block, _note_paths, is_auth_error, _context_line, bridge_stdin_argv
 
-BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
-    __file__)))), "bin", "codex_bridge.py")
+BRIDGE = helpers.path("codex_bridge")
+
 
 class CodexBackend(Backend):
     name = "codex"
@@ -38,7 +38,7 @@ class CodexBackend(Backend):
 
     @staticmethod
     def live_approvals(cfg):
-        """Ask the owner while Codex runs (bin/codex_bridge.py over `codex app-server`).
+        """Ask the owner while Codex runs (helpers/codex_bridge.py over `codex app-server`).
         The bridge always starts the thread with sandbox `workspace-write` and approval
         policy `on-request`, so the OS sandbox stays on with TG_AGENT_SANDBOX=1 too; only
         what must leave the sandbox is asked about. App-server threads are normal Codex

@@ -6,6 +6,15 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+- `pip install` now gives a working bot. The helper programs the bot starts (the approvals
+  MCP server and the Cursor and Codex bridges) moved from `bin/` into the package
+  (`agentbot/helpers/`), so an installed copy finds them. A `pip install` adds the
+  `kickagents-bot` command and keeps settings in `~/.kickagents` (`secrets.env`, `pro/`)
+  instead of site-packages; a checkout or release tarball keeps them next to the code, as
+  before. `pyproject.toml` uses the PEP 639 license fields (`license = "FSL-1.1-MIT"`,
+  `license-files`), lists classifiers and project links, and holds the coverage settings
+  (`.coveragerc` is gone). CI builds the wheel and starts it.
+
 ## [0.2.0] - 2026-12-20
 
 - The minimum Python is now 3.9 (it was 3.8): the installers, the diag output and
