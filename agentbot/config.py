@@ -48,12 +48,17 @@ def pro_path(environ: MutableMapping[str, str] | None = None) -> str:
 
 
 def load_app_env(environ: MutableMapping[str, str] | None = None, root: str = ROOT) -> list[str]:
-    """`pip install` only: read app_dir()/secrets.env into the environment (a value already
-    set in the environment wins). A checkout does nothing here: start.sh, launchd, systemd
-    and bin/supervise.py load secrets.env themselves. Returns the names it set."""
+    """`pip install` only: create app_dir() (0700) and read its secrets.env into the
+    environment (a value already set in the environment wins). A checkout does nothing
+    here: start.sh, launchd, systemd and bin/supervise.py load secrets.env themselves.
+    Returns the names it set."""
     environ = os.environ if environ is None else environ
     if is_checkout(root):
         return []
+    try:                                      # the setup wizard saves settings here
+        os.makedirs(app_dir(root), mode=0o700, exist_ok=True)
+    except OSError as e:
+        logger.warning("cannot create %s: %s", app_dir(root), e)
     path = environ.get("TG_AGENT_SECRETS_FILE") or os.path.join(app_dir(root), "secrets.env")
     added = []
     for name, value in envfile.read(path).items():

@@ -105,6 +105,19 @@ class AppDirTests(unittest.TestCase):
         self.assertEqual(env["TG_AGENT_SECRETS_FILE"],
                          os.path.join(self.home, ".kickagents", "secrets.env"))
 
+    def test_install_creates_a_private_app_folder(self):
+        with mock.patch.dict(os.environ, {"HOME": self.home, "USERPROFILE": self.home}):
+            config.load_app_env({}, root=self.site)
+        folder = os.path.join(self.home, ".kickagents")
+        self.assertTrue(os.path.isdir(folder))
+        if os.name != "nt":                                  # Windows: no Unix modes
+            self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+
+    def test_helpers_add_their_root_to_sys_path_only_when_missing(self):
+        for name in helpers.NAMES:
+            with open(helpers.path(name), encoding="utf-8") as f:
+                self.assertIn("if _ROOT not in sys.path:\n    sys.path.insert(0, _ROOT)", f.read())
+
     def test_checkout_leaves_the_environment_alone(self):
         env = {}
         self.assertEqual(config.load_app_env(env), [])
