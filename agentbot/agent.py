@@ -417,7 +417,15 @@ class Runner:
                     o = json.loads(raw)
                 except json.JSONDecodeError:
                     continue
-                self.backend.handle_event(o, sink)
+                if not isinstance(o, dict):        # a stray JSON value, not an event
+                    continue
+                try:
+                    self.backend.handle_event(o, sink)
+                except Exception:                  # one odd event must not lose the answer
+                    # the CLIs change their stream format now and then: skip the event,
+                    # keep reading (the answer and the result usually follow)
+                    logger.exception("bad %s event skipped: %.200s", self.backend.name, raw)
+                    continue
                 if sink.result:
                     self.fg_done.set()
                     if not sink.bg_seen:

@@ -13,6 +13,9 @@ All notable changes to the open core are listed here. Versions follow
 - A prompt that starts with `-` (`-v`, `--help`, `- fix the list`) is sent to Codex as
   text: `codex exec` gets it after `--`, and the Codex and Cursor bridges get it as one
   `--prompt=...` argument, so it can no longer be read as a command-line option.
+- One stream event an agent CLI sends in an unexpected shape no longer ends the turn as
+  "Request interrupted": the event is skipped (and logged with its traceback) and the
+  runner keeps reading, so the answer that follows still arrives.
 - Diagnostics use Python's `logging` (`logging.getLogger(__name__)` in every module, set
   up once in `app.main()`). The output keeps its shape for launchd, systemd and
   `bin/supervise.py` logs: `[info] ...` on stdout, `[warn] ...` / `[error] ...` on stderr.
