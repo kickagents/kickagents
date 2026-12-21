@@ -13,11 +13,16 @@ from __future__ import annotations
 
 import logging
 import sys
-from typing import IO
+import threading
+import time
+from typing import IO, Any
 
 from . import redact
 
 LOGGER = "agentbot"
+QUIET_SEC = 3600                 # a repeated failure (full disk) is logged once an hour
+_last_warned: dict[str, float] = {}
+_warn_lock = threading.Lock()
 _SHORT = {"DEBUG": "debug", "INFO": "info", "WARNING": "warn", "ERROR": "error",
           "CRITICAL": "fatal"}
 
@@ -75,3 +80,16 @@ def setup(level: int = logging.INFO) -> logging.Logger:
     log.setLevel(level)
     log.propagate = False
     return log
+
+
+def warn_now_and_then(log: logging.Logger, key: str, msg: str, *args: Any) -> bool:
+    """Log a warning for `key` at most once every QUIET_SEC (a write that fails on every
+    message must not flood the log). True if it was logged."""
+    now = time.monotonic()
+    with _warn_lock:
+        last = _last_warned.get(key)
+        if last is not None and now - last < QUIET_SEC:
+            return False
+        _last_warned[key] = now
+    log.warning(msg, *args)
+    return True

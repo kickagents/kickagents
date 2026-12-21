@@ -73,8 +73,9 @@ class App(CommandsMixin, IntakeMixin):
             fd = os.open(self.cfg.log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
-        except OSError:
-            pass
+        except OSError as e:                     # the bot goes on without its audit trail
+            logs.warn_now_and_then(logger, "audit:" + self.cfg.log_path,
+                                   "cannot write the audit log %s: %s", self.cfg.log_path, e)
 
     # -- menus --
     def set_menu_for(self, chat_id, st):

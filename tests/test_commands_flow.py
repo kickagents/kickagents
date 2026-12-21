@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 from test_app import cfg, fake_app  # noqa: E402
 
-from agentbot import app, approvals, commands  # noqa: E402
+from agentbot import app, approvals, commands, logs  # noqa: E402
 from agentbot.config import Project  # noqa: E402
 from agentbot.persist import Persist  # noqa: E402
 
@@ -666,10 +666,15 @@ class AppHelperTests(Case):
         self.assertIn("[hidden]", row["prompt"])
         self.assertEqual(row["n"], 3)
 
-    def test_audit_never_raises(self):
+    def test_audit_never_raises_and_says_so_once(self):
         b, _ = self.bot()
         b.cfg = dataclasses.replace(b.cfg, log_path=os.path.join(self.dir, "no", "a.log"))
-        b.audit(event="x")
+        with mock.patch.dict(logs._last_warned, clear=True), \
+                self.assertLogs("agentbot.app", "WARNING") as logged:
+            b.audit(event="x")
+            b.audit(event="y")
+        self.assertEqual(len(logged.output), 1)
+        self.assertIn("cannot write the audit log", logged.output[0])
 
     def test_apply_edition_restores_the_full_project_list(self):
         b, _ = self.bot()

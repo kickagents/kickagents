@@ -30,6 +30,9 @@ All notable changes to the open core are listed here. Versions follow
 - The audit log and the restart journal in the state file mask secrets in prompts and
   errors (the same masking as outgoing messages, applied before the 200-character cut),
   so a token pasted into a prompt is not kept on disk in clear.
+- A chat state or audit log that cannot be written (a full disk, a read-only home) is
+  now reported in the bot's log, once an hour, instead of failing silently; a half-written
+  state file no longer stays behind as `.tmp`.
 - Diagnostics use Python's `logging` (`logging.getLogger(__name__)` in every module, set
   up once in `app.main()`). The output keeps its shape for launchd, systemd and
   `bin/supervise.py` logs: `[info] ...` on stdout, `[warn] ...` / `[error] ...` on stderr.
