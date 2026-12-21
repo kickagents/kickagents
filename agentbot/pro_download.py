@@ -116,6 +116,21 @@ def _check_server(server):
     raise DownloadError("the license server must use https")
 
 
+def _download_path(server, info):
+    """The build's path from the /v1/updates answer, checked: an absolute path on the same
+    server. Anything else (`@other.host/x`, `//other.host`, a full URL) would send the
+    license key to another host, so it is refused."""
+    path = info.get("url") if isinstance(info, dict) else None
+    if not isinstance(path, str) or not path.startswith("/") or path.startswith("//") or \
+            any(c in path for c in "@\\") or any(c.isspace() or ord(c) < 32 for c in path):
+        raise DownloadError("the license server gave a bad download path (refused)")
+    base = urllib.parse.urlparse(server.rstrip("/"))
+    full = urllib.parse.urlparse(server.rstrip("/") + path)
+    if (full.scheme, full.netloc) != (base.scheme, base.netloc):
+        raise DownloadError("the license server gave a bad download path (refused)")
+    return path
+
+
 def _get(url, key, timeout=30):
     req = urllib.request.Request(url, headers={"X-License-Key": key.strip(),
                                                "User-Agent": "kickagents"})
@@ -142,9 +157,10 @@ def install(key, server, pro_dir, opener=_get):
     except (OSError, ValueError) as e:
         raise DownloadError(f"cannot reach the license server ({type(e).__name__})") from None
 
+    path = _download_path(server, info)
     # the signed manifest first: nothing is downloaded or unpacked without a valid signature
     try:
-        with opener(server.rstrip("/") + info["url"] + ".sig", key) as r:
+        with opener(server.rstrip("/") + path + ".sig", key) as r:
             doc = json.loads(r.read(MAX_SIG + 1)[:MAX_SIG].decode())
     except urllib.error.HTTPError as e:
         raise DownloadError("the Pro build has no signature (refused)" if e.code == 404
@@ -152,7 +168,7 @@ def install(key, server, pro_dir, opener=_get):
     except (OSError, KeyError, ValueError) as e:
         raise DownloadError(f"cannot read the Pro signature ({type(e).__name__})") from None
     manifest = verify_manifest(doc)
-    expected_file = os.path.basename(urllib.parse.urlparse(info["url"]).path)
+    expected_file = os.path.basename(urllib.parse.urlparse(path).path)
     if manifest.get("file") != expected_file or \
             (manifest.get("python"), manifest.get("os"), manifest.get("arch")) != (py, system, arch):
         raise DownloadError("the signed Pro build is for a different file or platform (refused)")
@@ -166,7 +182,7 @@ def install(key, server, pro_dir, opener=_get):
         archive = os.path.join(tmp, "pro.tar.gz")
         digest, size = hashlib.sha256(), 0
         try:
-            with opener(server.rstrip("/") + info["url"], key) as r, open(archive, "wb") as f:
+            with opener(server.rstrip("/") + path, key) as r, open(archive, "wb") as f:
                 for chunk in iter(lambda: r.read(65536), b""):
                     size += len(chunk)
                     if size > MAX_SIZE:

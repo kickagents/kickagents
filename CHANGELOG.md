@@ -37,6 +37,10 @@ All notable changes to the open core are listed here. Versions follow
   `TG_AGENT_STREAM_FLUSH_SEC`, `TG_AGENT_APPROVAL_TIMEOUT_SEC`) stops the bot with a clear
   `[fatal] NAME must be a number` line instead of a Python traceback; an empty value means
   the default.
+- Pro download: the build path in the license server's answer must be an absolute path on
+  the same server; anything that would send the license key to another host
+  (`@other.host/...`, `//other.host/...`, a full URL) is refused. The code was already
+  protected by the signed manifest; this protects the key.
 - Diagnostics use Python's `logging` (`logging.getLogger(__name__)` in every module, set
   up once in `app.main()`). The output keeps its shape for launchd, systemd and
   `bin/supervise.py` logs: `[info] ...` on stdout, `[warn] ...` / `[error] ...` on stderr.
