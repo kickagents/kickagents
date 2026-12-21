@@ -10,10 +10,10 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import app, backends, hooks, intake, navigation, oscompat  # noqa: E402
-from agentbot.config import Config, Project  # noqa: E402
-from agentbot.persist import Persist  # noqa: E402
-from agentbot.state import Store  # noqa: E402
+from agentbot import app, backends, hooks, intake, navigation, oscompat
+from agentbot.config import Config, Project
+from agentbot.persist import Persist
+from agentbot.state import Store
 
 # a folder that exists on every OS ("/tmp" is not one on Windows)
 TMP = "/tmp" if os.name != "nt" else tempfile.gettempdir()

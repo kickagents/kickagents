@@ -1,17 +1,20 @@
 """Central configuration, read once from environment variables."""
 
+from __future__ import annotations
+
 import os
 import sys
+from collections.abc import Iterable, MutableMapping
 from dataclasses import dataclass, field
 
 from . import envfile
 
 
-def _env(name, default=""):
+def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default)
 
 
-def _env_any(names, default=""):
+def _env_any(names: Iterable[str], default: str = "") -> str:
     for name in names:
         if name in os.environ:
             return os.environ[name]
@@ -23,25 +26,25 @@ def _env_any(names, default=""):
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def is_checkout(root=ROOT):
+def is_checkout(root: str = ROOT) -> bool:
     """True when the bot runs from a copy of the repository or the release tarball (what
     install.sh, start.sh and the Windows scripts use), False for a `pip install`."""
     return os.path.isfile(os.path.join(root, "bin", "bot.py"))
 
 
-def app_dir(root=ROOT):
+def app_dir(root: str = ROOT) -> str:
     """Where the bot keeps its own files (secrets.env, the Pro package): the folder of the
     code for a checkout, as always; ~/.kickagents for a `pip install`, never site-packages."""
     return root if is_checkout(root) else os.path.expanduser("~/.kickagents")
 
 
-def pro_path(environ=None):
+def pro_path(environ: MutableMapping[str, str] | None = None) -> str:
     """Where the optional Pro package lives: KICKAGENTS_PRO_PATH, or `pro/` in app_dir()."""
     environ = os.environ if environ is None else environ
     return os.path.expanduser(environ.get("KICKAGENTS_PRO_PATH") or os.path.join(app_dir(), "pro"))
 
 
-def load_app_env(environ=None, root=ROOT):
+def load_app_env(environ: MutableMapping[str, str] | None = None, root: str = ROOT) -> list[str]:
     """`pip install` only: read app_dir()/secrets.env into the environment (a value already
     set in the environment wins). A checkout does nothing here: start.sh, launchd, systemd
     and bin/supervise.py load secrets.env themselves. Returns the names it set."""
@@ -58,7 +61,7 @@ def load_app_env(environ=None, root=ROOT):
     return added
 
 
-def default_cursor_bin(environ=None):
+def default_cursor_bin(environ: MutableMapping[str, str] | None = None) -> str:
     """Where Cursor's installer puts its CLI: ~/.local/bin on macOS/Linux,
     %LOCALAPPDATA%\\cursor-agent on Windows (a .cmd launcher, see oscompat.resolve_argv)."""
     environ = os.environ if environ is None else environ
@@ -67,12 +70,12 @@ def default_cursor_bin(environ=None):
     return os.path.expanduser("~/.local/bin/cursor-agent")
 
 
-def api_base():
+def api_base() -> str:
     """Bot API server root without a trailing slash (TG_AGENT_API_BASE: self-hosted / tests)."""
     return (_env("TG_AGENT_API_BASE").strip() or "https://api.telegram.org").rstrip("/")
 
 
-def api_url(token):
+def api_url(token: str) -> str:
     """`<base>/bot<token>/`, or `<base>/bot<token>/test/` for a bot of Telegram's test
     environment (TG_AGENT_API_TEST=1, used by the real-Telegram E2E tests)."""
     test = "test/" if _env_bool("TG_AGENT_API_TEST", False) else ""
@@ -83,7 +86,8 @@ def api_url(token):
 SECRET_ENV = ("TG_BOT_TOKEN", "TG_AGENT_SETUP_CODE")
 
 
-def scrub_secret_env(environ=None):
+def scrub_secret_env(environ: MutableMapping[str, str] | None = None) -> None:
+    """Remove the bot's own secrets from the environment agents inherit."""
     environ = os.environ if environ is None else environ
     for name in SECRET_ENV:
         environ.pop(name, None)
@@ -96,7 +100,7 @@ DEFAULT_SECRETS = os.path.join(app_dir(), "secrets.env")
 DEFAULT_HIDE = (".git", ".DS_Store", "__pycache__", "node_modules")
 
 
-def upload_dir():
+def upload_dir() -> str:
     """Where files the owner sends the bot are saved (outside every project, private 0700).
     Claude may read it without asking: they are the owner's own files."""
     return os.path.expanduser("~/.telegram-agent-bot-files")
@@ -111,7 +115,7 @@ class Project:
 @dataclass
 class Config:
     bot_token: str
-    allowed_ids: set
+    allowed_ids: set[int]
     start_dir: str
     home_dir: str
     default_backend: str
@@ -130,9 +134,9 @@ class Config:
     codex_bin: str
     api: str = field(default="")
     api_base: str = "https://api.telegram.org"   # Bot API server (TG_AGENT_API_BASE: self-hosted / tests)
-    projects: tuple = field(default_factory=tuple)
+    projects: tuple[Project, ...] = field(default_factory=tuple)
     restrict_to_project: bool = True
-    menu_commands: tuple = field(default_factory=tuple)
+    menu_commands: tuple[str, ...] = field(default_factory=tuple)
     send_generated_files: bool = True
     redact_secrets: bool = True
     approvals: bool = True          # Claude asks the owner in Telegram before gated tools
@@ -145,10 +149,11 @@ class Config:
     pro_dir: str = ""               # where the Pro package lives (downloaded into)
     secrets_path: str = ""          # secrets.env the wizard saves settings to
     setup_code: str = ""            # one-time pairing code written by the installer
-    hide: tuple = DEFAULT_HIDE      # names Folders/Files leave out (TG_AGENT_HIDE)
+    hide: tuple[str, ...] = DEFAULT_HIDE      # names Folders/Files leave out (TG_AGENT_HIDE)
 
     @classmethod
-    def from_env(cls):
+    def from_env(cls) -> Config:
+        """Read every setting; exits with a `[fatal]` line on a value it cannot use."""
         token = _env("TG_BOT_TOKEN")
         if not token:
             sys.exit("[fatal] TG_BOT_TOKEN is not set")
@@ -212,7 +217,7 @@ class Config:
         return cfg
 
 
-def _parse_projects(raw):
+def _parse_projects(raw: str) -> tuple[Project, ...]:
     projects = []
     seen = set()
     for chunk in raw.replace("\n", ";").split(";"):
@@ -244,7 +249,7 @@ FREE_NAVIGATION_WARNING = (
 )
 
 
-def _free_navigation(projects):
+def _free_navigation(projects: tuple[Project, ...]) -> bool:
     """Safe by default: the bot is confined to TG_AGENT_PROJECTS. Free navigation over the
     whole disk is an explicit opt-in (TG_AGENT_FREE_NAVIGATION=1, or the older
     TG_AGENT_RESTRICT_TO_PROJECT=0), so a leaked chat never exposes $HOME by accident.
@@ -260,14 +265,14 @@ def _free_navigation(projects):
     return free
 
 
-def _parse_default_backend(raw):
+def _parse_default_backend(raw: str) -> str:
     backend = raw.strip().lower()
     if backend and backend not in ("claude", "cursor", "codex"):
         sys.exit("[fatal] TG_AGENT_DEFAULT_AGENT must be one of: claude, cursor, codex")
     return backend
 
 
-def _parse_menu_commands(raw):
+def _parse_menu_commands(raw: str) -> tuple[str, ...]:
     if not raw.strip():
         return ()
     allowed = {
@@ -287,7 +292,7 @@ def _parse_menu_commands(raw):
     return tuple(commands)
 
 
-def _env_bool(name, default=False):
+def _env_bool(name: str, default: bool = False) -> bool:
     raw = _env(name)
     if raw == "":
         return default

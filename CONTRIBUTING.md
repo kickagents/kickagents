@@ -58,6 +58,16 @@ KICKAGENTS_LIVE=1 python3 -m unittest tests.integration.test_it_live -v
 
 Run the suite before every push automatically: `git config core.hooksPath .githooks`.
 
+Lint and type check (dev tools only, settings in `pyproject.toml`; CI runs both):
+
+```bash
+python3 -m pip install ruff mypy    # in a virtualenv, never into the bot's Python
+ruff check . && mypy
+```
+
+The public seams (`pro_api`, `hooks`, `backends/base`, `telegram`, `config`) are fully
+annotated and checked with `disallow_untyped_defs`; add hints to any function you change.
+
 Every behaviour change needs a test. Prefer the fake Telegram / fake `Popen` pattern
 over mocks.
 

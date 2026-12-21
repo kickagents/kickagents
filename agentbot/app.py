@@ -4,24 +4,21 @@ Commands live in commands.py, message intake in intake.py, menus in menus.py."""
 import dataclasses
 import json
 import os
-import re
 import sys
 import threading
 import time
 from datetime import datetime, timezone
 
 from . import agent, approvals, backends, hooks, navigation, oscompat, wizard
+from .commands import CommandsMixin
 from .config import FREE_NAVIGATION_WARNING, Config, scrub_secret_env
+
+# kept importable from agentbot.app for older callers
+from .intake import ALBUM_WINDOW_SEC, SPLIT_MIN_LEN, SPLIT_WINDOW_SEC, IntakeMixin, _attachment_meta  # noqa: F401
+from .menus import HELP, _command_menu, _fmt_eta  # noqa: F401  (HELP: kept importable here)
 from .persist import Persist
 from .state import Store
 from .telegram import Telegram
-from .commands import CommandsMixin
-from .intake import IntakeMixin
-
-from .menus import HELP, _command_menu, _fmt_eta  # noqa: F401  (HELP: kept importable here)
-# kept importable from agentbot.app for older callers
-from .intake import ALBUM_WINDOW_SEC, SPLIT_MIN_LEN, SPLIT_WINDOW_SEC, _attachment_meta  # noqa: F401
-
 
 SETUP_REPROMPT_SEC = 12 * 3600       # a restart re-sends the setup wizard at most this often
 
@@ -296,8 +293,8 @@ class App(CommandsMixin, IntakeMixin):
         self._startup_notices()
         self._startup_setup()
         self.audit(event="startup", allowed_ids=sorted(self.cfg.allowed_ids))
-        print(f"[ok] bot started ({self.hooks.edition} edition). whitelist={sorted(self.cfg.allowed_ids) or 'EMPTY'}",
-              flush=True)
+        print(f"[ok] bot started ({self.hooks.edition} edition). "
+              f"whitelist={sorted(self.cfg.allowed_ids) or 'EMPTY'}", flush=True)
         offset = None
         while True:
             try:

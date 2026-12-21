@@ -11,11 +11,12 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
+from test_app import FakeTG, cfg  # noqa: E402
+
 from agentbot import navigation  # noqa: E402
 from agentbot.config import Project  # noqa: E402
 from agentbot.persist import Persist  # noqa: E402
 from agentbot.state import Store  # noqa: E402
-from test_app import FakeTG, cfg  # noqa: E402
 
 
 class NavigationSafetyTests(unittest.TestCase):

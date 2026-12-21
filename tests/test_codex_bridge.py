@@ -15,11 +15,12 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_acp_bridge import SHORT_TMP, FakeBroker  # noqa: E402
+
 from agentbot import backends  # noqa: E402
 from agentbot.backends.base import is_auth_error  # noqa: E402
-from agentbot.state import ChatState  # noqa: E402
 from agentbot.config import Config  # noqa: E402
-from test_acp_bridge import FakeBroker, SHORT_TMP  # noqa: E402
+from agentbot.state import ChatState  # noqa: E402
 
 BRIDGE = os.path.join(ROOT, "agentbot", "helpers", "codex_bridge.py")
 FAKE = os.path.join(ROOT, "tests", "integration", "fake_agent.py")

@@ -47,13 +47,13 @@ EXEMPT = {
 # (file, token) -> (max occurrences, why it may stay there)
 ALLOWED = {
     ("agentbot/config.py", "os.name"):
-        (1, "default_cursor_bin: %LOCALAPPDATA% path on Windows; config.py stays free of "
-            "agent imports (it is the env reader every module loads)"),
+        (1, ("default_cursor_bin: %LOCALAPPDATA% path on Windows; config.py stays free of "
+             "agent imports (it is the env reader every module loads)")),
     ("agentbot/diag.py", "IS_WINDOWS"):
         (1, "/diag file modes: reads oscompat.IS_WINDOWS, Windows has no Unix modes to show"),
     ("agentbot/wizard.py", "IS_WINDOWS"):
-        (3, "setup text and input only (example path, full-path agent binary, C:\\ paths "
-            "typed in the folders step); reads oscompat.IS_WINDOWS"),
+        (3, ("setup text and input only (example path, full-path agent binary, C:\\ paths "
+             "typed in the folders step); reads oscompat.IS_WINDOWS")),
     ("agentbot/wizard.py", "sys.platform"):
         (1, "example_path: macOS vs Linux sample folder in the setup text"),
 }

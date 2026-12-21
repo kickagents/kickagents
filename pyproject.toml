@@ -36,6 +36,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Communications :: Chat",
     "Topic :: Software Development",
+    "Typing :: Typed",
 ]
 
 [project.scripts]
@@ -74,3 +75,62 @@ omit = ["tests/*"]
 show_missing = false
 skip_empty = true
 precision = 1
+
+# Dev-only lint and type check (CI job `lint`; the bot itself still has no dependencies):
+#   pip install ruff mypy && ruff check . && mypy
+[tool.ruff]
+target-version = "py39"
+line-length = 110
+
+[tool.ruff.lint]
+# pip's set: pyflakes, pycodestyle, isort, bugbear, comprehensions, complexity, logging
+# format, implicit string concatenation, pylint errors and size limits, pyupgrade, unused
+# noqa; plus blind `except Exception` (BLE), which must name why (`# noqa: BLE001 - ...`).
+select = ["B", "BLE", "C4", "C90", "E", "F", "G", "I", "ISC", "PLE", "PLR0", "RUF100", "UP", "W"]
+ignore = [
+    "PLR0913",   # too many arguments: Runner and the send helpers take explicit values
+    "PLR0917",   # too many positional arguments: same
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 20
+
+[tool.ruff.lint.pylint]
+max-args = 10
+max-branches = 25
+max-returns = 13
+max-statements = 80
+
+[tool.ruff.lint.isort]
+known-first-party = ["agentbot"]
+
+[tool.ruff.lint.per-file-ignores]
+# test doubles and fake servers are long by nature (one branch per scripted case)
+# and keep canned stream lines and fixtures on one line
+"tests/**" = ["C901", "E501", "E741", "PLR0911", "PLR0912", "PLR0915"]
+
+[tool.mypy]
+python_version = "3.9"
+files = ["agentbot"]
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+no_implicit_optional = true
+strict_equality = true
+# kickagents_pro is optional and closed: the core only tries to import it
+ignore_missing_imports = true
+
+# The public seams (what Pro and the backends plug into) are fully annotated; the rest is
+# checked where it has hints and is annotated as it is touched.
+[[tool.mypy.overrides]]
+module = [
+    "agentbot.backends.base",
+    "agentbot.config",
+    "agentbot.helpers",
+    "agentbot.hooks",
+    "agentbot.pro_api",
+    "agentbot.telegram",
+]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true

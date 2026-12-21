@@ -8,9 +8,10 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from agentbot import ui  # noqa: E402
-from agentbot.config import Project  # noqa: E402
-from test_app import cfg, fake_app  # noqa: E402
+from test_app import cfg, fake_app
+
+from agentbot import ui
+from agentbot.config import Project
 
 
 def tap(bot, data, message_id=10):
@@ -27,6 +28,7 @@ class UiTests(unittest.TestCase):
     def setUp(self):
         # switching to "ask me" starts the approval broker: keep it out of the global
         from unittest import mock
+
         from agentbot import approvals
         patch = mock.patch.object(approvals, "BROKER", object())
         patch.start()
@@ -139,6 +141,7 @@ class UiTests(unittest.TestCase):
 
     def test_permissions_switch_from_settings(self):
         import dataclasses
+
         from agentbot import envfile
         path = os.path.join(self.tmp.name, "secrets.env")
         self.bot.cfg = dataclasses.replace(self.bot.cfg, secrets_path=path)
@@ -160,6 +163,7 @@ class UiTests(unittest.TestCase):
         # start it, or Claude's commands are refused with no Allow / Deny buttons
         import dataclasses
         from unittest import mock
+
         from agentbot import approvals
         self.bot.cfg = dataclasses.replace(self.bot.cfg, approvals=False, secrets_path="")
         self.bot.audit = lambda **kw: None
@@ -223,7 +227,7 @@ class PaginationTests(unittest.TestCase):
     def test_paging_buttons_move_between_pages(self):
         tap(self.bot, "h:prj")
         tap(self.bot, "h:pg:2", message_id=11)
-        text, markup = self.bot.tg.edits[-1][2], self.bot.tg.edits[-1][3]
+        markup = self.bot.tg.edits[-1][3]
         self.assertEqual(self.names(markup), ["p16", "p17", "p18"])
         tap(self.bot, "h:pg:99", message_id=12)              # out of range: last page
         self.assertEqual(self.names(self.bot.tg.edits[-1][3]), ["p16", "p17", "p18"])

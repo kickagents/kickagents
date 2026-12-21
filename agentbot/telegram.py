@@ -1,5 +1,7 @@
 """Telegram Bot API transport (stdlib urllib, long-polling)."""
 
+from __future__ import annotations
+
 import json
 import os
 import sys
@@ -7,8 +9,14 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import TYPE_CHECKING, Any, Callable
 
 from . import redact, render
+
+if TYPE_CHECKING:
+    from .config import Config
+
+Markup = dict[str, Any]          # an inline or reply keyboard, as the Bot API takes it
 
 MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
 MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024     # getFile refuses bigger files ("file is too big")
@@ -19,16 +27,19 @@ class FileTooBig(Exception):
 
 
 class Telegram:
-    def __init__(self, cfg):
+    """The Bot API over stdlib urllib: sends (masked, retried), edits, files, polling."""
+
+    def __init__(self, cfg: Config) -> None:
         self.api = cfg.api
         base = getattr(cfg, "api_base", "") or "https://api.telegram.org"
         self.file_api = f"{base}/file/bot{cfg.bot_token}/"
         if str(getattr(cfg, "api", "")).endswith("/test/"):    # Telegram's test environment
             self.file_api += "test/"
-        self.text_transforms = []        # set by App from hooks (Pro formatting)
+        self.text_transforms: list[Callable[[str], str]] = []   # set by App (Pro formatting)
         self.redact_secrets = getattr(cfg, "redact_secrets", True)
+        self.retry_until = 0.0           # Telegram asked us to wait until then (429)
 
-    def get_file_path(self, file_id):
+    def get_file_path(self, file_id: str) -> str | None:
         """The file's path on Telegram's file server, or None. Raises FileTooBig when
         Telegram refuses the file for its size."""
         try:
@@ -47,7 +58,7 @@ class Telegram:
             print(f"[warn] getFile: {e}", file=sys.stderr)
             return None
 
-    def download(self, file_id, dest):
+    def download(self, file_id: str, dest: str) -> bool:
         """Download an attachment by file_id to dest. Returns True on success; raises
         FileTooBig for a file over Telegram's 20 MB bot download limit."""
         fp = self.get_file_path(file_id)
@@ -63,11 +74,13 @@ class Telegram:
             print(f"[warn] download: {e}", file=sys.stderr)
             return False
 
-    def _safe(self, text):
+    def _safe(self, text: Any) -> Any:
         """Mask credentials in outgoing text (see redact.py) unless turned off."""
         return redact.redact(text) if self.redact_secrets and isinstance(text, str) else text
 
-    def call(self, method, params, timeout=65):
+    def call(self, method: str, params: dict[str, Any], timeout: float = 65) -> Any:
+        """POST one Bot API method; returns the decoded JSON answer. Masks `text` and
+        `caption` first, so every send path must come through here."""
         if "text" in params or "caption" in params:
             params = dict(params)
             for key in ("text", "caption"):
@@ -78,7 +91,8 @@ class Telegram:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)
 
-    def _call_retrying(self, method, params, timeout, retries=2):
+    def _call_retrying(self, method: str, params: dict[str, Any], timeout: float,
+                       retries: int = 2) -> Any:
         """call() that tries again after a network failure (connection reset, TLS cut off).
         Telegram's own answers (HTTPError: 400, 429...) are not retried here. A card or a
         button message lost to one network blip would leave a request waiting forever."""
@@ -87,12 +101,13 @@ class Telegram:
                 return self.call(method, params, timeout=timeout)
             except urllib.error.HTTPError:
                 raise
-            except Exception:  # noqa: BLE001  (network blip etc.)
+            except Exception:
                 if attempt == retries - 1:
                     raise
                 time.sleep(1.5)
 
-    def _raw_send(self, chat_id, text, parse_mode, retries=3, silent=False):
+    def _raw_send(self, chat_id: int, text: str, parse_mode: str | None, retries: int = 3,
+                  silent: bool = False) -> bool:
         """Send one message, retrying transient failures and honoring 429 retry_after."""
         params = {"chat_id": chat_id, "text": text}
         if silent:                                   # routine status: no sound on the phone
@@ -126,7 +141,7 @@ class Telegram:
                 return False
         return False
 
-    def send(self, chat_id, text, silent=False, into=None):
+    def send(self, chat_id: int, text: str, silent: bool = False, into: int | None = None) -> bool:
         """Send as Telegram HTML; on a markup error fall back to plain text. `silent`: no
         notification sound (routine status lines; answers and questions do notify).
         `into`: the id of an empty bot message (a progress card that showed nothing yet)
@@ -154,7 +169,7 @@ class Telegram:
                 self._raw_send(chat_id, render.strip_tags(html), None, **extra)
         return used
 
-    def send_markup(self, chat_id, text, markup, html=False):
+    def send_markup(self, chat_id: int, text: str, markup: Markup, html: bool = False) -> None:
         """Message with an inline keyboard. Plain text, or Telegram HTML with `html`
         (retried as plain text if Telegram refuses the markup)."""
         params = {"chat_id": chat_id, "text": text, "reply_markup": json.dumps(markup)}
@@ -168,7 +183,7 @@ class Telegram:
             print(f"[warn] sendMessage(markup): {e}", file=sys.stderr)
             self.send(chat_id, render.strip_tags(text) if html else text)
 
-    def send_keyboard(self, chat_id, text, markup):
+    def send_keyboard(self, chat_id: int, text: str, markup: Markup) -> bool:
         """A silent message that installs a reply keyboard (quick buttons). True if sent."""
         try:
             self.call("sendMessage", {"chat_id": chat_id, "text": text,
@@ -179,7 +194,7 @@ class Telegram:
             print(f"[warn] quick buttons: {e}", file=sys.stderr)
             return False
 
-    def send_document(self, chat_id, path, caption=""):
+    def send_document(self, chat_id: int, path: str, caption: str = "") -> bool:
         """Send a local file as a Telegram document. Returns True on success."""
         try:
             if os.path.getsize(path) > MAX_DOCUMENT_BYTES:
@@ -218,7 +233,8 @@ class Telegram:
             print(f"[warn] sendDocument: {e}", file=sys.stderr)
             return False
 
-    def edit_message(self, chat_id, message_id, text, markup=None, html=False):
+    def edit_message(self, chat_id: int, message_id: int | None, text: str,
+                     markup: Markup | None = None, html: bool = False) -> bool:
         """Edit a bot message and replace or remove its inline keyboard. Best-effort.
         `html`: the text is Telegram HTML; if Telegram rejects the markup, it is retried
         as plain text."""
@@ -240,7 +256,7 @@ class Telegram:
             print(f"[warn] editMessageText: {e}", file=sys.stderr)
             return False
 
-    def delete_message(self, chat_id, message_id):
+    def delete_message(self, chat_id: int, message_id: int | None) -> bool:
         """Delete a message (e.g. the user's own message with a login code). Best-effort:
         Telegram lets a bot delete incoming private messages for 48 hours."""
         if not chat_id or not message_id:
@@ -252,7 +268,8 @@ class Telegram:
             print(f"[warn] deleteMessage: {e}", file=sys.stderr)
             return False
 
-    def send_card(self, chat_id, text, markup=None, html=False, silent=True):
+    def send_card(self, chat_id: int, text: str, markup: Markup | None = None, html: bool = False,
+                  silent: bool = True) -> int | None:
         """A message meant to be edited later (progress card, approval request). Returns
         its message_id, or None if it could not be sent. `html`: Telegram HTML, retried as
         plain text if the markup is refused. Silent by default: a card is progress, the
@@ -274,7 +291,7 @@ class Telegram:
             print(f"[warn] sendMessage(card): {e}", file=sys.stderr)
             return None
 
-    def _note_retry_after(self, err):
+    def _note_retry_after(self, err: Any) -> None:
         """On 429 remember until when Telegram asked us to wait (progress cards check it)."""
         if getattr(err, "code", None) != 429:
             return
@@ -285,10 +302,12 @@ class Telegram:
             pass
         self.retry_until = time.monotonic() + min(max(wait, 1.0), 300.0)
 
-    def backing_off(self):
-        return time.monotonic() < getattr(self, "retry_until", 0.0)
+    def backing_off(self) -> bool:
+        """True while Telegram's last 429 asked us to wait (progress cards skip edits)."""
+        return time.monotonic() < self.retry_until
 
-    def answer_cbq(self, cbq_id, text=None):
+    def answer_cbq(self, cbq_id: str | None, text: str | None = None) -> None:
+        """Answer a button tap (stops the spinner; `text` shows as a toast)."""
         params = {"callback_query_id": cbq_id}
         if text:
             params["text"] = text
@@ -297,7 +316,8 @@ class Telegram:
         except Exception as e:  # noqa: BLE001
             print(f"[warn] answerCallbackQuery: {e}", file=sys.stderr)
 
-    def set_menu(self, chat_id, commands):
+    def set_menu(self, chat_id: int, commands: list[dict[str, str]]) -> None:
+        """The '/' command menu of one chat."""
         try:
             self.call("setMyCommands", {
                 "commands": json.dumps(commands, ensure_ascii=False),
@@ -306,7 +326,8 @@ class Telegram:
         except Exception as e:  # noqa: BLE001
             print(f"[warn] setMyCommands: {e}", file=sys.stderr)
 
-    def get_updates(self, offset, timeout=50):
+    def get_updates(self, offset: int | None, timeout: int = 50) -> Any:
+        """Long-poll for messages and button taps."""
         params = {"timeout": timeout,
                   "allowed_updates": json.dumps(["message", "callback_query"])}
         if offset is not None:
@@ -314,7 +335,7 @@ class Telegram:
         return self.call("getUpdates", params, timeout=timeout + 15)
 
 
-def send_quiet(tg, chat_id, text):
+def send_quiet(tg: Any, chat_id: int, text: str) -> None:
     """Send a routine status line without a notification sound (test doubles and older
     transports without the `silent` flag get a normal send)."""
     try:
@@ -323,7 +344,7 @@ def send_quiet(tg, chat_id, text):
         tg.send(chat_id, text)
 
 
-def _not_modified(err):
+def _not_modified(err: BaseException) -> bool:
     """True for Telegram's 400 "message is not modified" (an edit with identical content)."""
     if "message is not modified" in str(err):
         return True

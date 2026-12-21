@@ -22,10 +22,11 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
-from agentbot import app, approvals, commands, hooks  # noqa: E402
+from test_app import cfg, fake_app  # noqa: E402
+
+from agentbot import app, approvals, commands  # noqa: E402
 from agentbot.config import Project  # noqa: E402
 from agentbot.persist import Persist  # noqa: E402
-from test_app import cfg, fake_app  # noqa: E402
 
 
 def wait_until(pred, timeout=3.0):
@@ -908,6 +909,7 @@ class PollConflictTests(unittest.TestCase):
     def make(self):
         import io
         import urllib.error
+
         from test_app import cfg, fake_app
 
         bot = fake_app(cfg())

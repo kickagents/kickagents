@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import telegram  # noqa: E402
+from agentbot import telegram
 
 TOKEN = "123456789:AA" + "b" * 33               # a Telegram-bot-token-shaped secret
 GH = "ghp_" + "a" * 36                          # a GitHub-token-shaped secret

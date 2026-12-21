@@ -14,6 +14,12 @@ All notable changes to the open core are listed here. Versions follow
   before. `pyproject.toml` uses the PEP 639 license fields (`license = "FSL-1.1-MIT"`,
   `license-files`), lists classifiers and project links, and holds the coverage settings
   (`.coveragerc` is gone). CI builds the wheel and starts it.
+- Development: ruff and mypy settings in `pyproject.toml` and a `lint` CI job (pinned dev
+  tools; the bot still needs nothing but the standard library). Unused imports and other
+  findings are fixed, the public seams (`pro_api`, `hooks`, `backends/base`, `telegram`,
+  `config`) carry type hints, `agentbot/py.typed` marks the package as typed, and
+  `pro_api` lists its names in `__all__`. CI runs with a read-only token by default and
+  cancels runs a newer push replaced.
 
 ## [0.2.0] - 2026-12-20
 

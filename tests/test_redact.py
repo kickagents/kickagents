@@ -5,7 +5,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import redact, telegram  # noqa: E402
+from agentbot import redact, telegram
 
 R = redact.redact
 

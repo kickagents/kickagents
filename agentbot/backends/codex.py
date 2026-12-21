@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 
 from .. import helpers, oscompat
-from .base import Backend, _cmd_block, _note_paths, is_auth_error, _context_line, bridge_stdin_argv
+from .base import Backend, _cmd_block, _context_line, _note_paths, bridge_stdin_argv, is_auth_error
 
 BRIDGE = helpers.path("codex_bridge")
 

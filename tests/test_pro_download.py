@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from agentbot import pro_download  # noqa: E402
+from agentbot import pro_download
 
 # A throwaway RSA-2048 key used ONLY by these tests to sign fake manifests. It has nothing to
 # do with the real release keys in agentbot/release_keys.py.

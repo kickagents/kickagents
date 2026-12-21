@@ -409,7 +409,7 @@ class Wizard:
             values["TG_AGENT_DEFAULT_AGENT"] = w["agent"] or None
         saved = self._save(values)
         app = self.app
-        from . import ui                     # ui imports this module
+        from . import ui  # ui imports this module
         if "allow_all" in w:
             saved = ui.set_permissions(app, w["allow_all"]) and saved
         projects = tuple(Project(name=n, path=p) for n, p in named)
@@ -449,8 +449,8 @@ class Wizard:
         if not saved:
             lines.append("⚠️ Could not save to secrets.env: settings last until restart.")
         if st.active:
-            lines += ["", f"📁 {st.cwd}", "Send your first task now, for example: "
-                      "\"what does this project do?\""]
+            lines += ["", f"📁 {st.cwd}",
+                      'Send your first task now, for example: "what does this project do?"']
         if cbq is not None:
             app._edit_callback_message(cbq, "\n".join(lines))
         else:

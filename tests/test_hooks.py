@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import hooks  # noqa: E402
+from agentbot import hooks
 
 
 class FakeApp:

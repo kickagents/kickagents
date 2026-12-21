@@ -6,9 +6,9 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import backends  # noqa: E402
-from agentbot.config import Config  # noqa: E402
-from agentbot.state import ChatState  # noqa: E402
+from agentbot import backends
+from agentbot.config import Config
+from agentbot.state import ChatState
 
 
 def cfg():

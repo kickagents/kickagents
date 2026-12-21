@@ -29,7 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .release_keys import E, RELEASE_KEYS
+from .release_keys import RELEASE_KEYS, E
 
 MODULE = re.compile(r"^kickagents_pro\.[A-Za-z0-9_.-]+\.(so|pyd)$")
 MAX_SIZE = 200 * 1024 * 1024

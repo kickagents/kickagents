@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import render  # noqa: E402
+from agentbot import render
 
 
 def _balanced(html):

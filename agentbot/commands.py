@@ -4,11 +4,11 @@ import os
 import threading
 import time
 
-DOUBLE_TAP_SEC = 1.5
-_PRO_DOWNLOAD = threading.Lock()     # one /license download at a time
-
 from . import approvals, backends, diag, hooks, keyboard, navigation, pro_download, secretsend, ui, wizard
 from .menus import HELP
+
+DOUBLE_TAP_SEC = 1.5
+_PRO_DOWNLOAD = threading.Lock()     # one /license download at a time
 
 
 class CommandsMixin:
@@ -293,7 +293,7 @@ class CommandsMixin:
         return True
 
     # -- callbacks --
-    def handle_callback(self, cbq):
+    def handle_callback(self, cbq):  # noqa: C901, PLR0912 - to be split up
         cbq_id = cbq.get("id")
         user_id = cbq.get("from", {}).get("id")
         chat_id = cbq.get("message", {}).get("chat", {}).get("id")
@@ -431,8 +431,8 @@ class CommandsMixin:
 
     def _help_text(self):
         if not self.hooks.help_lines:
-            return HELP + "\n\n🔒 Free edition. Pro: background tasks, auto-continue, " \
-                          "login from the phone, all agents, model picker, session history."
+            return HELP + ("\n\n🔒 Free edition. Pro: background tasks, auto-continue, "
+                           "login from the phone, all agents, model picker, session history.")
         return HELP + "\n\n**Pro**\n" + "\n".join(self.hooks.help_lines)
 
     def _agent_allowed(self, chat_id, st, name, quiet=False):

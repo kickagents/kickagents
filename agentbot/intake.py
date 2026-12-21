@@ -5,10 +5,9 @@ import os
 import threading
 import time
 
-from . import backends, config, diag, keyboard, navigation, oscompat, telegram, ui
+from . import backends, config, keyboard, navigation, oscompat, telegram, ui
 from .agent import run_stream
-from .telegram import Telegram, send_quiet
-
+from .telegram import send_quiet
 
 UPLOAD_KEEP_DAYS = 14       # files you sent the bot are deleted after this many days
 
@@ -346,7 +345,7 @@ class IntakeMixin:
             self.audit(event="prompt_error", backend=backend.name, error=str(e)[:300])
             try:
                 self.tg.send(chat_id, f"❌ Request failed: {e}")
-            except Exception:
+            except Exception:  # noqa: BLE001 - the error is already in the audit log
                 pass
         finally:
             st.proc = None

@@ -8,9 +8,10 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import diag, envfile, wizard  # noqa: E402
-from agentbot.config import Project  # noqa: E402
-from test_app import cfg, fake_app  # noqa: E402
+from test_app import cfg, fake_app
+
+from agentbot import diag, envfile, wizard
+from agentbot.config import Project
 
 
 class EnvFileTests(unittest.TestCase):
@@ -169,6 +170,7 @@ class WizardFlowTests(unittest.TestCase):
 
     def test_license_downloads_pro_when_missing(self):
         import dataclasses
+
         from agentbot import pro_download
         with tempfile.TemporaryDirectory() as d:
             bot = setup_app(d, code="", allowed={7})
@@ -524,7 +526,6 @@ class InstallerHelperTests(unittest.TestCase):
 
     def test_pairing_code_is_link_safe_and_random(self):
         import io
-        import re
         codes = set()
         for _ in range(5):
             with mock.patch("sys.stdout", new_callable=io.StringIO) as out:

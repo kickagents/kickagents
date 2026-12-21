@@ -6,9 +6,8 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import navigation  # noqa: E402
-from agentbot.config import Config, Project  # noqa: E402
-from agentbot.state import ChatState  # noqa: E402
+from agentbot import navigation
+from agentbot.config import Config, Project
 
 
 class FakeTG:

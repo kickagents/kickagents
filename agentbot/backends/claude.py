@@ -6,9 +6,9 @@ import re
 import subprocess
 import time
 
-from .. import oscompat
 from .. import config as _config
-from .base import Backend, _emit_tool, _usage_input_tokens, _context_line
+from .. import oscompat
+from .base import Backend, _context_line, _emit_tool, _usage_input_tokens
 
 
 def _family(model):
@@ -196,7 +196,7 @@ class ClaudeBackend(Backend):
     # --- skills (claude-only) ---
     def discover_skills(self, cwd):
         builtin = ["security-review", "review", "simplify", "init", "deep-research"]
-        names = {n: "" for n in builtin}
+        names = dict.fromkeys(builtin, "")
         roots = [os.path.expanduser("~/.claude/skills"),
                  os.path.join(cwd, ".claude", "skills")]
         for root in roots:

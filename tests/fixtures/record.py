@@ -40,8 +40,8 @@ SCENARIOS = {
         "tool": (CLAUDE_FLAGS + ["--permission-mode", "acceptEdits"],
                  "Read the file notes.md with the Read tool and reply with its first line only."),
         "permission": (CLAUDE_FLAGS + ["--permission-mode", "default"],
-                       "Use the Bash tool to run exactly: mkdir -p build_probe && echo made . "
-                       "Then reply with the output only."),
+                       ("Use the Bash tool to run exactly: mkdir -p build_probe && echo made . "
+                        "Then reply with the output only.")),
     },
     "cursor": {
         "answer": (["--output-format", "stream-json", "--trust"], "Reply with exactly: PONG"),

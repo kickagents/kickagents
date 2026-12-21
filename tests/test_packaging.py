@@ -122,6 +122,11 @@ class PyprojectTests(unittest.TestCase):
         for minor in range(9, 14):
             self.assertIn(f'"Programming Language :: Python :: 3.{minor}"', self.text)
 
+    def test_typed_package(self):
+        self.assertTrue(os.path.isfile(os.path.join(ROOT, "agentbot", "py.typed")))
+        self.assertIn('agentbot = ["py.typed"]', self.text)
+        self.assertIn('"Typing :: Typed"', self.text)
+
     def test_entry_point_exists(self):
         m = re.search(r'^kickagents-bot = "([\w.]+):(\w+)"$', self.text, re.M)
         self.assertIsNotNone(m)

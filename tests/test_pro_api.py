@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import app, pro_api, telegram  # noqa: E402
+from agentbot import app, pro_api, telegram
 
 
 class ProApiTests(unittest.TestCase):
@@ -15,6 +15,14 @@ class ProApiTests(unittest.TestCase):
                      "is_allowed_path", "project_for_path", "project_root", "http_get"):
             with self.subTest(name=name):
                 self.assertTrue(callable(getattr(pro_api, name)))
+
+    def test_all_lists_every_exported_name(self):
+        """`__all__` is the contract linters and type checkers read: a name dropped from the
+        imports (an unused-import fix) must fail here, not in a Pro build."""
+        for name in pro_api.__all__:
+            with self.subTest(name=name):
+                self.assertTrue(hasattr(pro_api, name), name)
+        self.assertIn("reap", pro_api.__all__)
 
     def test_app_methods_pro_calls_exist(self):
         for name in pro_api.APP_METHODS:

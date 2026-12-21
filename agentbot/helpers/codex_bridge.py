@@ -35,7 +35,7 @@ import threading
 
 # started by file path (sys.executable + this file): make the `agentbot` package importable
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from agentbot import oscompat  # noqa: E402
+from agentbot import oscompat
 
 NOT_LOGGED_IN = "Not logged in to Codex (unauthorized). Run `codex login`."
 STATUS = {"completed": "completed", "failed": "failed", "declined": "declined",
@@ -170,7 +170,7 @@ class Bridge:
                     "id": item.get("id"), "type": "command_execution",
                     "command": item.get("command", ""), "status": "in_progress"}})
         elif method == "item/completed":
-            self.on_item((p.get("item") or {}))
+            self.on_item(p.get("item") or {})
         elif method == "thread/tokenUsage/updated":
             usage = p.get("tokenUsage") or {}
             info = {"total_token_usage": snake(usage.get("total")),

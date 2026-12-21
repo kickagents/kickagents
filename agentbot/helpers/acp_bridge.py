@@ -34,7 +34,7 @@ import threading
 
 # started by file path (sys.executable + this file): make the `agentbot` package importable
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from agentbot import oscompat  # noqa: E402
+from agentbot import oscompat
 
 PROTOCOL_VERSION = 1
 NOT_LOGGED_IN = "Authentication required: not logged in to Cursor. Run `agent login`."

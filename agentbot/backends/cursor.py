@@ -1,15 +1,24 @@
 """Cursor agent adapter."""
 
 import hashlib
-import json
 import os
 import re
 import subprocess
 import sys
 
 from .. import helpers, oscompat, render
-from .base import Backend, _cmd_block, _note_paths, _emit_tool, _short_input, is_auth_error, _usage_input_tokens, _window_from_name, _split_model_effort, bridge_stdin_argv
-
+from .base import (
+    Backend,
+    _cmd_block,
+    _emit_tool,
+    _note_paths,
+    _short_input,
+    _split_model_effort,
+    _usage_input_tokens,
+    _window_from_name,
+    bridge_stdin_argv,
+    is_auth_error,
+)
 
 BRIDGE = helpers.path("acp_bridge")
 

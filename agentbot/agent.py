@@ -19,8 +19,8 @@ import threading
 import time
 
 from . import approvals, config, navigation, oscompat, outputs, progress, secretfiles, secretsend
-from .telegram import send_quiet
 from .backends import Sink, is_auth_error, is_limit_answer, is_limit_text
+from .telegram import send_quiet
 
 IDLE_WARN_SEC = 120        # first heartbeat after this much silence (then backs off)
 HELD_TEXT_SEC = 3          # card mode: the agent spoke, then went quiet: show its words
@@ -490,7 +490,7 @@ class Runner:
             if self.approval_key:
                 broker.unregister(self.approval_key)
 
-    def _run(self):
+    def _run(self):  # noqa: C901, PLR0912, PLR0915 - to be split up
         tg, cfg, backend, st, chat_id = self.tg, self.cfg, self.backend, self.st, self.chat_id
         cwd, session, prompt = self.cwd, self.session, self.prompt
         send_files = getattr(cfg, "send_generated_files", False)

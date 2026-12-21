@@ -105,18 +105,18 @@ def split_md(text, limit=TG_LIMIT):
     hierarchy: section/heading > blank line (paragraph) > line break; never split
     a ``` block, and never leave a heading at the end of a message."""
     lines = []
-    for l in text.split("\n"):
-        while len(l) > limit:                # very long line -> hard split
-            lines.append(l[:limit])
-            l = l[limit:]
-        lines.append(l)
+    for line in text.split("\n"):
+        while len(line) > limit:             # very long line -> hard split
+            lines.append(line[:limit])
+            line = line[limit:]
+        lines.append(line)
     n = len(lines)
     if n == 0:
         return [""]
     inside, depth = [], 0
-    for l in lines:
+    for line in lines:
         inside.append(depth == 1)
-        if l.lstrip().startswith(("```", "~~~")):
+        if line.lstrip().startswith(("```", "~~~")):
             depth ^= 1
     inside.append(depth == 1)
 

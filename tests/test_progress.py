@@ -6,7 +6,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import progress, render  # noqa: E402
+from agentbot import progress, render
 
 BASH = "🔧 Bash\n```sh\npython3 - <<'PY'\nprint(1 < 2)\nPY\n```"
 

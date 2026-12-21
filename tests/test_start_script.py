@@ -11,7 +11,6 @@ log every call, so the tests pin the exact service-manager calls of each branch:
 
 import os
 import shutil
-import signal
 import stat
 import subprocess
 import sys

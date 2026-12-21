@@ -12,7 +12,7 @@ import dataclasses
 import os
 import zlib
 
-from . import backends, envfile, navigation, wizard
+from . import envfile, navigation, wizard
 
 PREFIX = "h:"
 MAX_CALLBACK_BYTES = 64
@@ -306,7 +306,7 @@ def project_from_callback(app, data):
     return project
 
 
-def on_callback(app, cbq, chat_id, st, data):
+def on_callback(app, cbq, chat_id, st, data):  # noqa: C901, PLR0912, PLR0915 - to be split up
     """Handle an `h:` button. Always answers the callback query exactly once."""
     cbq_id = cbq.get("id")
     action = data[len(PREFIX):]

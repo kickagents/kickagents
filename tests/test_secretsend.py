@@ -12,9 +12,10 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
+from test_app import FakeTG, cfg, fake_app  # noqa: E402
+
 from agentbot import agent, outputs, render, secretsend  # noqa: E402
 from agentbot.config import Project  # noqa: E402
-from test_app import FakeTG, cfg, fake_app  # noqa: E402
 
 
 class TG(FakeTG):

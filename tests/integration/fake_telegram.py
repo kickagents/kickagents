@@ -8,12 +8,12 @@ The real bot process talks to it over HTTP (TG_AGENT_API_BASE). Tests push user 
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import os
 
 SPEC_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                          "contract", "bot_api_spec.json")

@@ -10,7 +10,30 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Read-only by default; only the release job may write (it uploads the tarball).
+permissions:
+  contents: read
+
+# A newer push to the same pull request or branch cancels the run it replaces (tags never).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
+  # Dev tools only (pinned): the bot itself stays standard-library only.
+  lint:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: python -m pip install ruff==0.17.8 mypy==1.20.2
+      - name: ruff (settings in pyproject.toml)
+        run: ruff check --output-format=github .
+      - name: mypy (settings in pyproject.toml)
+        run: mypy
+
   test:
     runs-on: ${{ matrix.os }}
     strategy:

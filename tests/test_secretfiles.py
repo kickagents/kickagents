@@ -6,8 +6,9 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from agentbot import agent, outputs, secretfiles  # noqa: E402
-from test_e2e import cfg  # noqa: E402
+from test_e2e import cfg
+
+from agentbot import agent, outputs, secretfiles
 
 TG_TOKEN = "123456789:AA" + "b" * 33
 GH_TOKEN = "ghp_" + "a" * 36

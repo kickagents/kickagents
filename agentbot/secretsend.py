@@ -29,7 +29,7 @@ from . import navigation, outputs, render, secretfiles
 PREFIX = "sf:"
 OFFER_TTL_SEC = 3600
 
-_offers = {}                # token -> _Offer
+_offers: dict = {}          # token -> _Offer
 _lock = threading.Lock()
 
 

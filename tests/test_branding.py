@@ -5,8 +5,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 import urllib.error
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -81,14 +81,14 @@ class BrandingTests(unittest.TestCase):
 
     def test_failures_are_warnings_and_never_leak_the_token(self):
         api = FakeApi(fail={"setMyDescription"}, http_error={"setMyProfilePhoto"})
-        steps = dict((s, (ok, m)) for s, ok, m in
-                     branding.apply(TOKEN, avatar_path=self.avatar, urlopen=api))
+        steps = {s: (ok, m) for s, ok, m in
+                 branding.apply(TOKEN, avatar_path=self.avatar, urlopen=api)}
         self.assertEqual(len(api.calls), 5)          # later steps still ran
         self.assertFalse(steps["avatar"][0])
         self.assertIn("404", steps["avatar"][1])
         self.assertFalse(steps["description"][0])
         self.assertTrue(steps["about"][0])
-        for ok, message in steps.values():
+        for _ok, message in steps.values():
             self.assertNotIn(TOKEN, message)
 
     def test_missing_avatar_skips_that_step_only(self):
