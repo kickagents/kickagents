@@ -40,6 +40,8 @@ case "${1:-}" in
       mkdir -p "$dir"
       # code files only: secrets.env, *.state.json and logs are not in the package
       cp -R "$src/." "$dir/"
+      # moved into agentbot/helpers/ after 0.2.0: a copy never deletes, so drop the old ones
+      rm -f "$dir/bin/acp_bridge.py" "$dir/bin/approval_mcp.py" "$dir/bin/codex_bridge.py"
       chmod +x "$dir/install.sh" "$dir/start.sh" "$dir/bin/kickagents" 2>/dev/null || true
     fi
     cd "$dir"

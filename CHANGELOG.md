@@ -70,7 +70,8 @@ All notable changes to the open core are listed here. Versions follow
   instead of site-packages; a checkout or release tarball keeps them next to the code, as
   before. `pyproject.toml` uses the PEP 639 license fields (`license = "FSL-1.1-MIT"`,
   `license-files`), lists classifiers and project links, and holds the coverage settings
-  (`.coveragerc` is gone). CI builds the wheel and starts it.
+  (`.coveragerc` is gone). CI builds the wheel and starts it. `kickagents setup` removes
+  the old copies of the moved helpers from `bin/` when it updates an install.
 - Development: ruff and mypy settings in `pyproject.toml` and a `lint` CI job (pinned dev
   tools; the bot still needs nothing but the standard library). Unused imports and other
   findings are fixed, the public seams (`pro_api`, `hooks`, `backends/base`, `telegram`,
