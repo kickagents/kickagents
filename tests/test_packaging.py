@@ -111,6 +111,21 @@ class AppDirTests(unittest.TestCase):
         self.assertEqual(env, {})
 
 
+class StartDirTests(unittest.TestCase):
+    def test_a_foreign_start_dir_leaves_sys_path(self):
+        from agentbot import __main__ as entry
+        with tempfile.TemporaryDirectory() as d:
+            path = ["", d, "/usr/lib/python3", config.ROOT]
+            entry._drop_start_dir(path, cwd=d)
+            self.assertEqual(path, ["/usr/lib/python3", config.ROOT])
+
+    def test_the_repo_root_stays_when_started_from_it(self):
+        from agentbot import __main__ as entry
+        path = ["", config.ROOT, "/usr/lib/python3"]
+        entry._drop_start_dir(path, cwd=config.ROOT)
+        self.assertEqual(path, ["", config.ROOT, "/usr/lib/python3"])
+
+
 class PyprojectTests(unittest.TestCase):
     def setUp(self):
         self.text = read("pyproject.toml")

@@ -421,7 +421,6 @@ def cmdline_too_long(argv):
     return n if n > CMDLINE_LIMIT else 0
 
 
-_STILL_ACTIVE = 259
 # -- one copy only -------------------------------------------------------------------------
 
 def lock_single(path):

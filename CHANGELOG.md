@@ -43,6 +43,9 @@ All notable changes to the open core are listed here. Versions follow
   protected by the signed manifest; this protects the key.
 - Attachments are downloaded straight to disk instead of through memory, and a download
   cut off midway leaves no half file. Sent documents use a random multipart boundary.
+- `python3 -m agentbot` no longer imports a `kickagents_pro.py` that happens to sit in the
+  directory it was started from (outside the install folder): Pro is loaded only from its
+  own folder or the installed package.
 - Diagnostics use Python's `logging` (`logging.getLogger(__name__)` in every module, set
   up once in `app.main()`). The output keeps its shape for launchd, systemd and
   `bin/supervise.py` logs: `[info] ...` on stdout, `[warn] ...` / `[error] ...` on stderr.
