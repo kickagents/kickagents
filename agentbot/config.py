@@ -38,7 +38,7 @@ def is_checkout(root: str = ROOT) -> bool:
 def app_dir(root: str = ROOT) -> str:
     """Where the bot keeps its own files (secrets.env, the Pro package): the folder of the
     code for a checkout, as always; ~/.kickagents for a `pip install`, never site-packages."""
-    return root if is_checkout(root) else os.path.expanduser("~/.kickagents")
+    return root if is_checkout(root) else os.path.join(os.path.expanduser("~"), ".kickagents")
 
 
 def pro_path(environ: MutableMapping[str, str] | None = None) -> str:

@@ -363,6 +363,9 @@ def ask_bot(path, key, tool, tool_input):
         if not buf.strip():                 # closed without a decision: not the owner's "no"
             return False, NO_ANSWER
         answer = json.loads(buf.decode("utf-8"))
+    except (ConnectionResetError, ConnectionAbortedError):
+        # Windows reports a socket the bot closed without a decision as a reset
+        return False, NO_ANSWER
     except (OSError, ValueError) as e:
         return False, f"kickagents could not ask the owner: {e}"
     return bool(answer.get("allow")), answer.get("message") or ""
