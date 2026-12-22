@@ -1,0 +1,12 @@
+# The bot has no dependencies; only the SHA-pinned GitHub Actions need updates.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "CI"
