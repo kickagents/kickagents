@@ -5,7 +5,8 @@
 The prompt picks a scenario with a marker like `[[scenario:tool]]` (default: echo).
 Every run is appended as one JSON line to $FAKE_AGENT_LOG: agent, argv, cwd, prompt.
 
-Scenarios: echo, tool, long, slow, limit, auth, secret, file, send, crash, noresult, perm, permrm.
+Scenarios: echo, tool, long, slow, limit, auth, secret, secretfile, file, send, crash, noresult,
+perm, permrm.
 `perm` (claude only) asks for permission like the real CLI: it starts the MCP server from
 --mcp-config and calls the --permission-prompt-tool, then reports the decision.
 
@@ -535,6 +536,13 @@ def main():
         finish(sid, "I wrote report.txt")
     elif scenario == "send":
         finish(sid, "here you go\n[[send: notes.md]]")
+    elif scenario == "secretfile":            # new files that hold credentials
+        with open("prod.env", "w", encoding="utf-8", newline="\n") as f:
+            f.write("# production\nDB_USER=app\nDB_PASSWORD=hunter2-fake-secret\n")
+        with open("id_ed25519", "w", encoding="utf-8", newline="\n") as f:
+            f.write("-----BEGIN OPENSSH PRIVATE KEY-----\nZmFrZS1rZXktbWF0ZXJpYWw=\n"
+                    "-----END OPENSSH PRIVATE KEY-----\n")
+        finish(sid, "I wrote prod.env and a deploy key")
     elif scenario == "crash":
         print("Traceback: fake crash", file=sys.stderr, flush=True)
         return 2
