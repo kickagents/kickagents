@@ -821,3 +821,36 @@ class TextTransformTests(unittest.TestCase):
         with mock.patch("sys.stderr", new_callable=io.StringIO):
             tg.send(1, "hello")
         self.assertEqual(sent, ["HELLO"])
+
+
+class ClaimWhileStoppingTests(unittest.TestCase):
+    """A stopped request says "Stopped" a moment before it releases the chat."""
+
+    def setUp(self):
+        self.bot = fake_app(cfg())
+        self.st = self.bot.store.get(1)
+
+    def test_a_message_right_after_stop_waits_for_the_release(self):
+        self.st.running, self.st.cancelled = True, True
+
+        def release():
+            time.sleep(0.2)
+            self.st.running = False
+        threading.Thread(target=release).start()
+        self.assertTrue(self.bot._claim(1, self.st))
+        self.assertTrue(self.st.running)
+        self.assertFalse(self.st.cancelled)
+        self.assertFalse(any("already running" in t for _, t in self.bot.tg.sent))
+
+    def test_a_running_request_is_refused_at_once(self):
+        self.st.running, self.st.cancelled = True, False
+        started = time.monotonic()
+        self.assertFalse(self.bot._claim(1, self.st))
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertTrue(any("already running" in t for _, t in self.bot.tg.sent))
+
+    def test_a_stop_that_never_ends_is_refused_after_the_grace(self):
+        self.st.running, self.st.cancelled = True, True
+        with mock.patch.object(intake, "STOPPING_GRACE_SEC", 0.2):
+            self.assertFalse(self.bot._claim(1, self.st))
+        self.assertTrue(any("already running" in t for _, t in self.bot.tg.sent))

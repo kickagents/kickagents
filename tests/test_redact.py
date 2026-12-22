@@ -72,6 +72,47 @@ class RedactTests(unittest.TestCase):
                 self.assertEqual(R(text), text)
 
 
+    def test_masking_twice_changes_nothing_more(self):
+        for text in ("TOKEN=abcdefgh1234", "Bearer abcdefghijklmnop1234", "postgres://u:hunter22@db/x",
+                     "key sk-ant-" + "a" * 30, "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"):
+            with self.subTest(text=text):
+                once = R(text)
+                self.assertNotEqual(once, text)
+                self.assertEqual(R(once), once)
+
+    def test_short_secrets_keep_no_prefix(self):
+        self.assertEqual(R("password=abcdefg1"), "password=[hidden]")
+        self.assertEqual(R("password=abcdefghijk1"), "password=abcd[hidden]")
+
+    def test_values_too_short_or_without_letters_stay(self):
+        for text in ("password=abc", "token: 12345678901", "pwd=\"\"", "secret = 1234-5678-90"):
+            with self.subTest(text=text):
+                self.assertEqual(R(text), text)
+
+    def test_quoted_values_keep_their_quotes(self):
+        self.assertEqual(R('{"api_key": "abcdefghijklmnop"}'), '{"api_key": "abcd[hidden]"}')
+        self.assertEqual(R("SECRET='abcdefghijklmnop'"), "SECRET='abcd[hidden]'")
+
+    def test_unterminated_private_key_is_hidden_to_the_end(self):
+        out = R("look:\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAA\nmore")
+        self.assertEqual(out, "look:\n[private key hidden]")
+
+    def test_every_secret_on_a_line_is_masked(self):
+        a, b = "ghp_" + "A" * 36, "glpat-" + "b" * 20
+        out = R(f"{a} and {b} and TOKEN=zzzzzzzzzzzz")
+        for secret in (a, b, "zzzzzzzzzzzz"):
+            self.assertNotIn(secret, out)
+        self.assertEqual(out.count(redact.HIDDEN), 3)
+
+    def test_url_password_with_odd_characters(self):
+        out = R("redis://default:p%40ss!word#x@cache:6379/0")
+        self.assertNotIn("p%40ss", out)
+        self.assertIn("redis://default:[hidden]@cache:6379/0", out)
+
+    def test_none_and_empty_pass_through(self):
+        self.assertIsNone(R(None))
+        self.assertEqual(R(""), "")
+
 class TransportRedactionTests(unittest.TestCase):
     def make(self, enabled=True):
         cfg = types.SimpleNamespace(api="https://x/", bot_token="t", redact_secrets=enabled)

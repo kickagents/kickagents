@@ -64,5 +64,74 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(render.ktok(None), "0")
 
 
+class RenderEdgeTests(unittest.TestCase):
+    def test_headers_become_bold_and_are_escaped(self):
+        self.assertEqual(render.md_to_html("## Results <v2>"), "<b>Results &lt;v2&gt;</b>")
+        self.assertEqual(render.md_to_html("#hashtag"), "#hashtag")           # no space: not a header
+
+    def test_code_blocks_without_a_language(self):
+        self.assertEqual(render.md_to_html("```a<b```"), "<pre>a&lt;b</pre>")
+        self.assertEqual(render.md_to_html("```\nx = 1\n```"), "<pre>x = 1</pre>")
+        # a first line with a space or a long word is code, not a language
+        self.assertEqual(render.md_to_html("```echo hi\nmore\n```"), "<pre>echo hi\nmore</pre>")
+        self.assertNotIn("language-", render.md_to_html("```" + "x" * 20 + "\ny\n```"))
+
+    def test_markup_inside_code_is_not_formatted(self):
+        html = render.md_to_html("```\n**not bold** <i>\n```")
+        self.assertIn("**not bold** &lt;i&gt;", html)
+        self.assertNotIn("<b>", html)
+
+    def test_a_language_cannot_inject_html(self):
+        html = render.md_to_html('```"><b>\ncode\n```')
+        self.assertNotIn('"><b>', html)
+        self.assertTrue(_balanced(html))
+
+    def test_strip_tags_unescapes(self):
+        self.assertEqual(render.strip_tags("<b>a &lt;b&gt; &amp; c</b>"), "a <b> & c")
+
+    def test_section_starts(self):
+        for line in ("🔴 bug", "# Title", "---", "**[High]** x", "─── part"):
+            self.assertTrue(render.is_section_start(line), line)
+        for line in ("", "   ", "plain", "**bold**", "#tag"):
+            self.assertFalse(render.is_section_start(line), line)
+
+    def test_a_heading_is_not_left_at_the_end_of_a_message(self):
+        text = "a" * 40 + "\n" + "b" * 40 + "\n## Next\n" + "c" * 40
+        chunks = render.split_md(text, limit=95)
+        self.assertTrue(all(not c.rstrip().endswith("## Next") for c in chunks), chunks)
+        self.assertTrue(any(c.startswith("## Next") for c in chunks), chunks)
+
+    def test_an_overlong_line_is_cut_hard(self):
+        chunks = render.split_md("x" * 250, limit=100)
+        self.assertEqual([len(c) for c in chunks], [100, 100, 50])
+
+    def test_a_split_code_block_is_closed_and_reopened_with_its_language(self):
+        body = "\n".join(f"print({i})" for i in range(60))
+        chunks = render.split_md("```python\n" + body + "\n```", limit=120)
+        self.assertGreater(len(chunks), 2)
+        for ch in chunks:
+            self.assertEqual(ch.count("```") % 2, 0)
+            self.assertTrue(ch.startswith("```python"), ch[:20])
+        self.assertEqual("\n".join(chunks).count("print("), 60)
+
+    def test_reset_suffix(self):
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc)
+        self.assertEqual(render.reset_suffix(""), "")
+        self.assertEqual(render.reset_suffix(None), "")
+        self.assertEqual(render.reset_suffix("not a date"), "")
+        past = (now - timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+        self.assertRegex(render.reset_suffix(past), r"^ \(resets \w{3} \d\d:\d\d\)$")
+        soon = (now + timedelta(minutes=30, seconds=30)).isoformat()
+        self.assertRegex(render.reset_suffix(soon), r", in (29|30)m\)$")
+        later = (now + timedelta(hours=2, minutes=5, seconds=30)).isoformat()
+        self.assertRegex(render.reset_suffix(later), r", in 2h (4|5)m\)$")
+
+    def test_bar_clamps(self):
+        self.assertEqual(render.bar(-5), render.bar(0))
+        self.assertEqual(render.bar(250), render.bar(100))
+        self.assertEqual(render.ktok("12"), "12")
+        self.assertEqual(render.ktok("x"), "0")
+
 if __name__ == "__main__":
     unittest.main()

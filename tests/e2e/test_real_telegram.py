@@ -1,9 +1,14 @@
 """Real-Telegram E2E: the real bot process, real Telegram (test environment), a real user
 account tapping real buttons. Opt-in (KICKAGENTS_E2E=1), see README.md. Agents are fake.
 
-Scenarios: pairing by deep link, the home panel and project choice by buttons, a task with
-the progress card and the final answer as its own message, Approve/Deny of a permission
-request, Stop on a running task, a stale button after a restart.
+Scenarios: pairing by deep link and the setup wizard, a task with the progress card and the
+final answer as its own message, the home panel and project choice by buttons, Allow of a
+permission request, Stop on a running task, a secret masked on the way out, a button sent
+before a restart still working after it (with what setup saved, as start.sh restarts it).
+
+The same journeys run against the local fake Bot API in tests/integration/test_it_journeys.py
+on every run; this tier only adds what a fake cannot show (real rendering, edits, buttons,
+rate limits). Keep the expected texts in step with that module.
 """
 
 import json
@@ -70,11 +75,29 @@ class RealTelegram(unittest.TestCase):
                "TG_AGENT_CURSOR_BIN": os.path.join(cls.agents, "cursor-agent"),
                "KICKAGENTS_PRO_PATH": os.path.join(cls.tmp, "no-pro"),
                "KICKAGENTS_LICENSE_SERVER": "", "PYTHONUNBUFFERED": "1", "LANG": "en_US.UTF-8"}
-        cls.out = open(os.path.join(cls.tmp, "bot.out"), "ab")
+        # like start.sh: what setup saved (owner, projects, agent) wins over the first-run
+        # values, so a restart keeps the pairing instead of asking for the code again
+        sys.path.insert(0, ROOT)
+        from agentbot import envfile
+        saved = envfile.read(env["TG_AGENT_SECRETS_FILE"])
+        if "TG_ALLOWED_USER_IDS" in saved:
+            env.pop("TG_AGENT_SETUP_CODE", None)
+        env.update(saved)
+        out_path = os.path.join(cls.tmp, "bot.out")
+        cls.out = open(out_path, "ab")
         cls.proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "bin", "bot.py")],
                                     env=env, cwd=cls.tmp, stdout=cls.out,
                                     stderr=subprocess.STDOUT, start_new_session=True)
-        time.sleep(3)
+        deadline = time.monotonic() + 30                # an event with a deadline, not a sleep
+        while time.monotonic() < deadline:
+            with open(out_path, encoding="utf-8", errors="replace") as f:
+                if "bot started" in f.read():
+                    return
+            if cls.proc.poll() is not None:
+                break
+            time.sleep(0.2)
+        with open(out_path, encoding="utf-8", errors="replace") as f:
+            raise AssertionError("bot did not start:\n" + f.read()[-3000:])
 
     @classmethod
     def stop_bot(cls):
@@ -113,6 +136,18 @@ class RealTelegram(unittest.TestCase):
         recent = [(m.id, (m.raw_text or "")[:80]) for m in self.client.get_messages(self.bot, limit=8)]
         self.fail(f"no bot message with {needle!r} within {timeout}s; recent: {recent}")
 
+    def wait_button(self, data_prefix, timeout=30, after_id=0):
+        """Newest bot message that carries an inline button with this data prefix."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            for m in self.client.get_messages(self.bot, limit=15):
+                if m.id > after_id and not m.out and any(
+                        (getattr(b, "data", b"") or b"").decode("utf-8", "replace")
+                        .startswith(data_prefix) for row in (m.buttons or []) for b in row):
+                    return m
+            time.sleep(1.0)
+        self.fail(f"no button {data_prefix!r} within {timeout}s")
+
     def tap(self, message, data_prefix):
         for row in (message.buttons or []):
             for b in row:
@@ -137,10 +172,11 @@ class RealTelegram(unittest.TestCase):
     def test_2_task_progress_card_and_answer(self):
         nonce = secrets.token_hex(4)
         sent = self.say(f"[[scenario:tool]] check {nonce}")
-        card = self.wait_message("✅ Done in", after_id=sent.id)
-        self.assertIn("example.py", card.raw_text)
-        self.assertFalse(card.buttons)                       # Stop is gone after the run
-        self.wait_message("The file looks fine.", after_id=sent.id)
+        answer = self.wait_message("The file looks fine.", after_id=sent.id)
+        step = self.wait_message("example.py", after_id=sent.id)
+        self.assertLess(step.id, answer.id)                  # the step, then the answer
+        self.assertFalse(step.buttons)                       # a closed record: no Stop left
+        self.assertNotIn("**", answer.raw_text)              # markdown rendered, not raw
 
     def test_3_home_panel_by_buttons(self):
         sent = self.say("/menu")
@@ -159,9 +195,14 @@ class RealTelegram(unittest.TestCase):
 
     def test_5_stop_button_stops_the_task(self):
         sent = self.say("[[scenario:slow]] wait")
-        card = self.wait_message("⏳", after_id=sent.id)
+        card = self.wait_button("r:stop:", after_id=sent.id)      # the live card
         self.tap(card, "r:stop:")
-        self.wait_message("🛑 Stopped in", after_id=sent.id)
+        self.wait_message("Stopped after", after_id=sent.id)
+
+    def test_5b_secret_is_masked_on_the_way_out(self):
+        sent = self.say("[[scenario:secret]] show me")
+        answer = self.wait_message("keep it safe", after_id=sent.id)
+        self.assertNotIn("sk-ant-api03-AAAA", answer.raw_text)
 
     def test_6_stale_button_after_restart_redraws(self):
         sent = self.say("/project")

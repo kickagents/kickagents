@@ -178,5 +178,169 @@ class ProDownloadTests(unittest.TestCase):
             pro_download.install("KEY", "", self.dir)
 
 
+class ProDownloadEdgeTests(unittest.TestCase):
+    """Signature math, transport failures and partial downloads."""
+
+    setUp = ProDownloadTests.setUp
+    install = ProDownloadTests.install
+    assertRefused = ProDownloadTests.assertRefused
+
+    def doc(self, payload, sig):
+        return {"manifest": b64e(payload), "sig": b64e(sig)}
+
+    def test_signature_of_wrong_length_or_too_big_is_rejected(self):
+        payload = b'{"v":1}'
+        good = sign(payload)
+        self.assertTrue(pro_download._signature_ok(payload, good, TEST_N))
+        self.assertFalse(pro_download._signature_ok(payload, good[1:], TEST_N))
+        self.assertFalse(pro_download._signature_ok(payload, b"\x00" + good, TEST_N))
+        too_big = (TEST_N + 1).to_bytes(len(good), "big")      # s >= modulus
+        self.assertFalse(pro_download._signature_ok(payload, too_big, TEST_N))
+        self.assertFalse(pro_download._signature_ok(b'{"v":2}', good, TEST_N))  # other payload
+
+    def test_signed_but_unusable_manifest_is_refused(self):
+        keys = {"test": TEST_N}
+        for payload, text in ((b"not json", "malformed"), (b"\xff\xfe", "malformed"),
+                              (b"[1]", "unknown Pro manifest"), (b'{"v":2}', "unknown Pro manifest"),
+                              (b'{"file":"x"}', "unknown Pro manifest")):
+            with self.assertRaisesRegex(pro_download.DownloadError, text):
+                pro_download.verify_manifest(self.doc(payload, sign(payload)), keys)
+        for bad in ({"manifest": "!!!", "sig": "x"}, {"sig": "AA"}, {"manifest": 1, "sig": 2}, []):
+            with self.assertRaisesRegex(pro_download.DownloadError, "malformed"):
+                pro_download.verify_manifest(bad, keys)
+
+    def test_any_pinned_key_may_sign(self):
+        payload = b'{"v":1,"version":"1"}'
+        doc = self.doc(payload, sign(payload))
+        self.assertEqual(pro_download.verify_manifest(doc, {"old": OTHER_N, "new": TEST_N})["version"], "1")
+
+    def test_version_compare_treats_garbage_as_oldest(self):
+        self.assertEqual(pro_download._version_key("1.10.0"), (1, 10, 0))
+        self.assertGreater(pro_download._version_key("1.10"), pro_download._version_key("1.9.9"))
+        self.assertEqual(pro_download._version_key("1.x"), ())
+        self.assertEqual(pro_download._version_key(None), ())
+
+    def test_garbage_installed_version_does_not_block_an_update(self):
+        os.makedirs(self.dir)
+        for content in ("not json", "[1, 2]", json.dumps({"version": "dev"})):
+            with open(os.path.join(self.dir, pro_download.INSTALLED), "w") as f:
+                f.write(content)
+            self.assertEqual(self.install(FakeServer(archive({MOD: b"b"}))), "1.2.0")
+
+    def test_unreachable_server_and_bad_json_are_explained(self):
+        def down(url, key, timeout=30):
+            raise urllib.error.URLError("refused")
+        with self.assertRaisesRegex(pro_download.DownloadError, "cannot reach .*URLError"):
+            self.install(down)
+        bad_json = mock.Mock(return_value=io.BytesIO(b"<html>"))
+        with self.assertRaisesRegex(pro_download.DownloadError, "cannot reach .*JSONDecodeError"):
+            self.install(bad_json)
+
+    def test_signature_fetch_failures_download_nothing(self):
+        srv = FakeServer(archive({MOD: b"b"}))
+
+        def failing(exc):
+            def opener(url, key, timeout=30):
+                if url.endswith(".sig"):
+                    srv.seen.append((url, key))
+                    raise exc
+                return srv(url, key)
+            return opener
+
+        for exc, text in ((urllib.error.HTTPError("u", 500, "x", {}, None), "error 500"),
+                          (ConnectionResetError(), "cannot read the Pro signature"),
+                          (TimeoutError(), "cannot read the Pro signature")):
+            srv.seen.clear()
+            self.assertRefused(failing(exc), text)
+            self.assertFalse(any(u.endswith(".tar.gz") for u, _ in srv.seen))
+        srv2 = FakeServer(archive({MOD: b"b"}))
+        opener = mock.Mock(side_effect=lambda url, key, timeout=30:
+                           io.BytesIO(b"garbage") if url.endswith(".sig") else srv2(url, key))
+        self.assertRefused(opener, "cannot read the Pro signature")
+
+    def test_oversized_signature_document_is_cut_and_refused(self):
+        srv = FakeServer(archive({MOD: b"b"}))
+        huge = json.dumps({"manifest": "A" * pro_download.MAX_SIG, "sig": "A"}).encode()
+        opener = mock.Mock(side_effect=lambda url, key, timeout=30:
+                           io.BytesIO(huge) if url.endswith(".sig") else srv(url, key))
+        self.assertRefused(opener, "cannot read the Pro signature")
+
+    def _install_previous(self):
+        self.assertEqual(self.install(FakeServer(archive({MOD: b"old"}), version="1.0.0")), "1.0.0")
+
+    def _assert_previous_kept(self):
+        with open(os.path.join(self.dir, MOD), "rb") as f:
+            self.assertEqual(f.read(), b"old")
+        self.assertEqual(pro_download.installed_version(self.dir), "1.0.0")
+        self.assertEqual(sorted(os.listdir(self.dir)), sorted([MOD, pro_download.INSTALLED]))
+
+    def test_broken_download_leaves_the_installed_pro_untouched(self):
+        self._install_previous()
+        srv = FakeServer(archive({MOD: b"new"}), version="1.1.0")
+
+        class Broken(io.BytesIO):
+            def read(self, n=-1):
+                if self.tell():
+                    raise ConnectionResetError("peer reset")
+                return super().read(4)
+
+        opener = mock.Mock(side_effect=lambda url, key, timeout=30:
+                           Broken(srv.blob) if url.endswith(".tar.gz") else srv(url, key))
+        with self.assertRaisesRegex(pro_download.DownloadError, "download failed .*ConnectionResetError"):
+            self.install(opener)
+        self._assert_previous_kept()
+
+    def test_truncated_download_is_refused(self):
+        self._install_previous()
+        srv = FakeServer(archive({MOD: b"new"}), version="1.1.0")
+        opener = mock.Mock(side_effect=lambda url, key, timeout=30:
+                           io.BytesIO(srv.blob[:-5]) if url.endswith(".tar.gz") else srv(url, key))
+        with self.assertRaisesRegex(pro_download.DownloadError, "does not match the signed"):
+            self.install(opener)
+        self._assert_previous_kept()
+
+    def test_download_bigger_than_the_limit_is_stopped(self):
+        blob = archive({MOD: b"b"})
+        srv = FakeServer(blob)
+        with mock.patch.object(pro_download, "MAX_SIZE", len(blob) - 1):
+            self.assertRefused(srv, "too large")
+        self.assertEqual(os.listdir(self.dir), [])            # the temp folder is gone too
+
+    def test_archive_with_two_modules_is_refused(self):
+        other = MOD.replace("darwin", "linux")
+        self.assertRefused(FakeServer(archive({MOD: b"a", other: b"b"})), "unexpected")
+
+    def test_symlink_named_like_the_module_is_ignored(self):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            info = tarfile.TarInfo(MOD)
+            info.type, info.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            tar.addfile(info)
+        self.assertRefused(FakeServer(buf.getvalue()), "unexpected")
+
+    def test_reinstall_does_not_add_the_folder_to_sys_path_twice(self):
+        self.install(FakeServer(archive({MOD: b"b"})))
+        self.install(FakeServer(archive({MOD: b"c"}), version="1.2.1"))
+        self.assertEqual(sys.path.count(self.dir), 1)
+
+    def test_real_opener_sends_the_key_only_as_a_header(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            pro_download._get("https://srv/v1/updates", "  KEY \n", timeout=5)
+        req = urlopen.call_args[0][0]
+        self.assertEqual(req.get_header("X-license-key"), "KEY")
+        self.assertEqual(req.get_header("User-agent"), "kickagents")
+        self.assertNotIn("KEY", req.full_url)
+        self.assertEqual(urlopen.call_args[1], {"timeout": 5})
+
+    def test_installed_checks_the_import_system(self):
+        with mock.patch("importlib.util.find_spec", return_value=object()):
+            self.assertTrue(pro_download.installed())
+        with mock.patch("importlib.util.find_spec", return_value=None):
+            self.assertFalse(pro_download.installed())
+        for exc in (ImportError, ValueError):
+            with mock.patch("importlib.util.find_spec", side_effect=exc):
+                self.assertFalse(pro_download.installed())
+
+
 if __name__ == "__main__":
     unittest.main()

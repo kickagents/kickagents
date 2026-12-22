@@ -101,10 +101,12 @@ class BotProcess:
         self.env.update(extra_env or {})
         self.proc = None
         self.out_path = os.path.join(self.tmp, "bot.out")
+        # the command that starts the bot; suites of add-ons replace it with a launcher
+        self.argv = [sys.executable, os.path.join(ROOT, "bin", "bot.py")]
 
     def start(self):
         self.out = open(self.out_path, "ab")
-        self.proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "bin", "bot.py")],
+        self.proc = subprocess.Popen(self.argv,
                                      env=self.env, cwd=self.tmp, stdout=self.out,
                                      stderr=subprocess.STDOUT, start_new_session=True)
         deadline = time.monotonic() + 15
@@ -143,6 +145,30 @@ class BotProcess:
     def restart(self):
         self.stop()
         return self.start()
+
+    def crash(self):
+        """End the bot the hard way (SIGKILL on macOS/Linux, TerminateProcess on Windows):
+        no shutdown code runs, as after a power cut or an out-of-memory kill. Its agents
+        keep running, as in `stop`."""
+        if self.proc and self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait(10)
+        if getattr(self, "out", None):
+            self.out.close()
+
+    def load_secrets(self):
+        """Read secrets.env into the bot's environment the way start.sh, launchd, systemd
+        and the Windows task do before they start the bot: what setup saved there (owner,
+        projects, agent) is what a real restart sees."""
+        if ROOT not in sys.path:
+            sys.path.insert(0, ROOT)
+        from agentbot import envfile
+        saved = envfile.read(self.env["TG_AGENT_SECRETS_FILE"])
+        self.env.update(saved)
+        for name in ("TG_ALLOWED_USER_IDS", "TG_AGENT_SETUP_CODE"):
+            if name not in saved and not self.env.get(name):
+                self.env.pop(name, None)        # unset, not empty, like a real install
+        return saved
 
     def close(self):
         self.stop(agents=True)

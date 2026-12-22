@@ -261,5 +261,291 @@ class PidAliveTests(unittest.TestCase):
         self.assertTrue(oscompat.pid_alive(os.getpid()))
 
 
+POSIX = unittest.skipIf(os.name == "nt", "POSIX process groups")
+
+
+class DescendantsTests(unittest.TestCase):
+    def test_ps_failing_means_no_children(self):
+        import subprocess
+        for exc in (OSError("no ps"), subprocess.TimeoutExpired("ps", 5)):
+            with mock.patch("subprocess.run", side_effect=exc):
+                self.assertEqual(oscompat.descendants(1), [])
+
+    def test_the_whole_tree_once_even_with_a_loop_and_noise(self):
+        out = "  PID PPID\n 10 1\n 11 10\n garbage\n 12 11\n 10 12\n 20 2\n x 1\n"
+        with mock.patch("subprocess.run", return_value=mock.Mock(stdout=out)):
+            self.assertEqual(oscompat.descendants(1), [10, 11, 12])
+            self.assertEqual(oscompat.descendants(99), [])
+
+
+@POSIX
+class PosixSignalTests(unittest.TestCase):
+    """kill_tree, kill_group, kill_session with the process calls replaced: who is signalled."""
+
+    OWN = 100
+
+    def patched(self, groups, killpg=None, kill=None):
+        def getpgid(pid):
+            g = groups.get(pid, ProcessLookupError)
+            if isinstance(g, type) and issubclass(g, BaseException):
+                raise g()
+            return g
+        self.killpg, self.kill = mock.Mock(side_effect=killpg), mock.Mock(side_effect=kill)
+        import contextlib
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch("os.getpgid", side_effect=getpgid))
+        stack.enter_context(mock.patch("os.killpg", self.killpg))
+        stack.enter_context(mock.patch("os.kill", self.kill))
+        return stack
+
+    def test_kill_tree_signals_every_group_but_the_bots(self):
+        groups = {0: self.OWN, 5: 5, 6: self.OWN, 7: PermissionError, 8: 8}
+        with mock.patch.object(oscompat, "descendants", return_value=[6, 7, 8]), \
+                self.patched(groups, killpg=ProcessLookupError()):
+            oscompat.kill_tree(5, oscompat.SIGTERM)
+        self.assertEqual(sorted(c.args[0] for c in self.killpg.call_args_list), [5, 8])
+        self.assertNotIn(self.OWN, [c.args[0] for c in self.killpg.call_args_list])
+        self.kill.assert_called_once_with(6, oscompat.SIGTERM)     # the child in our group alone
+
+    def test_kill_tree_of_a_process_already_gone(self):
+        with mock.patch.object(oscompat, "descendants", return_value=[]), \
+                self.patched({0: self.OWN}):
+            oscompat.kill_tree(5)
+        self.killpg.assert_not_called()
+        self.kill.assert_not_called()
+
+    def test_a_child_that_vanishes_mid_stop_is_skipped(self):
+        calls = {"n": 0}
+
+        def flaky(pid):
+            calls["n"] += 1
+            if pid == 6 and calls["n"] > 3:
+                raise ProcessLookupError()
+            return {0: self.OWN, 5: 5, 6: self.OWN}[pid]
+        with mock.patch.object(oscompat, "descendants", return_value=[6]), \
+                mock.patch("os.getpgid", side_effect=flaky), mock.patch("os.killpg"), \
+                mock.patch("os.kill") as kill:
+            oscompat.kill_tree(5)
+        kill.assert_not_called()
+
+    def test_kill_group(self):
+        with self.patched({9: 90}):
+            oscompat.kill_group(9)
+        self.killpg.assert_called_once_with(90, oscompat.SIGTERM)
+        with self.patched({}):
+            oscompat.kill_group(9)                    # gone already: nothing raised
+        self.killpg.assert_not_called()
+
+    def test_kill_session_falls_back_to_the_process(self):
+        with self.patched({}, killpg=OSError()):
+            oscompat.kill_session(33)
+        self.killpg.assert_called_once_with(33, oscompat.SIGKILL)
+        self.kill.assert_called_once_with(33, oscompat.SIGKILL)
+        with self.patched({}, killpg=OSError(), kill=OSError()):
+            oscompat.kill_session(33)                 # both fail: still quiet
+
+    def test_detach_session_when_already_a_leader(self):
+        with mock.patch("os.setsid", side_effect=PermissionError()) as setsid:
+            oscompat.detach_session()
+        setsid.assert_called_once()
+
+    def test_on_terminate_returns_the_old_handler(self):
+        import signal
+        old = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, old)
+        handler = mock.Mock()
+        self.assertEqual(oscompat.on_terminate(handler), old)
+        self.assertIs(signal.getsignal(signal.SIGTERM), handler)
+
+    def test_pid_alive_unknown_on_other_errors(self):
+        with mock.patch("os.kill", side_effect=OSError("EINVAL")):
+            self.assertIsNone(oscompat.pid_alive(123))
+
+
+class WindowsBranchTests(unittest.TestCase):
+    """The Windows branches that need no real Windows API (switched with IS_WINDOWS)."""
+
+    def setUp(self):
+        p = mock.patch.object(oscompat, "IS_WINDOWS", True)
+        p.start()
+        self.addCleanup(p.stop)
+        self.addCleanup(oscompat._JOBS.clear)
+
+    def test_session_helpers_use_taskkill_or_nothing(self):
+        with mock.patch("subprocess.run") as run, mock.patch("os.setsid", create=True) as setsid:
+            oscompat.kill_session(5)
+            oscompat.detach_session()
+            self.assertIsNone(oscompat.on_terminate(mock.Mock()))
+        self.assertEqual(run.call_args.args[0], ["taskkill", "/PID", "5", "/T", "/F"])
+        setsid.assert_not_called()
+
+    def test_a_failing_taskkill_is_quiet(self):
+        import subprocess
+        for exc in (OSError("no taskkill"), subprocess.TimeoutExpired("taskkill", 15)):
+            with mock.patch("subprocess.run", side_effect=exc):
+                oscompat.kill_tree(5)
+
+    def test_a_job_that_cannot_take_the_process_is_closed(self):
+        k = mock.Mock()
+        k.CreateJobObjectW.return_value = 300
+        k.AssignProcessToJobObject.return_value = 0
+        with mock.patch.object(oscompat, "_kernel32", return_value=k), _fake_wintypes():
+            oscompat.track(mock.Mock(pid=1, _handle=2))
+        k.CloseHandle.assert_called_once_with(300)
+        self.assertEqual(oscompat._JOBS, {})
+
+    def test_no_job_or_a_failing_api_never_fails_the_run(self):
+        k = mock.Mock()
+        k.CreateJobObjectW.return_value = 0                   # no job
+        with mock.patch.object(oscompat, "_kernel32", return_value=k), _fake_wintypes():
+            oscompat.track(mock.Mock(pid=1, _handle=2))
+        k.AssignProcessToJobObject.assert_not_called()
+        with mock.patch.object(oscompat, "_kernel32", side_effect=OSError("no kernel32")), \
+                _fake_wintypes():
+            oscompat.track(mock.Mock(pid=1, _handle=2))
+        self.assertEqual(oscompat._JOBS, {})
+
+    def test_closing_an_unknown_or_broken_job(self):
+        self.assertFalse(oscompat._close_job(404))
+        oscompat._JOBS[5] = (mock.Mock(), 50)
+        with mock.patch.object(oscompat, "_kernel32", side_effect=OSError("gone")), _fake_wintypes():
+            self.assertFalse(oscompat._close_job(5, terminate=True))
+        self.assertNotIn(5, oscompat._JOBS)
+        with mock.patch.object(oscompat, "_close_job", return_value=False), \
+                mock.patch("subprocess.run") as run:
+            oscompat.kill_tree(5)                              # job lost: taskkill instead
+        run.assert_called_once()
+
+    def pid_alive(self, opened=7, last_error=0, got=1, code=259):
+        import ctypes
+        import types
+
+        class DWORD:
+            value = 0
+        k = mock.Mock()
+        k.OpenProcess.return_value = opened
+
+        def get_exit(handle, ref):
+            ref.value = code
+            return got
+        k.GetExitCodeProcess.side_effect = get_exit
+        fake = types.SimpleNamespace(HANDLE=lambda h: h, DWORD=DWORD)
+        with mock.patch.object(oscompat, "_kernel32", return_value=k), \
+                mock.patch.dict(sys.modules, {"ctypes.wintypes": fake}), \
+                mock.patch.object(ctypes, "wintypes", fake, create=True), \
+                mock.patch.object(ctypes, "byref", side_effect=lambda x: x), \
+                mock.patch.object(ctypes, "get_last_error", return_value=last_error, create=True):
+            out = oscompat._pid_alive_windows(55)
+        return out, k
+
+    def test_pid_alive_windows_answers(self):
+        out, k = self.pid_alive()
+        self.assertIs(out, True)
+        k.CloseHandle.assert_called_once_with(7)
+        self.assertIs(self.pid_alive(code=0)[0], False)                    # exited
+        self.assertIsNone(self.pid_alive(got=0)[0])                        # no answer
+        self.assertIs(self.pid_alive(opened=0, last_error=87)[0], False)   # no such pid
+        self.assertIsNone(self.pid_alive(opened=0, last_error=5)[0])       # access denied
+
+    def test_profile_check_without_a_profile(self):
+        with mock.patch.dict(os.environ, {"USERPROFILE": ""}):
+            self.assertFalse(oscompat._in_profile("/x/secrets.env"))
+        with mock.patch.dict(os.environ, {"USERPROFILE": "/p"}), \
+                mock.patch("os.path.abspath", side_effect=ValueError("bad path")):
+            self.assertFalse(oscompat._in_profile("/p/x"))
+
+    def test_current_user_from_whoami_and_cached(self):
+        oscompat._USER.clear()
+        self.addCleanup(oscompat._USER.clear)
+        out = '"pc\\ann","S-1-5-21-1-2-3-1001"\r\n'
+        with mock.patch("subprocess.run", return_value=mock.Mock(stdout=out)) as run:
+            self.assertEqual(oscompat._current_user(), "*S-1-5-21-1-2-3-1001")
+            self.assertEqual(oscompat._current_user(), "*S-1-5-21-1-2-3-1001")
+        run.assert_called_once()
+
+    def test_no_user_means_no_acl_and_a_note(self):
+        oscompat._USER.clear()
+        self.addCleanup(oscompat._USER.clear)
+        err = mock.Mock()
+        with mock.patch("subprocess.run", return_value=mock.Mock(stdout="")), \
+                mock.patch.dict(os.environ, {"USERNAME": "", "USERPROFILE": "/nowhere"}), \
+                mock.patch.object(sys, "stderr", err):
+            self.assertFalse(oscompat._private_acl("/elsewhere/secrets.env"))
+        self.assertIn("cannot tell the current user", err.write.call_args.args[0])
+        self.assertEqual(oscompat._USER, [])                   # not cached: asked again next time
+        err.write.side_effect = OSError("no stderr")
+        with mock.patch("subprocess.run", return_value=mock.Mock(stdout="")), \
+                mock.patch.dict(os.environ, {"USERNAME": ""}), mock.patch.object(sys, "stderr", err):
+            self.assertFalse(oscompat._private_acl("/x"))     # even the note may fail
+
+    def test_user_without_a_domain(self):
+        oscompat._USER.clear()
+        self.addCleanup(oscompat._USER.clear)
+        with mock.patch("subprocess.run", return_value=mock.Mock(stdout="")), \
+                mock.patch.dict(os.environ, {"USERNAME": "ann", "USERDOMAIN": ""}):
+            self.assertEqual(oscompat._current_user(), "ann")
+
+
+class FileHelperTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.dir, ignore_errors=True))
+
+    def _file(self, rel, text=""):
+        path = os.path.join(self.dir, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def test_cursor_with_node_next_to_the_launcher(self):
+        cmd = self._file("ca/agent.cmd")
+        self._file("ca/cursor-agent.ps1")
+        self._file("ca/node.exe")
+        base = os.path.dirname(cmd)
+        self.assertEqual(oscompat._cursor_launch(cmd),
+                         [os.path.join(base, "node.exe"), os.path.join(base, "index.js")])
+
+    def test_cursor_versions_without_node_are_not_used(self):
+        cmd = self._file("ca/agent.cmd")
+        self._file("ca/cursor-agent.ps1")
+        self._file("ca/versions/2026.12.15-abc123/index.js")   # no node.exe
+        self._file("ca/versions/latest/node.exe")              # not a version name
+        self.assertIsNone(oscompat._cursor_launch(cmd))
+
+    def test_an_unreadable_or_foreign_shim_is_no_script(self):
+        self.assertIsNone(oscompat._shim_script(self.dir))     # a folder: cannot be read
+        self.assertIsNone(oscompat._shim_script(os.path.join(self.dir, "missing.cmd")))
+        shim = self._file("x.cmd", SHIM)                          # the script is not there
+        self.assertIsNone(oscompat._shim_script(shim))
+
+    def test_empty_argv_and_names_elsewhere(self):
+        with mock.patch.object(oscompat, "IS_WINDOWS", True):
+            self.assertEqual(oscompat.resolve_argv([]), [])
+        with mock.patch.object(oscompat, "IS_WINDOWS", False):
+            self.assertEqual(oscompat.safe_filename("a\x00b"), "a_b")
+            self.assertEqual(oscompat.cmdline_too_long(["x" * 40000]), 0)
+        with mock.patch.object(oscompat, "IS_WINDOWS", True):
+            self.assertEqual(oscompat.cmdline_too_long(["x" * 100]), 0)
+            self.assertGreater(oscompat.cmdline_too_long(["x" * 40000]), oscompat.CMDLINE_LIMIT)
+
+    def test_birth_time(self):
+        import types
+        self.assertEqual(oscompat.birth_time(types.SimpleNamespace(st_birthtime=12)), 12.0)
+        self.assertIsNone(oscompat.birth_time(types.SimpleNamespace(st_birthtime=0)))
+        self.assertIsNone(oscompat.birth_time(types.SimpleNamespace()))
+
+    @POSIX
+    def test_a_second_lock_on_the_same_file_is_refused(self):
+        path = os.path.join(self.dir, "bot.lock")
+        first = oscompat.lock_single(path)
+        self.addCleanup(first.close)
+        self.assertIsNotNone(first)
+        self.assertIsNone(oscompat.lock_single(path))
+        first.close()
+        again = oscompat.lock_single(path)
+        self.assertIsNotNone(again)
+        again.close()
+
 if __name__ == "__main__":
     unittest.main()
