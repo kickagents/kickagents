@@ -426,6 +426,8 @@ def ask_bot(path, key, tool, tool_input):
         if not buf.strip():                 # closed without a decision: not the owner's "no"
             return False, NO_ANSWER
         answer = json.loads(buf.decode("utf-8"))
+        if not isinstance(answer, dict):  # `[]`, `null`, `"yes"`: no decision
+            raise ValueError("the reply is not a JSON object")
     except (ConnectionResetError, ConnectionAbortedError):
         # Windows reports a socket the bot closed without a decision as a reset
         return False, NO_ANSWER
