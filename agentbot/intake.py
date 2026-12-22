@@ -29,6 +29,7 @@ def _prune_uploads(d, now=None):
 ALBUM_WINDOW_SEC = 1.5      # Telegram delivers an album as separate messages
 SPLIT_MIN_LEN = 3500        # clients split text over 4096 chars into several messages
 SPLIT_WINDOW_SEC = 2.0      # ...which arrive back to back; wait this long for the rest
+STOPPING_GRACE_SEC = 3.0    # a stopped request releases the chat this soon after "Stopped"
 
 
 def _attachment_meta(msg):
@@ -231,13 +232,20 @@ class IntakeMixin:
         """Mark the chat busy in one step, before slow work (downloads). The poll loop and the
         album/long-message timers can reach this at the same time; without the lock both could
         start an agent on the same session. Returns False (and says so) if a request runs."""
-        with self._run_lock:
-            if st.running:
-                busy = True
-            else:
-                busy = False
-                st.running = True
-                st.cancelled = False
+        deadline = time.monotonic() + STOPPING_GRACE_SEC
+        while True:
+            with self._run_lock:
+                busy = st.running
+                if not busy:
+                    st.running = True
+                    st.cancelled = False
+                    break
+                # a stopped request says "Stopped" a moment before it releases the chat:
+                # wait for that instead of answering "already running"
+                stopping = st.cancelled
+            if not stopping or time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
         if busy:
             self.tg.send(chat_id, "⏳ A request is already running. /cancel to stop it.")
         return not busy

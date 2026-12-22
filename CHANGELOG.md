@@ -6,6 +6,8 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+- A message sent right after Stop no longer gets "A request is already running": the bot
+  waits up to 3 seconds for the stopped request to release the chat.
 - Claude's default formatting note (appended to its system prompt) is now neutral: bold
   headers, fenced code with a language tag, short lines and paragraphs. The code-review
   persona it carried (severity emoji legend, a Java example) is gone.
