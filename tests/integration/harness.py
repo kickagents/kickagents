@@ -101,10 +101,12 @@ class BotProcess:
         self.env.update(extra_env or {})
         self.proc = None
         self.out_path = os.path.join(self.tmp, "bot.out")
+        # the command that starts the bot; suites of add-ons replace it with a launcher
+        self.argv = [sys.executable, os.path.join(ROOT, "bin", "bot.py")]
 
     def start(self):
         self.out = open(self.out_path, "ab")
-        self.proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "bin", "bot.py")],
+        self.proc = subprocess.Popen(self.argv,
                                      env=self.env, cwd=self.tmp, stdout=self.out,
                                      stderr=subprocess.STDOUT, start_new_session=True)
         deadline = time.monotonic() + 15

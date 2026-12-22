@@ -109,6 +109,10 @@ class FakeTelegram:
         m.update(extra)
         return m
 
+    def push_update(self, update):
+        """Any other update (pre_checkout_query, successful_payment, ...), as given."""
+        self._push(dict(update))
+
     def push_text(self, user_id, text, chat_type="private"):
         self._push({"message": self._msg(user_id, chat_type, text=text)})
 
@@ -218,6 +222,8 @@ class FakeTelegram:
                 ctype = self.headers.get("Content-Type", "")
                 if ctype.startswith("multipart/form-data"):
                     params = _parse_multipart(body, ctype)
+                elif ctype.startswith("application/json"):
+                    params = _flatten_json(body)
                 else:
                     params = {k: v[0] for k, v in urllib.parse.parse_qs(body.decode()).items()}
                 self._reply(*fake._dispatch(method, params))
@@ -359,6 +365,26 @@ class FakeTelegram:
             return {"ok": True, "result": {"id": 42, "is_bot": True, "username": "test_bot"}}
         # setMyCommands, answerCallbackQuery, sendChatAction, setMyName, ... : accept
         return {"ok": True, "result": True}
+
+
+def _flatten_json(body):
+    """A JSON request body (as other Bot API clients send, e.g. the store bot) in the shape
+    of a form: objects and arrays as JSON text, numbers and booleans as text."""
+    try:
+        data = json.loads(body.decode("utf-8") or "{}")
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for name, value in data.items():
+        if isinstance(value, (dict, list)):
+            out[name] = json.dumps(value)
+        elif isinstance(value, bool):
+            out[name] = "true" if value else "false"
+        elif value is not None:
+            out[name] = str(value)
+    return out
 
 
 def _parse_multipart(body, ctype):
