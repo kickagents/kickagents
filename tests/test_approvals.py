@@ -2,6 +2,7 @@
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -453,6 +454,102 @@ class BrokerTests(unittest.TestCase):
         decision = json.loads(json.loads(r.stdout)["result"]["content"][0]["text"])
         self.assertEqual(decision["behavior"], "deny")
 
+
+class BrokerEdgeTests(unittest.TestCase):
+    """Odd taps, a broken progress card, rules per chat, previews."""
+
+    setUp, tearDown = BrokerTests.setUp, BrokerTests.tearDown
+    ask_async, wait_card, rid, tap = (BrokerTests.ask_async, BrokerTests.wait_card,
+                                      BrokerTests.rid, BrokerTests.tap)
+
+    def test_an_unknown_choice_denies(self):
+        t, out = self.ask_async()
+        self.wait_card()
+        self.tap(f"ap:{self.rid(1)}:maybe")
+        t.join(3)
+        self.assertEqual(out["r"], (False, "The owner denied this."))
+        self.assertEqual(self.tg.cbq[-1], "Denied")
+
+    def test_malformed_button_data_is_answered_and_changes_nothing(self):
+        t, out = self.ask_async()
+        self.wait_card()
+        for data in ("ap:", "ap", f"ap:{self.rid(1)}"):
+            self.tap(data)
+        self.assertEqual(self.tg.cbq[0], None)
+        self.assertFalse(t.join(0.2) or out)                   # still waiting
+        self.tap(f"ap:{self.rid(1)}:n")
+        t.join(3)
+
+    def test_a_double_tap_resolves_once(self):
+        t, out = self.ask_async()
+        self.wait_card()
+        rid = self.rid(1)
+        req = self.broker.requests[rid]
+        self.tap(f"ap:{rid}:y")
+        t.join(3)
+        self.assertFalse(self.broker._resolve(req, False, "late", "late"))
+        self.assertEqual((req.allow, len(self.tg.edits)), (True, 1))
+
+    def test_a_broken_progress_card_does_not_block_the_decision(self):
+        card = mock.Mock()
+        card.update.side_effect = RuntimeError("telegram hiccup")
+        key = self.broker.register(7, "/tmp", "Claude", card)
+        with self.assertLogs(approvals.logger, "WARNING"):
+            t, out = self.ask_async(key=key)
+            self.wait_card()
+            self.tap(f"ap:{self.rid(1)}:y")
+            t.join(3)
+        self.assertEqual(out["r"], (True, ""))
+        self.assertEqual(card.waiting, "")
+
+    def test_forget_rules_is_per_chat(self):
+        t, out = self.ask_async()
+        self.wait_card()
+        self.tap(f"ap:{self.rid(1)}:a")
+        t.join(3)
+        self.broker.rules[(8, "/tmp")] = {"Bash: ls"}
+        self.broker.forget_rules(7)
+        self.assertEqual(list(self.broker.rules), [(8, "/tmp")])
+        t, out = self.ask_async()                               # asked again after /new
+        self.wait_card(2)
+        self.tap(f"ap:{self.rid(2)}:n")
+        t.join(3)
+
+    def test_a_client_that_closes_without_a_newline_is_still_answered(self):
+        with oscompat.connect(self.broker.path, timeout=5) as c:
+            c.sendall(json.dumps({"key": "forged", "tool_name": "Bash", "input": {}}).encode())
+            c.shutdown(socket.SHUT_WR)
+            reply = c.recv(4096)
+        self.assertEqual(json.loads(reply)["allow"], False)
+        self.assertEqual(self.tg.cards, [])
+
+    def test_a_non_string_key_is_not_a_run(self):
+        with oscompat.connect(self.broker.path, timeout=5) as c:
+            c.sendall(json.dumps({"key": 7, "tool_name": None, "input": None}).encode() + b"\n")
+            reply = json.loads(c.recv(4096))
+        self.assertEqual(reply["allow"], False)
+
+    def test_busy_refusal_survives_a_closed_client(self):
+        conn = mock.MagicMock()
+        conn.__enter__.return_value = conn
+        conn.sendall.side_effect = BrokenPipeError()
+        approvals.ApprovalBroker._refuse_busy(conn)
+        conn.__exit__.assert_called_once()
+
+
+class PreviewAndRuleEdgeTests(unittest.TestCase):
+    def test_preview_of_odd_inputs(self):
+        self.assertEqual(approvals.preview("X", "plain"), "plain")
+        self.assertEqual(approvals.preview("X", {"a": 1}), '{"a": 1}')
+        self.assertEqual(approvals.preview("X", {"command": "  "}), '{"command": "  "}')
+
+    def test_rules_for_odd_inputs(self):
+        self.assertEqual(approvals.rules_for("WebFetch", "not a dict"), ("WebFetch",))
+        self.assertIsNone(approvals.rules_for("Read", {"file_path": "rel.txt"}))   # no cwd
+        self.assertEqual(approvals.rules_for("Read", {"file_path": "rel.txt"}, "/proj"),
+                         (f"Read in {os.path.realpath('/proj')}",))
+        self.assertIsNone(approvals.rules_for("Bash", {"command": "echo 'unclosed"}))
+        self.assertIsNone(approvals.rules_for("Bash", {"command": "a ;& b"}))
 
 class TempDirTests(unittest.TestCase):
     """The broker's temp folder: named after the bot's pid, removed on exit, and a folder
