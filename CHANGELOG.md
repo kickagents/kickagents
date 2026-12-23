@@ -6,6 +6,8 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+- Approvals: a bot that closes the approval socket before reading the request (a broken pipe)
+  is reported as "no answer", like a reset, never as the owner's denial.
 - A message sent right after Stop no longer gets "A request is already running": the bot
   waits up to 3 seconds for the stopped request to release the chat.
 - Claude's default formatting note (appended to its system prompt) is now neutral: bold

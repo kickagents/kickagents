@@ -124,7 +124,7 @@ class AskBotTests(unittest.TestCase):
     def test_a_reset_is_no_answer(self):
         for name, mod, ask in HELPERS:
             with self.subTest(helper=name):
-                for exc in (ConnectionResetError(), ConnectionAbortedError()):
+                for exc in (ConnectionResetError(), ConnectionAbortedError(), BrokenPipeError()):
                     self.assertEqual(self.ask(ask, [exc])[0], (False, mod.NO_ANSWER))
                     self.assertEqual(self.ask(ask, connect_error=exc)[0], (False, mod.NO_ANSWER))
 
