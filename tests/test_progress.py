@@ -240,5 +240,45 @@ class FlakyLineTests(unittest.TestCase):
         self.assertEqual(closed, [(101, None), (77, None)])
         self.assertEqual(card.unclosed, [])
 
+    def test_still_offline_at_the_end_retries_later_with_backoff(self):
+        class Down(FakeTG):
+            fails = 2
+
+            def edit_message(self, chat_id, message_id, text, markup=None, html=False):
+                super().edit_message(chat_id, message_id, text, markup, html)
+                if self.fails:
+                    self.fails -= 1
+                    return False
+                return True
+        tg = Down()
+        card = progress.ProgressCard(tg, 1, "Claude · demo", "r:stop:1", min_interval=1)
+        delays = []
+        due = []                                   # what the timer thread would run
+        card._schedule = lambda delay, fn: (delays.append(delay), due.append(fn))
+        card.orphan(77)
+        card.close_spare("✅")                     # fails now and at +5 s, works at +15 s
+        while due:
+            due.pop(0)()
+        self.assertEqual(delays, list(progress.CLOSE_RETRY_DELAYS[:2]))
+        self.assertEqual([e[0] for e in tg.edits], [77, 77, 77])
+        self.assertEqual(card.unclosed, [])
+
+    def test_later_retries_give_up_after_the_last_delay(self):
+        class Never(FakeTG):
+            def edit_message(self, chat_id, message_id, text, markup=None, html=False):
+                super().edit_message(chat_id, message_id, text, markup, html)
+                return False
+        tg = Never()
+        card = progress.ProgressCard(tg, 1, "Claude · demo", "r:stop:1", min_interval=1)
+        delays = []
+        due = []
+        card._schedule = lambda delay, fn: (delays.append(delay), due.append(fn))
+        card.orphan(77)
+        card.close_spare("✅")
+        while due:
+            due.pop(0)()
+        self.assertEqual(delays, list(progress.CLOSE_RETRY_DELAYS))
+        self.assertEqual(len(tg.edits), 1 + len(progress.CLOSE_RETRY_DELAYS))
+
 if __name__ == "__main__":
     unittest.main()
