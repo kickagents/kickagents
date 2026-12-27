@@ -135,6 +135,23 @@ class PersistTests(unittest.TestCase):
         with open(self.path, "w", encoding="utf-8") as f:
             f.write(text)
 
+    def test_last_handled_update_survives_a_restart(self):
+        """CORE-E2E-21: the poll loop notes each update before it handles it."""
+        p = Persist(self.path)
+        self.assertIsNone(p.handled_upto())
+        p.mark_update(41)
+        p.mark_update(42)
+        self.assertEqual(Persist(self.path).handled_upto(), 42)
+
+    def test_old_or_damaged_update_marks_are_ignored(self):
+        p = Persist(self.path)
+        p.mark_update(42)
+        self.assertIsNone(p.handled_upto(now=p.data["updates"]["t"] + 25 * 3600))
+        for bad in ('{"updates": {"last": "42", "t": 1}}', '{"updates": [1]}',
+                    '{"updates": {"last": 0, "t": 1}}', '{"updates": {"last": 5}}'):
+            self.write(bad)
+            self.assertIsNone(Persist(self.path).handled_upto(), bad)
+
     def test_round_trip_restores_every_persisted_field(self):
         p = Persist(self.path)
         st = Store("/tmp").get(5)
@@ -207,14 +224,14 @@ class PersistTests(unittest.TestCase):
     def test_corrupt_json_starts_empty_and_is_overwritten(self):
         self.write("{not json")
         p = Persist(self.path)
-        self.assertEqual(p.data, {"chats": {}, "inflight": {}})
+        self.assertEqual(p.data, {"chats": {}, "inflight": {}, "updates": {}})
         p.save_chat(1, Store("/tmp").get(1))
         with open(self.path, encoding="utf-8") as f:
             self.assertIn("1", json.load(f)["chats"])
 
     def test_non_dict_json_is_ignored(self):
         self.write("[1, 2, 3]")
-        self.assertEqual(Persist(self.path).data, {"chats": {}, "inflight": {}})
+        self.assertEqual(Persist(self.path).data, {"chats": {}, "inflight": {}, "updates": {}})
 
     def test_binary_garbage_is_ignored(self):
         with open(self.path, "wb") as f:

@@ -298,6 +298,12 @@ class App(CommandsMixin, IntakeMixin):
         print(f"[ok] bot started ({self.hooks.edition} edition). "
               f"whitelist={sorted(self.cfg.allowed_ids) or 'EMPTY'}", flush=True)
         offset = None
+        # an update handled just before a crash comes back once more (its offset was never
+        # confirmed): skip it instead of running the same prompt twice (CORE-E2E-21)
+        try:
+            handled = self.persist.handled_upto()
+        except Exception:  # noqa: BLE001 - never stop the startup over the state file
+            handled = None
         while True:
             try:
                 resp = self.tg.get_updates(offset)
@@ -309,6 +315,14 @@ class App(CommandsMixin, IntakeMixin):
                 continue
             for upd in resp.get("result", []):
                 offset = upd["update_id"] + 1
+                if handled is not None and upd["update_id"] <= handled:
+                    logger.info("update %s was handled before the restart; skipped",
+                                upd["update_id"])
+                    continue
+                try:
+                    self.persist.mark_update(upd["update_id"])
+                except Exception as e:  # noqa: BLE001 - a full disk must not stop the bot
+                    logger.warning("cannot save the update id: %s", e)
                 try:
                     if upd.get("callback_query"):
                         self.handle_callback(upd["callback_query"])
