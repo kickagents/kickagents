@@ -6,6 +6,24 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+- Linux: the systemd unit runs `./start.sh service`, so the bot is the service's main
+  process. With `terminal`, a killed `start.sh` left its bot running unsupervised while
+  systemd started a second bot on the same token. Run `./install.sh` again to update the
+  unit.
+- A prompt is never run twice after a crash: the bot notes the last update it handled, so
+  the update Telegram hands out again after a restart (its offset was never confirmed) is
+  skipped.
+- Long answers are split by UTF-16 units, as Telegram counts its 4096 limit: a long line
+  of emoji was refused twice (HTML, then plain text) and the answer was lost.
+- Inline code next to bold (`` `a**b` **c** ``) no longer produces crossed tags that
+  Telegram refuses (the message then went out as plain text).
+- A 429 on a card edit keeps Telegram's real `retry_after` (it became 5 s), and the
+  closing edit of a run waits for it, so a finished card no longer keeps its Stop button.
+- Cards whose closing edit failed while the connection was down are closed when the run
+  ends, so no dead Stop button is left behind.
+- Cursor with `--stream-partial-output`: the full text that follows the deltas is no
+  longer shown and stored twice.
+
 - Approvals: a bot that closes the approval socket before reading the request (a broken pipe)
   is reported as "no answer", like a reset, never as the owner's denial.
 - A message sent right after Stop no longer gets "A request is already running": the bot
