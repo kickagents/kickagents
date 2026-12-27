@@ -68,7 +68,7 @@ def utf16_len(text):
 
 
 class FakeTelegram:
-    def __init__(self, token="123:TEST"):
+    def __init__(self, token="123:TEST", port=0):
         self.token = token
         self.cond = threading.Condition()
         self.updates = []              # pending updates (dicts without update_id)
@@ -92,7 +92,7 @@ class FakeTelegram:
         self.violations = []
         self.pushed_callbacks = []     # callback_query ids the "user" pressed
         self.answered = {}             # callback_query id -> number of answerCallbackQuery
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), self._handler())
         self.server.daemon_threads = True
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
