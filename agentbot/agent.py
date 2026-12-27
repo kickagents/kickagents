@@ -326,7 +326,10 @@ class Runner:
         no sound, so the caller notifies another way."""
         spare = self.card.take_spare() if self.card is not None else None
         if spare is not None:
-            return bool(self.tg.send(self.chat_id, text, silent=silent, into=spare))
+            used = bool(self.tg.send(self.chat_id, text, silent=silent, into=spare))
+            if not used:
+                self.card.orphan(spare)          # it still shows Stop: closed at the end
+            return used
         if silent:
             self.tg.send(self.chat_id, text, silent=True)
         else:
