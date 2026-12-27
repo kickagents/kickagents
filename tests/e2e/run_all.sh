@@ -6,11 +6,25 @@
 #                                          + the real-Telegram tier (test environment, opt-in)
 #   KICKAGENTS_LIVE=claude bash tests/e2e/run_all.sh
 #                                          + one real "reply PONG" per named agent CLI (costs tokens)
+#   KICKAGENTS_LIVE=claude KICKAGENTS_LIVE_K=3 bash tests/e2e/run_all.sh
+#                                          + pass^3 per named agent (create a file, answer; cost cap)
+#   KICKAGENTS_SERVICE=linux bash tests/e2e/run_all.sh
+#                                          + the Linux service tier: systemd in a Docker container
+#                                            (install N-1 and N, kill -9, reboot, uninstall)
+#   KICKAGENTS_SYSTEM_PYTHON=1 bash tests/e2e/run_all.sh
+#                                          + the whole suite again on macOS's /usr/bin/python3
+#   KICKAGENTS_FIXTURES_CHECK=1 bash tests/e2e/run_all.sh
+#                                          + re-record the CLI streams (cheapest models) and fail
+#                                            on new or vanished event types (costs tokens)
 #   KICKAGENTS_E2E_EXTRA="cmd1;cmd2" bash tests/e2e/run_all.sh
 #                                          + suites that live outside this repo (each command is
 #                                            run with bash -c from the repo root)
 #
-# Options: --only NAME (core, journeys, real-telegram, extra-N), --list.
+# The macOS (launchd) and Windows (Task Scheduler) service tiers run inside a VM only:
+# tests/e2e/service/macos_inside.sh and windows_inside.ps1 (see tests/e2e/README.md).
+#
+# Options: --only NAME (core, journeys, real-telegram, service-linux, system-python,
+# fixtures-check, extra-N; --only also runs an opt-in suite), --list.
 # Logs: one file per suite in $KICKAGENTS_E2E_REPORTS (default: a new temp folder), printed at
 # the end. Exit status: 0 only when every suite that ran passed; skipped suites do not fail.
 set -uo pipefail
@@ -23,7 +37,7 @@ mkdir -p "$REPORTS"
 ONLY=""
 case "${1:-}" in
   --only) ONLY="${2:?--only needs a suite name}" ;;
-  --list) echo "core journeys real-telegram extra-N"; exit 0 ;;
+  --list) echo "core journeys real-telegram service-linux system-python fixtures-check extra-N"; exit 0 ;;
   "") ;;
   *) echo "usage: $0 [--only NAME | --list]" >&2; exit 2 ;;
 esac
@@ -66,7 +80,29 @@ if [[ "${KICKAGENTS_E2E:-}" == 1 ]]; then
 else
   skip real-telegram "opt-in: KICKAGENTS_E2E=1"
 fi
-# 4. suites from other repositories (closed add-ons, servers), one command each
+# 4. the Linux service tier: the real systemd in a disposable container (needs Docker)
+if [[ "${KICKAGENTS_SERVICE:-}" == linux || "$ONLY" == service-linux ]]; then
+  if docker ps >/dev/null 2>&1; then
+    run service-linux bash tests/e2e/service/run_linux.sh
+  else
+    skip service-linux "Docker is not running"
+  fi
+else
+  skip service-linux "opt-in: KICKAGENTS_SERVICE=linux (Docker)"
+fi
+# 5. the suite on the Python that macOS ships (3.9)
+if [[ "${KICKAGENTS_SYSTEM_PYTHON:-}" == 1 || "$ONLY" == system-python ]]; then
+  run system-python bash tests/e2e/system_python.sh
+else
+  skip system-python "opt-in: KICKAGENTS_SYSTEM_PYTHON=1"
+fi
+# 6. CLI stream drift: re-record with the cheapest models, compare the event types
+if [[ "${KICKAGENTS_FIXTURES_CHECK:-}" == 1 || "$ONLY" == fixtures-check ]]; then
+  run fixtures-check "$PY" tests/fixtures/record.py --check
+else
+  skip fixtures-check "opt-in: KICKAGENTS_FIXTURES_CHECK=1 (costs tokens)"
+fi
+# 7. suites from other repositories (closed add-ons, servers), one command each
 if [[ -n "${KICKAGENTS_E2E_EXTRA:-}" ]]; then
   IFS=';' read -r -a EXTRA <<<"$KICKAGENTS_E2E_EXTRA"
   for i in "${!EXTRA[@]}"; do
