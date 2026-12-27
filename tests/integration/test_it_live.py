@@ -3,9 +3,15 @@ CLI output-format changes the fakes cannot. Costs a few cached tokens per agent.
 
     KICKAGENTS_LIVE=1 python3 -m unittest tests.integration.test_it_live -v
     KICKAGENTS_LIVE=claude,codex ...      # only some agents
+    KICKAGENTS_LIVE=claude KICKAGENTS_LIVE_K=3 ...   # + pass^3 (CORE-E2E-26)
 
-Cheapest settings: Claude with --model haiku, Codex with low reasoning effort, Cursor on
-its default (auto). Agents whose CLI is not installed or not logged in are skipped.
+Cheapest settings: Claude with --model haiku, Cursor with gpt-5.4-nano, Codex with low
+reasoning effort. Agents whose CLI is not installed or not logged in are skipped.
+
+pass^k (CORE-E2E-26, nightly at most, not a PR gate): k runs per agent of "create a file,
+then answer"; every run must deliver both (pass^k, not pass@k), and Claude's summed
+`total_cost_usd` must stay under KICKAGENTS_LIVE_MAX_USD (default 0.10). Each wrapper keeps
+a copy of the CLI's stream, which is where the cost is read from.
 """
 
 import os
@@ -29,17 +35,29 @@ def _real(name):
     return next((c for c in cand if c and os.access(c, os.X_OK)), "")
 
 
+CHEAP = {"claude": ["--model", "haiku"], "cursor": ["--model", "gpt-5.4-nano-low"]}
+
+
 def _wrapper(tmp, name, real):
-    """A thin wrapper that forces the cheapest settings and execs the real CLI."""
+    """A thin wrapper that forces the cheapest settings, keeps a copy of the stream
+    (streams-<name>.jsonl) and execs the real CLI. The flags go before `--`: after it they
+    would be read as part of the prompt."""
     path = os.path.join(tmp, f"live-{name}")
-    if name == "claude":
-        body = f'exec "{real}" "$@" --model haiku\n'
-    elif name == "codex":
+    tee = f'exec > >(tee -a "{tmp}/streams-{name}.jsonl")\n'
+    if name == "codex":
         # flags must come before the prompt (the last argument)
         body = ('last="${@: -1}"; set -- "${@:1:$(($#-1))}"\n'
-                f'exec "{real}" "$@" -c \'model_reasoning_effort="low"\' "$last"\n')
+                f'{tee}exec "{real}" "$@" -c \'model_reasoning_effort="low"\' "$last"\n')
     else:
-        body = f'exec "{real}" "$@"\n'
+        extra = " ".join(CHEAP[name])
+        body = (f'extra=({extra}); args=(); put=0\n'
+                'if [[ "${1:-}" == acp ]]; then put=1; fi   # ACP: the bridge sets the model\n'
+                'for a in "$@"; do\n'
+                '  if [[ "$a" == -- && $put -eq 0 ]]; then args+=("${extra[@]}"); put=1; fi\n'
+                '  args+=("$a")\n'
+                'done\n'
+                'if [[ $put -eq 0 ]]; then args+=("${extra[@]}"); fi\n'
+                f'{tee}exec "{real}" "${{args[@]}}"\n')
     with open(path, "w") as f:
         f.write("#!/usr/bin/env bash\n" + body)
     os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
@@ -88,3 +106,44 @@ class Live(BotTestCase):
         self._pong("cursor")
 
 
+K = int(os.environ.get("KICKAGENTS_LIVE_K", "0") or 0)
+MAX_USD = float(os.environ.get("KICKAGENTS_LIVE_MAX_USD", "0.10"))
+
+
+@unittest.skipUnless(LIVE and K > 0, "pass^k is opt-in: KICKAGENTS_LIVE=... KICKAGENTS_LIVE_K=3")
+class LivePassK(Live):
+    """CORE-E2E-26: k runs per agent; every run must create the file and deliver the answer."""
+
+    def _passk(self, agent):
+        if agent not in self.available:
+            self.skipTest(f"{agent} CLI not installed or not selected")
+        self.activate(agent)
+        for i in range(K):
+            name = f"passk-{agent}-{i}.txt"
+            self.ask(f"Create a file named {name} in the current folder containing exactly the "
+                     f"word OK, then reply with exactly DONE-{i} and nothing else.",
+                     f"DONE-{i}", timeout=240)
+            with open(os.path.join(self.bot.project, name), encoding="utf-8") as f:
+                self.assertEqual(f.read().strip(), "OK", f"run {i}: wrong file content")
+        if agent == "claude":
+            cost = 0.0
+            import json
+            with open(os.path.join(self._wtmp, "streams-claude.jsonl"), encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if event.get("type") == "result":
+                        cost += float(event.get("total_cost_usd") or 0)
+            print(f"\n  claude pass^{K}: total_cost_usd {cost:.4f} (limit {MAX_USD})")
+            self.assertLess(cost, MAX_USD, "the runs cost more than the limit")
+
+    def test_claude(self):
+        self._passk("claude")
+
+    def test_codex(self):
+        self._passk("codex")
+
+    def test_cursor(self):
+        self._passk("cursor")
