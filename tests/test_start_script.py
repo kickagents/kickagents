@@ -226,6 +226,22 @@ class StartScriptTests(unittest.TestCase):
         self.assertIn("Active: inactive (dead)", r.stdout)
         self.assertIn("journalctl --user -u kickagents", r.stdout)
 
+    def test_service_mode_makes_the_bot_the_main_process(self):
+        """The systemd unit runs `start.sh service`: the bot replaces the shell, so killing
+        the service's main process can never leave a second, unsupervised bot behind
+        (CORE-E2E-28 found two bots after `kill -9` of start.sh in `terminal` mode)."""
+        with open(os.path.join(self.app, "bin", "bot.py"), "w") as f:
+            f.write("import os\nprint(os.getpid(), flush=True)\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TG_AGENT_")}
+        env.update(PATH=self.fakebin + os.pathsep + os.environ.get("PATH", ""),
+                   HOME=self.home, FAKE_LOG=self.log, FAKE_UNAME="Linux")
+        p = subprocess.Popen(["bash", os.path.join(self.app, "start.sh"), "service"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
+                             env=env)
+        out, _ = p.communicate(timeout=60)
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(out.strip(), str(p.pid))
+
     def test_linux_never_uses_launchd(self):
         self.unit_file()
         for mode in ("daemon", "status", "restart", "stop"):

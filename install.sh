@@ -226,11 +226,13 @@ WorkingDirectory=$unit_workdir
 Environment="PATH=$unit_path"
 # Restart=on-failure starts it again after exit 75 (Pro's "Restart now")
 Environment="KICKAGENTS_SUPERVISOR=restart"
-ExecStart=/bin/bash "$unit_start" terminal
-# start.sh exits 143 when systemd stops it (SIGTERM): that is a clean stop, not a failure
+# `service`: the bot itself is the main process, so a killed start.sh cannot leave a
+# second, unsupervised bot behind (CORE-E2E-28)
+ExecStart=/bin/bash "$unit_start" service
+# a stop by SIGTERM is clean; 143 is how a shell in between would report it
 SuccessExitStatus=143
-# stop/restart end only start.sh (which stops the bot): agents that are still working keep
-# running and may finish, as on macOS (the default would end the whole control group)
+# stop/restart end only the bot: agents that are still working keep running and may
+# finish, as on macOS (the default would end the whole control group)
 KillMode=process
 Restart=on-failure
 RestartSec=10
