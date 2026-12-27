@@ -18,7 +18,7 @@ import time
 
 from . import render
 
-MAX_CARD_CHARS = 3800          # under Telegram's 4096 after entities are parsed
+MAX_CARD_CHARS = 3800          # UTF-16 units of the HTML: under Telegram's 4096 after parsing
 TOOL_ICONS = "🔧📄✏️🔍🌐🌀🔔⏳⚠️💭📝🧩↳⛔🧹"
 
 
@@ -94,13 +94,13 @@ class ProgressCard:
         with self.lock:
             self.total += 1
             self.dirty = True
-            if len(self._body([line])) > MAX_CARD_CHARS:        # one huge step (a long script)
+            if render.tg_len(self._body([line])) > MAX_CARD_CHARS:        # one huge step (a long script)
                 chunks = render.split_md(line)
                 for chunk in chunks[:-1]:
                     self._close_locked()
                     self.tg.send(self.chat_id, chunk, silent=True)
                 line = chunks[-1]
-            if self.lines and len(self._body(self.lines + [line])) > MAX_CARD_CHARS:
+            if self.lines and render.tg_len(self._body(self.lines + [line])) > MAX_CARD_CHARS:
                 self._close_locked()                           # full: a new card below
             self.lines.append(line)
 

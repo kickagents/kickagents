@@ -7,13 +7,14 @@ the app - the parsing/formatting heuristics live here and nowhere else.
 import re
 from datetime import datetime
 
-TG_LIMIT = 3500                       # split threshold (Telegram hard limit is 4096)
+TG_LIMIT = 3500                       # split threshold in UTF-16 units (Telegram: 4096)
 
 _RE_HEADER = re.compile(r"^\s{0,3}(#{1,6})\s+(.*)$")
 _RE_BULLET = re.compile(r"^(\s*)[-*+]\s+")
 _RE_CODE = re.compile(r"`([^`\n]+?)`")
 _RE_BOLD = re.compile(r"\*\*(.+?)\*\*")
 _RE_RULE = re.compile(r"^\s*([-*_])\1{2,}\s*$")
+_RE_KEPT = re.compile("\x00(\\d+)\x00")
 _SEVERITY_CHARS = "🔴🟠🟡🔵🟢🟣🟤⚪⚫"
 
 
@@ -37,6 +38,7 @@ def esc(s):
 def _fmt_prose(text):
     """markdown paragraphs -> Telegram HTML (bold, headers, lists, inline code,
     and `>` blockquotes rendered as Telegram <blockquote>)."""
+    text = text.replace("\x00", "")          # reserved for the inline-code placeholders
     lines, quote = [], []
 
     def flush_quote():
@@ -56,9 +58,17 @@ def _fmt_prose(text):
             lines.append(_RE_BULLET.sub(r"\1• ", esc(line)))
     flush_quote()
     out = "\n".join(lines)
-    out = _RE_CODE.sub(lambda m: "<code>" + m.group(1) + "</code>", out)
+    # inline code first, kept out of the bold pass: `a**b` **c** once became
+    # <code>a<b>b</code> c</b>, crossed tags that Telegram refuses (CORE-E2E-20)
+    codes = []
+
+    def keep(m):
+        codes.append("<code>" + m.group(1) + "</code>")
+        return f"\x00{len(codes) - 1}\x00"
+
+    out = _RE_CODE.sub(keep, out)
     out = _RE_BOLD.sub(lambda m: "<b>" + m.group(1) + "</b>", out)
-    return out
+    return _RE_KEPT.sub(lambda m: codes[int(m.group(1))], out)
 
 
 def md_to_html(text):
@@ -100,16 +110,36 @@ def is_section_start(line):
     return False
 
 
+def tg_len(text):
+    """Length as Telegram counts it (message limits, entity offsets): UTF-16 code units,
+    so a character beyond U+FFFF (most emoji) counts twice."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _hard_split(line, limit):
+    """Cut one line into pieces of at most `limit` UTF-16 units (never inside a character)."""
+    pieces, cur, units = [], [], 0
+    for ch in line:
+        w = 2 if ord(ch) > 0xFFFF else 1
+        if units + w > limit and cur:
+            pieces.append("".join(cur))
+            cur, units = [], 0
+        cur.append(ch)
+        units += w
+    pieces.append("".join(cur))
+    return pieces
+
+
 def split_md(text, limit=TG_LIMIT):
-    """Split markdown into messages <= limit along the CommonMark/GFM block
-    hierarchy: section/heading > blank line (paragraph) > line break; never split
-    a ``` block, and never leave a heading at the end of a message."""
+    """Split markdown into messages <= limit (UTF-16 units, as Telegram counts) along the
+    CommonMark/GFM block hierarchy: section/heading > blank line (paragraph) > line
+    break; never split a ``` block, and never leave a heading at the end of a message."""
     lines = []
     for line in text.split("\n"):
-        while len(line) > limit:             # very long line -> hard split
-            lines.append(line[:limit])
-            line = line[limit:]
-        lines.append(line)
+        if tg_len(line) > limit:             # very long line -> hard split
+            lines.extend(_hard_split(line, limit))
+        else:
+            lines.append(line)
     n = len(lines)
     if n == 0:
         return [""]
@@ -137,7 +167,7 @@ def split_md(text, limit=TG_LIMIT):
     while start < n:
         acc, e, best = 0, start, None
         while e < n:
-            add = len(lines[e]) + (1 if e > start else 0)
+            add = tg_len(lines[e]) + (1 if e > start else 0)
             if e > start and acc + add > limit:
                 break
             acc += add
