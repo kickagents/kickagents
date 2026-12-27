@@ -17,7 +17,7 @@ from .config import FREE_NAVIGATION_WARNING, Config, scrub_secret_env
 # kept importable from agentbot.app for older callers
 from .intake import ALBUM_WINDOW_SEC, SPLIT_MIN_LEN, SPLIT_WINDOW_SEC, IntakeMixin, _attachment_meta  # noqa: F401
 from .menus import HELP, _command_menu, _fmt_eta  # noqa: F401  (HELP: kept importable here)
-from .persist import Persist
+from .persist import Persist, replayed
 from .state import Store
 from .telegram import Telegram
 
@@ -300,8 +300,9 @@ class App(CommandsMixin, IntakeMixin):
         offset = None
         # an update handled just before a crash comes back once more (its offset was never
         # confirmed): skip it instead of running the same prompt twice (CORE-E2E-21)
+        bot_id = str(self.cfg.bot_token or "").split(":", 1)[0]     # public part only
         try:
-            handled = self.persist.handled_upto()
+            handled = self.persist.handled_upto(bot_id)
         except Exception:  # noqa: BLE001 - never stop the startup over the state file
             handled = None
         while True:
@@ -315,12 +316,12 @@ class App(CommandsMixin, IntakeMixin):
                 continue
             for upd in resp.get("result", []):
                 offset = upd["update_id"] + 1
-                if handled is not None and upd["update_id"] <= handled:
+                if replayed(upd["update_id"], handled):
                     logger.info("update %s was handled before the restart; skipped",
                                 upd["update_id"])
                     continue
                 try:
-                    self.persist.mark_update(upd["update_id"])
+                    self.persist.mark_update(upd["update_id"], bot_id)
                 except Exception as e:  # noqa: BLE001 - a full disk must not stop the bot
                     logger.warning("cannot save the update id: %s", e)
                 try:

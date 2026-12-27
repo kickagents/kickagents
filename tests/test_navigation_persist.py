@@ -138,14 +138,25 @@ class PersistTests(unittest.TestCase):
     def test_last_handled_update_survives_a_restart(self):
         """CORE-E2E-21: the poll loop notes each update before it handles it."""
         p = Persist(self.path)
-        self.assertIsNone(p.handled_upto())
-        p.mark_update(41)
-        p.mark_update(42)
-        self.assertEqual(Persist(self.path).handled_upto(), 42)
+        self.assertIsNone(p.handled_upto("123"))
+        p.mark_update(41, "123")
+        p.mark_update(42, "123")
+        self.assertEqual(Persist(self.path).handled_upto("123"), 42)
+        # update ids are counted per bot: a new token starts its own sequence
+        self.assertIsNone(Persist(self.path).handled_upto("456"))
+
+    def test_only_the_last_few_ids_count_as_replayed(self):
+        from agentbot.persist import replayed
+        self.assertTrue(replayed(42, 42))
+        self.assertTrue(replayed(40, 42))
+        self.assertFalse(replayed(43, 42))
+        self.assertFalse(replayed(5, 100000))          # a new sequence far below
+        self.assertFalse(replayed(42, None))
 
     def test_old_or_damaged_update_marks_are_ignored(self):
         p = Persist(self.path)
         p.mark_update(42)
+        self.assertEqual(p.handled_upto(), 42)
         self.assertIsNone(p.handled_upto(now=p.data["updates"]["t"] + 25 * 3600))
         for bad in ('{"updates": {"last": "42", "t": 1}}', '{"updates": [1]}',
                     '{"updates": {"last": 0, "t": 1}}', '{"updates": {"last": 5}}'):

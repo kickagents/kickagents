@@ -29,6 +29,8 @@ INFLIGHT_MAX_AGE_SEC = 24 * 3600
 # Telegram keeps an unconfirmed update for 24 hours; update ids are sequential while a bot
 # gets updates (they restart at a random number only after a week without any)
 UPDATE_REPLAY_MAX_AGE_SEC = 24 * 3600
+# only the last few ids can come back after a crash: a far lower id is a new sequence
+UPDATE_REPLAY_WINDOW = 1000
 
 
 class Persist:
@@ -87,26 +89,28 @@ class Persist:
             st.running = False
             st.cancelled = False
 
-    def mark_update(self, update_id):
+    def mark_update(self, update_id, bot=""):
         """The poll loop is about to handle this update. Telegram learns that it was handled
         only with the next getUpdates, so a crash in between would hand it out again after
-        the restart and run the same prompt twice (CORE-E2E-21)."""
+        the restart and run the same prompt twice (CORE-E2E-21). `bot`: the bot's id (the
+        token's public part), as update ids are counted per bot."""
         with self._lock:
-            self.data["updates"] = {"last": int(update_id), "t": time.time()}
+            self.data["updates"] = {"last": int(update_id), "t": time.time(), "bot": str(bot)}
             self._write()
 
-    def handled_upto(self, max_age=UPDATE_REPLAY_MAX_AGE_SEC, now=None):
-        """The id of the last update handled before a restart, or None if there is none
-        recent enough to come back from Telegram."""
+    def handled_upto(self, bot="", max_age=UPDATE_REPLAY_MAX_AGE_SEC, now=None):
+        """The id of the last update this bot handled before a restart, or None if there is
+        none recent enough to come back from Telegram (or it was another bot's)."""
         info = self.data.get("updates")
         if not isinstance(info, dict):
             return None
         last, t = info.get("last"), info.get("t")
         now = time.time() if now is None else now
         if not _positive_int(last) or not isinstance(t, (int, float)) or \
-                not now - max_age <= t <= now + 60:
+                not now - max_age <= t <= now + 60 or str(info.get("bot", "")) != str(bot):
             return None
         return last
+
 
     def inflight_set(self, chat_id, prompt, backend="", cwd=""):
         """A run started: remember enough to tell the owner about it after a restart.
@@ -181,3 +185,9 @@ def _pending_entry(chat_id, entry, now, max_age):
 
 def _positive_int(value):
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def replayed(update_id, handled):
+    """True for an update that was handled before the restart (see Persist.mark_update):
+    at or below the last handled id, within the few ids a crash can bring back."""
+    return handled is not None and handled - UPDATE_REPLAY_WINDOW < update_id <= handled
