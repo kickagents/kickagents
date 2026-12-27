@@ -197,8 +197,18 @@ class BotTestCase(unittest.TestCase):
     _ids = None
 
     @classmethod
+    def prepare(cls, bot):
+        """Change bot.env (a proxy, a gate file) before the bot starts."""
+
+    @classmethod
     def setUpClass(cls):
-        cls.bot = BotProcess(cls.EXTRA_ENV, projects=cls.PROJECTS).start()
+        cls.bot = BotProcess(cls.EXTRA_ENV, projects=cls.PROJECTS)
+        try:
+            cls.prepare(cls.bot)
+            cls.bot.start()
+        except BaseException:
+            cls.bot.close()
+            raise
         cls.tg = cls.bot.tg
         cls._ids = itertools.count()
 

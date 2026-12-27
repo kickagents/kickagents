@@ -56,6 +56,17 @@ def parse_html(text):
     return (plain.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
             .replace("&amp;", "&"))
 
+
+MAX_TEXT_UNITS = 4096                  # sendMessage / editMessageText, after entity parsing
+MAX_CAPTION_UNITS = 1024
+
+
+def utf16_len(text):
+    """Telegram measures text (limits, entity offsets) in UTF-16 code units: a character
+    beyond U+FFFF (most emoji) counts twice."""
+    return len(text.encode("utf-16-le")) // 2
+
+
 class FakeTelegram:
     def __init__(self, token="123:TEST"):
         self.token = token
@@ -66,7 +77,14 @@ class FakeTelegram:
         self.calls = []                # every Bot API call: {"method", "params", "t"}
         self.messages = {}             # message_id -> {"chat_id", "text", "markup", "edits"}
         self.files = {}                # file_id -> (file_path, bytes) for getFile + download
-        self.fail_next = {}            # method -> [status codes] to return before succeeding
+        # method -> failures to return before succeeding: a status code, or a dict
+        # {"code": 429, "retry_after": 3, "chat_id": 1001} (only calls for that chat match)
+        self.fail_next = {}
+        self.retry_after = 1           # retry_after of a 429 given as a bare status code
+        # CORE-E2E-21: a getUpdates with offset >= this never reaches "Telegram": it hangs
+        # without confirming anything, like a request cut off by a crash, and is counted
+        self.freeze_from_offset = None
+        self.frozen_polls = 0
         # Strict like the real API: every call is checked against the official Bot API
         # snapshot (tests/contract/bot_api_spec.json); a mismatch is answered with an error
         # and recorded here so a test fails with the reason.
@@ -270,14 +288,17 @@ class FakeTelegram:
         with self.cond:
             self.calls.append({"method": method, "params": params, "t": time.monotonic()})
             self.cond.notify_all()
-            fails = self.fail_next.get(method)
-            if fails:
-                code = fails.pop(0)
+            failure = self._take_failure(method, params)
+            if failure is not None:
+                code, retry_after = failure
                 body = {"ok": False, "error_code": code, "description": "fake failure"}
                 if code == 429:
-                    body["parameters"] = {"retry_after": 1}
+                    body["description"] = f"Too Many Requests: retry after {retry_after}"
+                    body["parameters"] = {"retry_after": retry_after}
                 return code, body
         if method == "getUpdates":
+            if self._frozen(params):
+                return 502, {"ok": False, "error_code": 502, "description": "Bad Gateway"}
             return 200, {"ok": True, "result": self._take_updates(params)}
         with self.cond:
             try:
@@ -285,6 +306,33 @@ class FakeTelegram:
                 return (200 if body.get("ok") else body.get("error_code", 400)), body
             finally:
                 self.cond.notify_all()
+
+    def _take_failure(self, method, params):
+        """(code, retry_after) of the first queued failure that matches this call, or None.
+        Caller holds self.cond."""
+        fails = self.fail_next.get(method) or []
+        for i, f in enumerate(fails):
+            if isinstance(f, dict):
+                if "chat_id" in f and str(params.get("chat_id")) != str(f["chat_id"]):
+                    continue
+                fails.pop(i)
+                return int(f.get("code", 429)), f.get("retry_after", self.retry_after)
+            fails.pop(i)
+            return int(f), self.retry_after
+        return None
+
+    def _frozen(self, params):
+        """CORE-E2E-21: hold a getUpdates that must not confirm its offset. Returns True
+        when the call was held (it is then answered with an error, never with updates)."""
+        with self.cond:
+            limit = self.freeze_from_offset
+            if limit is None or int(params.get("offset") or 0) < limit:
+                return False
+            self.frozen_polls += 1
+            self.cond.notify_all()
+            while self.freeze_from_offset is not None:
+                self.cond.wait(0.05)
+            return True
 
     def _take_updates(self, params):
         offset = int(params.get("offset") or 0)
@@ -307,6 +355,9 @@ class FakeTelegram:
                 if text is None:
                     return {"ok": False, "error_code": 400,
                             "description": "Bad Request: can't parse entities"}
+            too_long = self._too_long(method, text)
+            if too_long:
+                return too_long
             if method != "sendMessage":
                 doc = params.get("document") or params.get("photo") or {}
                 text = f"[document {doc.get('filename', '?')}] {text}".strip()
@@ -334,6 +385,9 @@ class FakeTelegram:
                 if params["text"] is None:
                     return {"ok": False, "error_code": 400,
                             "description": "Bad Request: can't parse entities"}
+            too_long = self._too_long(method, params.get("text", ""))
+            if too_long:
+                return too_long
             if m["text"] == params.get("text", "") and \
                     (m["markup"] or {"inline_keyboard": []}) == (new_markup or {"inline_keyboard": []}):
                 return {"ok": False, "error_code": 400, "description":
@@ -365,6 +419,19 @@ class FakeTelegram:
             return {"ok": True, "result": {"id": 42, "is_bot": True, "username": "test_bot"}}
         # setMyCommands, answerCallbackQuery, sendChatAction, setMyName, ... : accept
         return {"ok": True, "result": True}
+
+
+    def _too_long(self, method, text):
+        """The real API refuses a text over 4096 UTF-16 units (a caption over 1024)."""
+        limit = MAX_TEXT_UNITS if method in ("sendMessage", "editMessageText") \
+            else MAX_CAPTION_UNITS
+        if utf16_len(text) <= limit:
+            return None
+        with self.cond:
+            self.violations.append(f"{method}: text of {utf16_len(text)} UTF-16 units "
+                                   f"(limit {limit})")
+        return {"ok": False, "error_code": 400,
+                "description": "Bad Request: message is too long"}
 
 
 def _flatten_json(body):

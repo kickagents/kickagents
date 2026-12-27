@@ -6,7 +6,13 @@ The prompt picks a scenario with a marker like `[[scenario:tool]]` (default: ech
 Every run is appended as one JSON line to $FAKE_AGENT_LOG: agent, argv, cwd, prompt.
 
 Scenarios: echo, tool, long, slow, limit, auth, secret, secretfile, file, send, crash, noresult,
-perm, permrm.
+perm, permrm, unicode, drip, gate, iserror, sigterm, bgstill.
+`unicode` (CORE-E2E-19): an answer of emoji, CJK and an open code block across the 4096
+UTF-16 unit limit. `drip` (CORE-E2E-22): one tool step every 0.25 s (`steps=N` in the prompt,
+default 24), then the answer. `gate` (CORE-E2E-21, 27): waits until the file $FAKE_AGENT_GATE exists,
+then answers. `iserror`, `sigterm`, `bgstill` (CORE-E2E-23): the Claude CLI's rate-limit result
+(`is_error: true` with `subtype: success`), a turn cut off by SIGTERM (exit 143, no result)
+and "Background tasks still running" on stderr with exit 0.
 `perm` (claude only) asks for permission like the real CLI: it starts the MCP server from
 --mcp-config and calls the --permission-prompt-tool, then reports the decision.
 
@@ -94,6 +100,14 @@ def finish(sid, text):
     else:
         out({"type": "result", "subtype": "success", "result": text, "session_id": sid,
              "usage": {"input_tokens": 10, "output_tokens": 5}})
+
+
+def unicode_answer():
+    """CORE-E2E-19: emoji (2 UTF-16 units each), CJK and a code block that crosses the
+    4096-unit message limit; one line alone is longer than the limit."""
+    return ("Unicode start 🌍\n" + "😀" * 1900 + "\n" + "汉字テキスト한국어" * 150 + "\n"
+            + "🎉" * 2600 + "\n```python\n" + "".join(f"x{i} = '🚀漢字'\n" for i in range(500))
+            + "```\nEND-OF-UNICODE")
 
 
 def ask_permission(command):
@@ -572,6 +586,37 @@ def main():
             finish(sid, "I could not run touch probe.txt")
     elif scenario == "noresult":
         say(sid, "partial thoughts")
+        return 0
+    elif scenario == "unicode":
+        finish(sid, unicode_answer())
+    elif scenario == "drip":
+        steps = re.search(r"steps=(\d+)", prompt)
+        for i in range(int(steps.group(1)) if steps else 24):
+            tool(sid, f"/tmp/drip-{i:02d}.py")
+            time.sleep(0.25)
+        finish(sid, f"drip done: {first}")
+    elif scenario == "gate":
+        say(sid, "waiting at the gate")
+        gate, deadline = os.environ.get("FAKE_AGENT_GATE", ""), time.monotonic() + 60
+        while gate and not os.path.exists(gate) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        finish(sid, f"gate passed: {first}")
+    elif scenario == "iserror" and AGENT == "claude":
+        # The Claude CLI's headless docs: on a rate limit `is_error` is true while `subtype`
+        # stays "success"; the result text is the API error
+        out({"type": "result", "subtype": "success", "is_error": True, "session_id": sid,
+             "result": "API Error: Request rejected (429) · Rate limit reached. "
+                       "Please try again later.",
+             "usage": {"input_tokens": 0, "output_tokens": 0}})
+    elif scenario == "sigterm":
+        # SIGTERM mid-turn: the CLI exits 143 without a result event
+        say(sid, "half of the answer")
+        print("Received SIGTERM, shutting down", file=sys.stderr, flush=True)
+        return 143
+    elif scenario == "bgstill":
+        finish(sid, f"main work done: {first}")
+        print("Background tasks still running; exiting after the wait limit.",
+              file=sys.stderr, flush=True)
         return 0
     else:
         finish(sid, f"unknown scenario {scenario}")
