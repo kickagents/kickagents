@@ -19,12 +19,23 @@
   "system/init",
   "user"
  ],
+ "codex-unauthorized": [
+  "error",
+  "item.completed/error",
+  "thread.started",
+  "turn.failed",
+  "turn.started"
+ ],
  "cursor-answer": [
   "assistant",
   "result/success",
   "system/init",
-  "thinking/completed",
-  "thinking/delta",
+  "user"
+ ],
+ "cursor-partial": [
+  "assistant",
+  "result/success",
+  "system/init",
   "user"
  ],
  "cursor-rejected": [

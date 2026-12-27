@@ -137,10 +137,20 @@ class CursorBackend(Backend):
             sink.session = o["session_id"]
         t = o.get("type")
         if t == "assistant":
+            # with --stream-partial-output every delta comes as an assistant event with a
+            # timestamp_ms, then the whole message once more without one: skip that copy
+            # (recorded: tests/fixtures/streams/cursor-partial.jsonl, CORE-E2E-24)
+            delta = "timestamp_ms" in o
             for c in o.get("message", {}).get("content", []):
                 if c.get("type") == "tool_use":
+                    sink.cursor_deltas = ""
                     _emit_tool(sink, c.get("name"), c.get("input", {}))
                 elif c.get("type") == "text" and c.get("text", "").strip():
+                    deltas = sink.cursor_deltas
+                    if not delta and deltas and c["text"].strip() == deltas.strip():
+                        sink.cursor_deltas = ""
+                        continue
+                    sink.cursor_deltas = deltas + c["text"] if delta else ""
                     sink.emit(c["text"])          # stream in place, like a terminal
                     sink.partial += c["text"]
         elif t == "tool_call":

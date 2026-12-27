@@ -1,0 +1,26 @@
+{"type": "system", "subtype": "init", "apiKeySource": "", "cwd": "/private/PROJECT", "session_id": "00000000-0000-0000-0000-000000000000", "model": "GPT-5.4 Nano Low", "permissionMode": "default"}
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Reply with exactly two short sentences about the sea."}]}, "session_id": "00000000-0000-0000-0000-000000000000"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "The"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928310}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": " sea"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928314}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": " stretches"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928314}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": " endlessly"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928325}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": ","}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928331}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": " shimmering"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928336}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": " under"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928340}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": " shifting"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928346}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": " skies"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928351}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "."}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928356}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": " It"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928365}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": " holds"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928370}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": " quiet"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928374}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": " power"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928381}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": ","}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928400}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": " carrying"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928402}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": " waves"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928405}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": " that"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928408}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": " never"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928414}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": " truly"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928418}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": " stop"}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928422}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "."}]}, "session_id": "00000000-0000-0000-0000-000000000000", "timestamp_ms": 1798408928422}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "The sea stretches endlessly, shimmering under shifting skies. It holds quiet power, carrying waves that never truly stop."}]}, "session_id": "00000000-0000-0000-0000-000000000000"}
+{"type": "result", "subtype": "success", "duration_ms": 2977, "duration_api_ms": 2977, "is_error": false, "result": "The sea stretches endlessly, shimmering under shifting skies. It holds quiet power, carrying waves that never truly stop.", "session_id": "00000000-0000-0000-0000-000000000000", "request_id": "00000000-0000-0000-0000-000000000000", "usage": {"inputTokens": 13718, "outputTokens": 26, "cacheReadTokens": 0, "cacheWriteTokens": 0}}

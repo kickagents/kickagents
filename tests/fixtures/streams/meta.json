@@ -1,6 +1,6 @@
 {
  "claude-answer": {
-  "cli": "2.1.337 (Claude Code)",
+  "cli": "2.1.358 (Claude Code)",
   "flags": [
    "--output-format",
    "stream-json",
@@ -11,10 +11,10 @@
    "--permission-mode",
    "acceptEdits"
   ],
-  "recorded": "2026-12-08"
+  "recorded": "2026-12-27"
  },
  "claude-permission": {
-  "cli": "2.1.337 (Claude Code)",
+  "cli": "2.1.358 (Claude Code)",
   "flags": [
    "--output-format",
    "stream-json",
@@ -25,10 +25,10 @@
    "--permission-mode",
    "default"
   ],
-  "recorded": "2026-12-08"
+  "recorded": "2026-12-27"
  },
  "claude-tool": {
-  "cli": "2.1.337 (Claude Code)",
+  "cli": "2.1.358 (Claude Code)",
   "flags": [
    "--output-format",
    "stream-json",
@@ -39,24 +39,53 @@
    "--permission-mode",
    "acceptEdits"
   ],
-  "recorded": "2026-12-08"
+  "recorded": "2026-12-27"
+ },
+ "codex-unauthorized": {
+  "cli": "codex-cli 0.175.0",
+  "flags": [
+   "--json",
+   "-c",
+   "model_reasoning_effort=\"low\"",
+   "-c",
+   "approval_policy=\"on-request\"",
+   "-c",
+   "sandbox_mode=\"read-only\""
+  ],
+  "recorded": "2026-12-27"
  },
  "cursor-answer": {
-  "cli": "2026.12.04-3564be9",
+  "cli": "2026.12.23-045d656",
   "flags": [
    "--output-format",
    "stream-json",
-   "--trust"
+   "--trust",
+   "--model",
+   "gpt-5.4-nano-low"
   ],
-  "recorded": "2026-12-08"
+  "recorded": "2026-12-27"
+ },
+ "cursor-partial": {
+  "cli": "2026.12.23-045d656",
+  "flags": [
+   "--output-format",
+   "stream-json",
+   "--trust",
+   "--model",
+   "gpt-5.4-nano-low",
+   "--stream-partial-output"
+  ],
+  "recorded": "2026-12-27"
  },
  "cursor-rejected": {
-  "cli": "2026.12.04-3564be9",
+  "cli": "2026.12.23-045d656",
   "flags": [
    "--output-format",
    "stream-json",
-   "--trust"
+   "--trust",
+   "--model",
+   "gpt-5.4-nano-low"
   ],
-  "recorded": "2026-12-08"
+  "recorded": "2026-12-27"
  }
 }

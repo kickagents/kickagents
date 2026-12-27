@@ -9,7 +9,8 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from agentbot import backends, progress  # noqa: E402
+from agentbot import backends, progress, render  # noqa: E402
+from agentbot.backends.base import is_auth_error  # noqa: E402
 from agentbot.backends import Sink  # noqa: E402
 
 STREAMS = os.path.join(ROOT, "tests", "fixtures", "streams")
@@ -74,7 +75,60 @@ class CursorFixtures(unittest.TestCase):
         self.assertTrue(sink.answer)
 
 
+    @unittest.skipUnless(have("cursor-partial"), "not recorded")
+    def test_partial_output_is_not_doubled(self):
+        """CORE-E2E-24: with --stream-partial-output Cursor sends every delta, then the
+        whole text once more; the chat and the answer get it once."""
+        sink, lines = replay("cursor", "cursor-partial")
+        full = sink.answer
+        self.assertTrue(full)
+        self.assertEqual(sink.partial.strip(), full)
+        self.assertEqual("".join(lines).count(full), 1, lines)
+
+    def test_partial_output_then_a_tool_then_new_words(self):
+        """CORE-E2E-24: a new message after a tool call is never taken for the copy."""
+        lines = []
+        sink = Sink(lines.append)
+        backend = backends.get("cursor")
+        for event in [
+                {"type": "assistant", "timestamp_ms": 1, "message": {"content": [{"type": "text", "text": "Look"}]}},
+                {"type": "assistant", "timestamp_ms": 2, "message": {"content": [{"type": "text", "text": "ing."}]}},
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": "Looking."}]}},
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": "Looking."}]}},
+                {"type": "result", "subtype": "success", "result": "Looking.Looking."}]:
+            backend.handle_event(event, sink)
+        self.assertEqual(lines, ["Look", "ing.", "Looking."])
+
+
+class CodexFixtures(unittest.TestCase):
+    @unittest.skipUnless(have("codex-unauthorized"), "not recorded")
+    def test_logged_out_codex_is_an_auth_error(self):
+        """A real `codex exec --json` stream (CORE-E2E-25): logged out, it retries, then
+        the turn fails with HTTP 401, which the bot must read as "not logged in"."""
+        sink, _ = replay("codex", "codex-unauthorized")
+        self.assertTrue(sink.session)
+        self.assertFalse(sink.result)
+        self.assertIn("401", sink.err or "")
+        self.assertTrue(is_auth_error(sink.err))
+
+
 class StreamShape(unittest.TestCase):
+    def test_drift_fails_on_new_and_vanished_required_types(self):
+        """CORE-E2E-25: what `record.py --check` (nightly) fails on."""
+        old = ["assistant", "result/success", "system/init", "thinking/delta"]
+        self.assertEqual(record.drift("cursor", old, old), ([], []))
+        failures, notes = record.drift("cursor", old, ["assistant", "result/success",
+                                                       "system/init", "reasoning/delta"])
+        self.assertEqual(failures, ["new event type 'reasoning/delta'"])
+        self.assertEqual(notes, ["optional event type 'thinking/delta' not seen"])
+        failures, _ = record.drift("cursor", old, ["assistant", "system/init", "thinking/delta"])
+        self.assertEqual(failures, ["required event type 'result/success' vanished"])
+
+    def test_every_agent_has_a_recorded_stream(self):
+        """Codex too: its `--json` vocabulary was renamed before (CORE-E2E-25)."""
+        for agent in ("claude", "cursor", "codex"):
+            self.assertTrue([n for n in os.listdir(STREAMS) if n.startswith(agent + "-")], agent)
+
     def test_manifest_matches_the_recordings(self):
         """The manifest is the reviewed shape of each stream; a re-record that changes the
         shape shows up in `git diff tests/fixtures/streams/manifest.json`."""
@@ -95,7 +149,7 @@ class StreamShape(unittest.TestCase):
                     continue
                 html = progress.ProgressCard.body([line])
                 self.assertTrue(html.strip(), line)
-                self.assertLessEqual(len(html), progress.MAX_CARD_CHARS)
+                self.assertLessEqual(render.tg_len(html), progress.MAX_CARD_CHARS)
 
     def test_recordings_hold_no_personal_data(self):
         home = os.path.expanduser("~")
