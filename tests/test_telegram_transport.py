@@ -376,6 +376,21 @@ class EditDeleteCardTests(TransportCase):
                 raise OSError("closed")
         self.assertFalse(telegram._not_modified(Broken("x")))
 
+    def test_edit_429_keeps_the_real_retry_after(self):
+        """CORE-E2E-22: the body is read for "not modified" first; retry_after must still
+        come from it (once it fell back to the 5 s default)."""
+        self.net(http_error(429, b'{"ok":false,"parameters":{"retry_after":17}}'))
+        tg = make_tg()
+        before = telegram.time.monotonic()
+        self.assertFalse(tg.edit_message(1, 5, "x"))
+        self.assertGreaterEqual(tg.retry_until - before, 16.5)
+        self.assertTrue(tg.backing_off())
+
+    def test_error_body_is_read_once_and_kept(self):
+        err = http_error(400, b'{"description":"Bad Request: message is not modified"}')
+        self.assertTrue(telegram._not_modified(err))
+        self.assertIn("not modified", telegram._error_body(err))       # read again: kept
+
     def test_delete(self):
         net = self.net({"ok": True}, http_error(400))
         tg = make_tg()
