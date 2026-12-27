@@ -19,6 +19,7 @@ import time
 from . import render
 
 MAX_CARD_CHARS = 3800          # UTF-16 units of the HTML: under Telegram's 4096 after parsing
+CLOSE_RETRY_DELAYS = (5, 15, 45, 120)   # seconds between later tries of a failed closing edit
 MAX_BACKOFF_WAIT_SEC = 30      # longest wait for Telegram's retry_after before a closing edit
 TOOL_ICONS = "🔧📄✏️🔍🌐🌀🔔⏳⚠️💭📝🧩↳⛔🧹"
 
@@ -130,14 +131,31 @@ class ProgressCard:
             with self.lock:
                 self.unclosed.append((message_id, None))
 
-    def _retry_unclosed_locked(self, icon):
+    def _retry_unclosed_locked(self, icon, attempt=0):
         """Closing edits that failed (the line to Telegram was down, CORE-E2E-27) leave a
-        dead Stop button on a card: try each once more when the run ends."""
+        dead Stop button on a card: try them again when the run ends and, while the line
+        is still down, a few more times later (CLOSE_RETRY_DELAYS)."""
         pending, self.unclosed = self.unclosed, []
+        failed = []
         for mid, text in pending:
+            text = text if text is not None else self._header(icon)
             self._wait_backoff()
-            self.tg.edit_message(self.chat_id, mid, text if text is not None else self._header(icon),
-                                 None, html=True)
+            if not self.tg.edit_message(self.chat_id, mid, text, None, html=True):
+                failed.append((mid, text))
+        if failed and attempt < len(CLOSE_RETRY_DELAYS):
+            self._schedule(CLOSE_RETRY_DELAYS[attempt],
+                           lambda: self._retry_later(failed, icon, attempt + 1))
+
+    def _retry_later(self, failed, icon, attempt):
+        with self.lock:
+            self.unclosed = failed + self.unclosed
+            self._retry_unclosed_locked(icon, attempt)
+
+    @staticmethod
+    def _schedule(delay, fn):
+        t = threading.Timer(delay, fn)
+        t.daemon = True                  # never keeps the bot from exiting
+        t.start()
 
     def _wait_backoff(self):
         """Telegram answered 429 with retry_after: an edit before then is refused again, and
