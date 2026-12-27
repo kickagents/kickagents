@@ -19,6 +19,7 @@ import time
 from . import render
 
 MAX_CARD_CHARS = 3800          # UTF-16 units of the HTML: under Telegram's 4096 after parsing
+MAX_BACKOFF_WAIT_SEC = 30      # longest wait for Telegram's retry_after before a closing edit
 TOOL_ICONS = "🔧📄✏️🔍🌐🌀🔔⏳⚠️💭📝🧩↳⛔🧹"
 
 
@@ -115,7 +116,18 @@ class ProgressCard:
         return self.tg.send_card(self.chat_id, text, markup, html=True)
 
     def _edit(self, text, markup):
+        self._wait_backoff()
         return self.tg.edit_message(self.chat_id, self.message_id, text, markup, html=True)
+
+    def _wait_backoff(self):
+        """Telegram answered 429 with retry_after: an edit before then is refused again, and
+        a refused final edit would leave the Stop button on a finished card. Live updates
+        skip their turn instead (`update`); closing edits wait (capped) (CORE-E2E-22)."""
+        until = getattr(self.tg, "retry_until", 0.0)
+        if isinstance(until, (int, float)):
+            left = until - time.monotonic()
+            if left > 0:
+                time.sleep(min(left, MAX_BACKOFF_WAIT_SEC))
 
     def update(self, force=False):
         """Send the card the first time, then edit it at most every `min_interval`."""

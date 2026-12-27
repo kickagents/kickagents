@@ -329,7 +329,7 @@ class Telegram:
             return
         wait = 5.0
         try:
-            wait = float(json.load(err).get("parameters", {}).get("retry_after", wait))
+            wait = float(json.loads(_error_body(err)).get("parameters", {}).get("retry_after", wait))
         except Exception:  # noqa: BLE001
             pass
         self.retry_until = time.monotonic() + min(max(wait, 1.0), 300.0)
@@ -388,12 +388,26 @@ if TYPE_CHECKING:
         return tg
 
 
+def _error_body(err: BaseException) -> str:
+    """The body of a Bot API error answer. An HTTPError body can be read only once and two
+    checks look at it (not modified? retry_after?), so it is kept on the error: reading it
+    twice once turned a 429's retry_after into the 5 s default (CORE-E2E-22)."""
+    cached = getattr(err, "_kickagents_body", None)
+    if isinstance(cached, str):
+        return cached
+    try:
+        body = err.read().decode("utf-8", "replace") if hasattr(err, "read") else ""
+    except Exception:  # noqa: BLE001 - a body that cannot be read is no body
+        body = ""
+    try:
+        setattr(err, "_kickagents_body", body)
+    except Exception:  # noqa: BLE001 - a read-only error object: read it again next time
+        pass
+    return body
+
+
 def _not_modified(err: BaseException) -> bool:
     """True for Telegram's 400 "message is not modified" (an edit with identical content)."""
     if "message is not modified" in str(err):
         return True
-    try:
-        body = err.read().decode("utf-8", "replace") if hasattr(err, "read") else ""
-    except Exception:  # noqa: BLE001
-        body = ""
-    return "message is not modified" in body
+    return "message is not modified" in _error_body(err)

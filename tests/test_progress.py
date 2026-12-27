@@ -192,5 +192,35 @@ class SplitTests(unittest.TestCase):
         self.assertEqual(tg.deleted, [])
         self.assertEqual(card.take_spare(), shown)
 
+
+class FlakyLineTests(unittest.TestCase):
+    """CORE-E2E-22 and CORE-E2E-27 at unit level."""
+
+    def test_closing_edit_waits_for_retry_after(self):
+        import time
+        from unittest import mock
+        tg = FakeTG()
+        tg.retry_until = time.monotonic() + 4.0
+        card = progress.ProgressCard(tg, 1, "Claude · demo", "r:stop:1", min_interval=1)
+        card.add("🔧 Read a.py")
+        card.message_id = 101
+        slept = []
+        with mock.patch.object(progress.time, "sleep", slept.append):
+            card.finish("done")
+        self.assertEqual(len(slept), 1)
+        self.assertGreater(slept[0], 3.5)
+        self.assertLessEqual(slept[0], 4.0)
+        self.assertEqual(tg.edits[-1][0], 101)
+
+    def test_live_updates_skip_their_turn_while_backing_off(self):
+        tg = FakeTG()
+        tg.backing_off = lambda: True
+        card = progress.ProgressCard(tg, 1, "Claude · demo", "r:stop:1", min_interval=1)
+        card.update(force=True)                    # the first send is not an edit
+        card.add("🔧 Read a.py")
+        card.update(force=True)
+        self.assertEqual(tg.edits, [])
+
+
 if __name__ == "__main__":
     unittest.main()
