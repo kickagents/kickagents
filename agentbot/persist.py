@@ -106,8 +106,10 @@ class Persist:
             return None
         last, t = info.get("last"), info.get("t")
         now = time.time() if now is None else now
+        # no upper bound on t: after a power loss a box without a battery-backed clock can
+        # boot minutes behind, and a mark "from the future" is still the last one handled
         if not _positive_int(last) or not isinstance(t, (int, float)) or \
-                not now - max_age <= t <= now + 60 or str(info.get("bot", "")) != str(bot):
+                t < now - max_age or str(info.get("bot", "")) != str(bot):
             return None
         return last
 

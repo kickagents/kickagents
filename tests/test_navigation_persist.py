@@ -158,6 +158,8 @@ class PersistTests(unittest.TestCase):
         p.mark_update(42)
         self.assertEqual(p.handled_upto(), 42)
         self.assertIsNone(p.handled_upto(now=p.data["updates"]["t"] + 25 * 3600))
+        # a clock that boots behind (no battery-backed clock, NTP not synced yet)
+        self.assertEqual(p.handled_upto(now=p.data["updates"]["t"] - 3600), 42)
         for bad in ('{"updates": {"last": "42", "t": 1}}', '{"updates": [1]}',
                     '{"updates": {"last": 0, "t": 1}}', '{"updates": {"last": 5}}'):
             self.write(bad)
