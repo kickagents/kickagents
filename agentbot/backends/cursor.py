@@ -145,15 +145,20 @@ class CursorBackend(Backend):
                 if c.get("type") == "tool_use":
                     sink.cursor_deltas = ""
                     _emit_tool(sink, c.get("name"), c.get("input", {}))
-                elif c.get("type") == "text" and c.get("text", "").strip():
-                    deltas = sink.cursor_deltas
-                    if not delta and deltas and c["text"].strip() == deltas.strip():
+                elif c.get("type") == "text":
+                    text = c.get("text") or ""
+                    if delta:                     # whitespace deltas count too ("\n\n")
+                        sink.cursor_deltas += text
+                    elif sink.cursor_deltas and _squash(text) == _squash(sink.cursor_deltas):
                         sink.cursor_deltas = ""
                         continue
-                    sink.cursor_deltas = deltas + c["text"] if delta else ""
-                    sink.emit(c["text"])          # stream in place, like a terminal
-                    sink.partial += c["text"]
+                    else:
+                        sink.cursor_deltas = ""
+                    if text.strip():
+                        sink.emit(text)           # stream in place, like a terminal
+                        sink.partial += text
         elif t == "tool_call":
+            sink.cursor_deltas = ""               # a tool call ends the text segment
             self._tool_call(o, sink)
         elif t == "thinking":
             sink.hint("💭 thinking…")
@@ -259,3 +264,8 @@ class CursorBackend(Backend):
 # --------------------------------------------------------------------------- #
 # Codex
 # --------------------------------------------------------------------------- #
+
+
+def _squash(text):
+    """Text without any whitespace: the repeated full message may space it differently."""
+    return "".join(str(text).split())

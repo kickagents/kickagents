@@ -21,8 +21,8 @@ All notable changes to the open core are listed here. Versions follow
   closing edit of a run waits for it, so a finished card no longer keeps its Stop button.
 - Cards whose closing edit failed while the connection was down are closed when the run
   ends, so no dead Stop button is left behind.
-- Cursor with `--stream-partial-output`: the full text that follows the deltas is no
-  longer shown and stored twice.
+- Ready for Cursor's `--stream-partial-output` (the bot does not pass it yet): the full
+  text that follows the deltas would not be shown and stored twice.
 
 - Approvals: a bot that closes the approval socket before reading the request (a broken pipe)
   is reported as "no answer", like a reset, never as the owner's denial.

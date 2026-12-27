@@ -100,6 +100,33 @@ class CursorFixtures(unittest.TestCase):
         self.assertEqual(lines, ["Look", "ing.", "Looking."])
 
 
+    def run_events(self, events):
+        lines = []
+        sink = Sink(lines.append)
+        backend = backends.get("cursor")
+        for event in events:
+            backend.handle_event(event, sink)
+        return lines
+
+    def test_whitespace_deltas_still_match_the_repeated_text(self):
+        def d(text, ts):
+            return {"type": "assistant", "timestamp_ms": ts, "message": {"content": [{"type": "text", "text": text}]}}
+        lines = self.run_events([d("Para one.", 1), d("\n\n", 2), d("Para two.", 3),
+                                 {"type": "assistant", "message": {"content": [
+                                     {"type": "text", "text": "Para one.\n\nPara two."}]}}])
+        self.assertEqual(lines, ["Para one.", "Para two."])
+
+    def test_a_tool_call_event_ends_the_segment(self):
+        def d(text, ts):
+            return {"type": "assistant", "timestamp_ms": ts, "message": {"content": [{"type": "text", "text": text}]}}
+        lines = self.run_events([
+            d("Look", 1),
+            {"type": "tool_call", "subtype": "started", "tool_call": {"readToolCall": {"args": {"path": "a"}}}},
+            d("Done", 2),
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "LookDone"}]}}])
+        self.assertIn("LookDone", lines, "a copy spanning a tool call must not be swallowed")
+
+
 class CodexFixtures(unittest.TestCase):
     @unittest.skipUnless(have("codex-unauthorized"), "not recorded")
     def test_logged_out_codex_is_an_auth_error(self):
