@@ -229,7 +229,7 @@ class InstallScriptTests(unittest.TestCase):
         # Restart=on-failure brings it back after exit 75: Pro's "Restart now" may offer it
         self.assertIn('Environment="KICKAGENTS_SUPERVISOR=restart"', text)
         self.assertIn("Restart=on-failure", text)
-        # stop/restart end only start.sh (and with it the bot): working agents keep running
+        # stop/restart end only the bot (the main process): working agents keep running
         self.assertIn("\nKillMode=process\n", text)
 
     def test_systemd_reinstall_restarts_running_service(self):
@@ -256,7 +256,7 @@ class InstallScriptTests(unittest.TestCase):
         app = os.path.realpath(self.app)
         self.assertEqual(unit["WorkingDirectory"].replace("%%", "%"), app)
         self.assertEqual(systemd_exec_argv(unit["ExecStart"]),
-                         ["/bin/bash", app + "/start.sh", "terminal"])
+                         ["/bin/bash", app + "/start.sh", "service"])
 
     def test_no_user_systemd_falls_back_to_start_sh(self):
         # containers and WSL: systemctl is there, but no user manager answers
@@ -336,7 +336,7 @@ class InstallScriptOddPathTests(InstallScriptTests):
         super().test_systemd_unit_paths()
         unit = self.read_unit()
         self.assertIn(" 100%% $HOME ", unit["WorkingDirectory"])
-        self.assertIn(' 100%% $$HOME \\"q\\" \\\\x/start.sh" terminal', unit["ExecStart"])
+        self.assertIn(' 100%% $$HOME \\"q\\" \\\\x/start.sh" service', unit["ExecStart"])
 
 
 class WindowsInstallerTextTests(unittest.TestCase):

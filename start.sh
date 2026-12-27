@@ -37,7 +37,8 @@ EOF
     cat <<EOF
 
 On Linux, daemon/stop/restart/status use the systemd user service $linux_unit
-that install.sh sets up. Without systemd (containers, WSL) they run the bot in the
+that install.sh sets up (the unit itself runs ./start.sh service: the bot in place of this
+shell). Without systemd (containers, WSL) they run the bot in the
 background under bin/supervise.py instead (logs in logs/, no start at login).
 EOF
   fi
@@ -115,6 +116,14 @@ run_foreground() {
     status=0
   fi
   exit "$status"
+}
+
+# The systemd unit from install.sh runs `./start.sh service`: the bot replaces this shell
+# and becomes the service's main process. With `terminal` start.sh was the main process,
+# and KillMode=process (agents survive a restart) meant that a killed start.sh left its bot
+# running unsupervised while systemd started a second one on the same token.
+run_service() {
+  exec python3 bin/bot.py
 }
 
 # --- Linux ------------------------------------------------------------------------
@@ -271,6 +280,7 @@ case "$mode" in
   -h|--help|help) usage ;;
   ask|menu|interactive|--ask|--menu) interactive_menu ;;
   terminal|foreground|session|--terminal|--foreground) run_foreground ;;
+  service|--service) run_service ;;
   daemon|background|launchd|--daemon|--background) run_daemon ;;
   stop|--stop) stop_daemon ;;
   restart|--restart) restart_daemon ;;
