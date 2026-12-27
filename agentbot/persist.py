@@ -26,19 +26,22 @@ _FIELDS = ("cwd", "backend", "session", "active",
 # in-flight journal: fields added while the run goes on; entries older than this are stale
 _INFLIGHT_LATE = ("card", "pid")
 INFLIGHT_MAX_AGE_SEC = 24 * 3600
+# Telegram keeps an unconfirmed update for 24 hours; update ids are sequential while a bot
+# gets updates (they restart at a random number only after a week without any)
+UPDATE_REPLAY_MAX_AGE_SEC = 24 * 3600
 
 
 class Persist:
     def __init__(self, path):
         self.path = os.path.expanduser(path)
         self._lock = threading.Lock()          # poll thread + worker threads share this
-        self.data = {"chats": {}, "inflight": {}}
+        self.data = {"chats": {}, "inflight": {}, "updates": {}}
         try:
             with open(self.path, encoding="utf-8") as f:
                 loaded = json.load(f)
             if isinstance(loaded, dict):
                 # keep only well-formed sections: a damaged file must never stop the bot
-                for key in ("chats", "inflight"):
+                for key in ("chats", "inflight", "updates"):
                     if isinstance(loaded.get(key), dict):
                         self.data[key] = loaded[key]
         except (OSError, json.JSONDecodeError, ValueError, TypeError):
@@ -83,6 +86,27 @@ class Persist:
             st.proc = None
             st.running = False
             st.cancelled = False
+
+    def mark_update(self, update_id):
+        """The poll loop is about to handle this update. Telegram learns that it was handled
+        only with the next getUpdates, so a crash in between would hand it out again after
+        the restart and run the same prompt twice (CORE-E2E-21)."""
+        with self._lock:
+            self.data["updates"] = {"last": int(update_id), "t": time.time()}
+            self._write()
+
+    def handled_upto(self, max_age=UPDATE_REPLAY_MAX_AGE_SEC, now=None):
+        """The id of the last update handled before a restart, or None if there is none
+        recent enough to come back from Telegram."""
+        info = self.data.get("updates")
+        if not isinstance(info, dict):
+            return None
+        last, t = info.get("last"), info.get("t")
+        now = time.time() if now is None else now
+        if not _positive_int(last) or not isinstance(t, (int, float)) or \
+                not now - max_age <= t <= now + 60:
+            return None
+        return last
 
     def inflight_set(self, chat_id, prompt, backend="", cwd=""):
         """A run started: remember enough to tell the owner about it after a restart.
