@@ -221,6 +221,24 @@ class FlakyLineTests(unittest.TestCase):
         card.update(force=True)
         self.assertEqual(tg.edits, [])
 
+    def test_failed_closing_edits_and_orphans_are_retried_at_the_end(self):
+        class Flaky(FakeTG):
+            down = True
+
+            def edit_message(self, chat_id, message_id, text, markup=None, html=False):
+                super().edit_message(chat_id, message_id, text, markup, html)
+                return not self.down
+        tg = Flaky()
+        card = progress.ProgressCard(tg, 1, "Claude · demo", "r:stop:1", min_interval=1)
+        card.add("🔧 Read a.py")
+        card.update(force=True)                    # card 101 with Stop
+        card.split()                               # closing edit fails: the line is down
+        card.orphan(77)                            # a spare the words could not go into
+        tg.down = False
+        card.close_spare("✅")
+        closed = [(mid, markup) for mid, _, markup in tg.edits[-2:]]
+        self.assertEqual(closed, [(101, None), (77, None)])
+        self.assertEqual(card.unclosed, [])
 
 if __name__ == "__main__":
     unittest.main()

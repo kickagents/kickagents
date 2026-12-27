@@ -67,6 +67,7 @@ class ProgressCard:
         self.waiting = ""             # e.g. "waiting for your approval"
         self.dirty = False            # steps added since the last send/edit
         self.on_live = None           # callable(message_id): a new card with Stop was sent
+        self.unclosed = []            # (message_id, text or None): closing edits that failed
         self.lock = threading.Lock()
 
     @property
@@ -117,7 +118,26 @@ class ProgressCard:
 
     def _edit(self, text, markup):
         self._wait_backoff()
-        return self.tg.edit_message(self.chat_id, self.message_id, text, markup, html=True)
+        ok = self.tg.edit_message(self.chat_id, self.message_id, text, markup, html=True)
+        if not ok and markup is None and self.message_id is not None:
+            self.unclosed.append((self.message_id, text))     # retried at the end of the run
+        return ok
+
+    def orphan(self, message_id):
+        """An empty card the agent's words could not be written into (the edit failed, the
+        words went out as a new message): it still shows Stop, so close it at the end."""
+        if message_id is not None:
+            with self.lock:
+                self.unclosed.append((message_id, None))
+
+    def _retry_unclosed_locked(self, icon):
+        """Closing edits that failed (the line to Telegram was down, CORE-E2E-27) leave a
+        dead Stop button on a card: try each once more when the run ends."""
+        pending, self.unclosed = self.unclosed, []
+        for mid, text in pending:
+            self._wait_backoff()
+            self.tg.edit_message(self.chat_id, mid, text if text is not None else self._header(icon),
+                                 None, html=True)
 
     def _wait_backoff(self):
         """Telegram answered 429 with retry_after: an edit before then is refused again, and
@@ -189,9 +209,11 @@ class ProgressCard:
             self.message_id, self.spare = mid, None
 
     def close_spare(self, icon="✅"):
-        """End of the run: an empty card nothing was written into keeps a plain header."""
+        """End of the run: an empty card nothing was written into keeps a plain header;
+        cards whose closing edit failed get one more try."""
         with self.lock:
             self._close_spare_locked(icon)
+            self._retry_unclosed_locked(icon)
 
     def split(self):
         """The agent is about to speak: close this card (or remove it if it shows nothing
