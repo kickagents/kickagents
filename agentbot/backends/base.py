@@ -49,6 +49,7 @@ class Sink:
         self.inits = 0                   # Claude: turns started in this stream (system init)
         self.stale_turns = 0             # Claude: turns for notices left from an earlier run
         self.call_usage = False          # last_usage came from one API call, not a sum
+        self.cursor_deltas = ""          # Cursor: text of the partial-output deltas so far
 
     def hint(self, text: str) -> None:
         if not self.wrote_hint:
