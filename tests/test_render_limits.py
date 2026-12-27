@@ -21,10 +21,10 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+from integration.fake_telegram import FakeTelegram, parse_html, utf16_len  # noqa: E402
+
 from agentbot import render  # noqa: E402
 from agentbot.telegram import Telegram  # noqa: E402
-
-from integration.fake_telegram import FakeTelegram, parse_html, utf16_len  # noqa: E402
 
 # what markdown -> Telegram HTML removes or replaces on purpose (markers, bullets) and the
 # whitespace a split may move; everything else must reach the user unchanged
@@ -121,7 +121,7 @@ def fuzz_text(rng):
     text = "".join(pieces)
     # the only fences are the ones added above: no accidental ``` from single backticks
     out = []
-    for i, part in enumerate(text.split("\n```\n")):
+    for part in text.split("\n```\n"):
         while "```" in part:
             part = part.replace("```", "``")
         out.append(part)

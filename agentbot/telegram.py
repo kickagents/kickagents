@@ -400,7 +400,7 @@ def _error_body(err: BaseException) -> str:
     except Exception:  # noqa: BLE001 - a body that cannot be read is no body
         body = ""
     try:
-        setattr(err, "_kickagents_body", body)
+        err._kickagents_body = body  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001 - a read-only error object: read it again next time
         pass
     return body

@@ -10,8 +10,8 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from agentbot import backends, progress, render  # noqa: E402
-from agentbot.backends.base import is_auth_error  # noqa: E402
 from agentbot.backends import Sink  # noqa: E402
+from agentbot.backends.base import is_auth_error  # noqa: E402
 
 STREAMS = os.path.join(ROOT, "tests", "fixtures", "streams")
 sys.path.insert(0, os.path.join(ROOT, "tests", "fixtures"))
