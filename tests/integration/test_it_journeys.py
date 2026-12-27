@@ -13,6 +13,9 @@ a pending approval, a stopped run, a crash) is what the next step really starts 
 - CrashRecoveryJourney: the bot is killed mid-run (SIGKILL), comes back, tells the owner,
   removes the dead Stop button and leaves the agent alone; old menu buttons still work.
 
+After each journey its logs and state files are scanned (CORE-E2E-34): the bot token, the
+pairing code, a license key and the secrets the agent printed never land there.
+
 No network, no tokens. See tests/e2e/README.md for how these fit with the other tiers.
 """
 
@@ -20,11 +23,43 @@ import os
 import time
 import unittest
 
-from .harness import IS_WINDOWS, BotProcess, BotTestCase
+from .harness import IS_WINDOWS, TOKEN, BotProcess, BotTestCase
 
 OWNER = 3001
 STRANGER = 3999
 CODE = "pair-journey-0042"
+LICENSE = "KA1-LICENSE-NEVER-LOGGED-7731"
+FAKE_SECRET = "sk-ant-api03-" + "A" * 40          # what fake_agent's `secret` scenario prints
+
+
+def assert_clean_logs(test, bot, extra=()):
+    """CORE-E2E-34: no secret in anything the bot wrote: its output (what launchd, systemd
+    and the Windows task keep as the log), the audit log and the state files. secrets.env
+    is where the token belongs; the project and the fake CLIs are not the bot's files.
+    The pairing link printed at startup while nobody is paired is the one allowed place
+    for the pairing code."""
+    needles = [TOKEN, CODE, LICENSE, FAKE_SECRET, "hunter2-fake-secret", *extra]
+    skip = {os.path.realpath(p) for p in (bot.env["TG_AGENT_SECRETS_FILE"],
+                                          bot.env["KICKAGENTS_LICENSE_FILE"], bot.agent_log)}
+    found = []
+    for folder, dirs, files in os.walk(bot.tmp):
+        dirs[:] = [d for d in dirs if os.path.realpath(os.path.join(folder, d)) not in
+                   (os.path.realpath(bot.bindir), os.path.realpath(bot.project))]
+        for name in files:
+            path = os.path.join(folder, name)
+            if os.path.realpath(path) in skip:
+                continue
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            # the one allowed place for the code: the pairing link printed while nobody is
+            # paired yet (the owner may read it from the service log)
+            text = "\n".join(line for line in text.splitlines()
+                             if not line.startswith("[setup] Pair your Telegram account: "))
+            found += [f"{os.path.relpath(path, bot.tmp)}: {n!r}" for n in needles if n in text]
+    test.assertEqual(found, [], "secrets in the bot's logs or state files")
 
 
 def _alive(pid):
@@ -127,11 +162,15 @@ class FirstRunJourney(unittest.TestCase):
         self.assertEqual(os.path.realpath(after["cwd"]), os.path.realpath(self.bot.project))
         self.assertEqual(tg.chat_text(STRANGER), "")
         self.assertEqual(tg.violations, [], "Bot API contract violations")
+        assert_clean_logs(self, self.bot)
 
 
 class DailyWorkJourney(BotTestCase):
     def test_tools_approval_file_secret_stop_and_free_again(self):
         self.activate("claude")
+        # a Pro key typed in the chat is saved, but must never reach a log (CORE-E2E-34)
+        self.say(f"/license {LICENSE}")
+        self.expect("Could not download Pro", timeout=15)
         # a task with tool use: the step, the agent's words, then the rendered answer
         self.ask("[[scenario:tool]] j-check", "The file looks fine.")
         sid = f"claude-sess-{self.calls('j-check')[-1]['pid']}"
@@ -167,6 +206,7 @@ class DailyWorkJourney(BotTestCase):
             time.sleep(0.1)
         self.assertFalse(_alive(pid), "agent process survived Stop")
         self.assertNotIn("already running", self.text())
+        assert_clean_logs(self, self.bot)
 
 
 class SecretFileJourney(BotTestCase):
@@ -214,6 +254,7 @@ class SecretFileJourney(BotTestCase):
         real = [d for d in self.docs() if d["filename"] == "prod.env" and b"hunter2" in d["data"]]
         self.assertEqual(len(real), 1, self.docs())
         self.assertFalse([d for d in self.docs() if d["filename"] == "id_ed25519"])
+        assert_clean_logs(self, self.bot, extra=["ZmFrZS1rZXktbWF0ZXJpYWw"])
 
 
 class CrashRecoveryJourney(BotTestCase):
@@ -239,6 +280,7 @@ class CrashRecoveryJourney(BotTestCase):
         self.expect("New session")
         self.ask("j-after crash", "echo: j-after crash")
         self.assertNotEqual(self.calls("j-after crash")[-1]["session"], sid)  # New session
+        assert_clean_logs(self, self.bot)
 
 
 if __name__ == "__main__":
