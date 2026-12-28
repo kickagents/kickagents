@@ -439,7 +439,9 @@ class ClaudeAuthTests(unittest.TestCase):
             if exc:
                 raise exc
             return result
-        with mock.patch("agentbot.backends.claude.subprocess.run", fake_run):
+        # resolve_argv finds a real claude.exe on a machine that has one (Windows): not here
+        with mock.patch("agentbot.backends.claude.subprocess.run", fake_run), \
+                mock.patch("agentbot.backends.claude.oscompat.resolve_argv", lambda a: a):
             return ClaudeBackend().auth_status(cfg())
 
     def test_logged_in_with_email(self):
