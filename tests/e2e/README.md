@@ -173,6 +173,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\e2e\service\windows_in
 
 It installs into `%LOCALAPPDATA%\kickagents-e2e` under its own task name `kickagents-e2e`.
 
+`KICKAGENTS_TEST_SHELL=pwsh` runs `install.ps1` and `start.ps1` in PowerShell 7 instead of
+5.1. Over ssh the session is elevated and the installer refuses to run as Administrator: run
+each phase as a scheduled task with `-RunLevel Limited` in the signed-in session, and a VM
+reboot (the VM signs in by itself) as the "sign out and in again". What the first VM run
+found: quoted values with a comment kept their quotes on Windows, `$HOME` stayed as text, a
+`taskkill /F` of the supervisor left an orphan bot next to the new one, and the follow-up
+`taskkill` of that bot printed an ERROR on every stop.
+
 ## CLI stream recordings
 
 `tests/fixtures/record.py` records what the real CLIs print, always on the cheapest models
