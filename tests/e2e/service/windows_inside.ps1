@@ -99,7 +99,9 @@ function Run-Install {
     $env:KICKAGENTS_NO_BRAND = "1"
     $env:Path = "$FakeBin;$env:Path"
     $log = Join-Path $Work "install.log"
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Dir "install.ps1") *>&1 | Tee-Object -FilePath $log
+    # KICKAGENTS_TEST_SHELL=pwsh runs the installer in PowerShell 7 (default: Windows PowerShell 5.1)
+    $shell = if ($env:KICKAGENTS_TEST_SHELL) { $env:KICKAGENTS_TEST_SHELL } else { "powershell" }
+    & $shell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Dir "install.ps1") *>&1 | Tee-Object -FilePath $log
     if ($LASTEXITCODE -ne 0) { Die "install.ps1 failed (exit $LASTEXITCODE)" }
 }
 
@@ -175,7 +177,7 @@ function Phase-AfterLogin {
 
 function Phase-Uninstall {
     Say "uninstall: start.ps1 uninstall (CORE-E2E-32)"
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Dir "start.ps1") uninstall
+    & $(if ($env:KICKAGENTS_TEST_SHELL) { $env:KICKAGENTS_TEST_SHELL } else { "powershell" }) -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Dir "start.ps1") uninstall
     if (Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue) { Die "the task is still there" }
     if (-not (Wait-Until 20 { @(Bot-Pids).Count -eq 0 -and @(Supervisor-Pids).Count -eq 0 })) { Die "processes left: $(Bot-Pids) $(Supervisor-Pids)" }
     $before = (Get-Content -LiteralPath (Join-Path $Work "userpath.before") -Raw).Trim()
