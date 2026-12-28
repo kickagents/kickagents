@@ -143,7 +143,7 @@ runs the phases of `linux_inside.sh` against the fake Bot API (`fake_bot_api.py`
 control port the scripts drive) and a fake `claude`: install N-1 with a relative
 `KICKAGENTS_DIR`, pair and finish the setup wizard, install N over it, then crash tests,
 `docker restart` as the reboot (linger brings the bot back), and the documented uninstall
-(`systemctl --user disable --now kickagents`; the folder and settings stay).
+(`systemctl --user disable --now kickagents kickagents-config.path`; the folder and settings stay).
 
 What it checks about crashes: the unit never restarts on exit 76/77/78 and reports every
 exit to `agentbot/crashguard.py` (ExecStopPost); the `guard` phase shortens the pauses

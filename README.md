@@ -248,7 +248,8 @@ and does not start again after a reboot.
 - Another copy of the bot keeps all the messages for 3 minutes: this one stops and says so.
 - Any other crash: it is started again after 10 s, then 20, 40... up to 5 minutes; 10
   minutes of normal running reset the count. After 8 crashes in a row it stays stopped,
-  tells you once, and tries again at the next login or when you start it.
+  tells you once, and tries again at the next login, when you start it, or when you change
+  `secrets.env` (on Linux with linger, "the next login" is the next reboot).
 - Network problems and Telegram's rate limits never stop it: the bot waits them out.
 
 `./start.sh status` (`start.ps1 status`) says why it is stopped, if it is.

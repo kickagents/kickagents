@@ -95,6 +95,17 @@ cleanup() {
   fi
 }
 
+# crashguard says "stay stopped": exit 0, which KeepAlive {SuccessfulExit: false} leaves
+# alone. With TG_AGENT_LAUNCHD_KEEPALIVE=1 (KeepAlive true) launchd would start it again
+# every 10 s, so the job is unloaded instead; the plist stays and loads at the next login,
+# and the secrets.env watcher loads it again after a fix.
+launchd_stay_stopped() {
+  if [[ "${KICKAGENTS_LAUNCHD_KEEPALIVE:-}" == always ]]; then
+    launchctl bootout "$domain/$label" >/dev/null 2>&1 &
+  fi
+  exit 0
+}
+
 stop_foreground() {
   cleanup
   exit 143
@@ -111,7 +122,7 @@ run_foreground() {
   [[ -n "${KICKAGENTS_SUPERVISOR:-}" ]] && guarded=1
   # only its answer 3 keeps the bot stopped: if crashguard itself fails, the bot still runs
   if [[ -n "$guarded" ]]; then
-    python3 bin/crashguard.py before-start || [[ $? -ne 3 ]] || exit 0
+    python3 bin/crashguard.py before-start || [[ $? -ne 3 ]] || launchd_stay_stopped
   fi
   python3 bin/bot.py &
   bot_pid="$!"
@@ -124,7 +135,7 @@ run_foreground() {
     status=0
   fi
   if [[ -n "$guarded" ]]; then   # a wrong setting, a rejected token, gave up: no restart
-    python3 bin/crashguard.py after-exit "$status" || [[ $? -ne 3 ]] || exit 0
+    python3 bin/crashguard.py after-exit "$status" || [[ $? -ne 3 ]] || launchd_stay_stopped
   fi
   exit "$status"
 }
@@ -134,9 +145,13 @@ run_foreground() {
 # and KillMode=process (agents survive a restart) meant that a killed start.sh left its bot
 # running unsupervised while systemd started a second one on the same token.
 run_service() {
-  # crashguard: the pause after a crash, or stay stopped (a clean exit: systemd's
-  # Restart=on-failure leaves it); ExecStopPost runs `./start.sh after-exit`
-  python3 bin/crashguard.py before-start || [[ $? -ne 3 ]] || exit 0
+  # crashguard waits out the pause after a crash in this very process and then becomes the
+  # bot (exec), or exits 0 to stay stopped (systemd's Restart=on-failure leaves a clean
+  # exit). ExecStopPost runs `./start.sh after-exit`. If crashguard cannot even answer a
+  # ping, the bot runs without it.
+  if python3 bin/crashguard.py ping >/dev/null 2>&1; then
+    exec python3 bin/crashguard.py exec-bot python3 bin/bot.py
+  fi
   exec python3 bin/bot.py
 }
 
@@ -150,6 +165,9 @@ service_after_exit() {
 config_changed() {
   python3 bin/crashguard.py config-changed >/dev/null 2>&1 || return 0
   if [[ "$(uname -s)" == "Darwin" ]]; then
+    if ! launchctl print "$domain/$label" >/dev/null 2>&1; then   # unloaded (KeepAlive true)
+      launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/$label.plist" >/dev/null 2>&1 || true
+    fi
     launchctl kickstart "$domain/$label" >/dev/null 2>&1 || true
   else
     systemctl --user start --no-block "$linux_unit" || true
@@ -251,6 +269,7 @@ run_daemon() {
 }
 
 stop_daemon() {
+  fresh_start                    # stopped by the owner: no crashguard stop may restart it later
   if [[ "$(uname -s)" != "Darwin" ]]; then
     linux_daemon_stop
     return

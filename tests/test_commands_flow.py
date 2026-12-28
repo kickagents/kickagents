@@ -941,9 +941,26 @@ class PollConflictTests(unittest.TestCase):
 
     def test_a_rejected_token_exits_77_instead_of_retrying(self):
         bot, err = self.make()
+
+        def call(method, params, timeout=65):
+            raise err("Unauthorized", code=401)
+        bot.tg.call = call
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
             bot._poll_error(err("Unauthorized", code=401))
         self.assertEqual(stop.exception.code, 77)
+
+    def test_a_401_that_getme_does_not_confirm_is_retried(self):
+        # a proxy or a captive portal answering 401: getMe still works, the bot keeps going
+        bot, err = self.make()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(bot._poll_error(err("Unauthorized", code=401)), 3)
+        self.assertIn((0, "getMe"), bot.tg.sent)
+
+        def offline(method, params, timeout=65):
+            raise OSError("network down")
+        bot.tg.call = offline
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(bot._poll_error(err("Unauthorized", code=401)), 3)
 
     def test_another_copy_that_keeps_every_update_ends_this_one_after_3_minutes(self):
         from agentbot import app as app_module

@@ -173,7 +173,9 @@ class Guard:
             if self.stopped(data) is not None:
                 return False
             data = {}                        # the stop ended: a fresh count
-        wait = data.get("resume_at", 0) - self.clock()
+        # never longer than the longest pause: a wall clock that jumped back must not
+        # turn 10 s into hours
+        wait = min(data.get("resume_at", 0) - self.clock(), self.max)
         if wait > 0:
             sleep(wait)
         data["started"] = self.clock()
@@ -182,6 +184,8 @@ class Guard:
 
     def after_exit(self, code):
         """Record how the bot ended. Returns True if it may be restarted."""
+        if code < 0:                         # Popen: killed by signal N
+            code = 128 - code
         data = self.load()
         if self.stopped(data) is not None:
             # the start that just ended was told to stay stopped (systemd's last restart
@@ -254,11 +258,13 @@ class Guard:
 
 
 def clear(root=config.ROOT):
-    """The owner started it by hand: forget crashes and stops."""
-    try:
-        os.remove(state_path(root))
-    except OSError:
-        pass
+    """The owner started (or stopped) it by hand: forget crashes and stops."""
+    for path in (state_path(root), os.path.join(os.path.dirname(state_path(root)),
+                                                "crash-fallback.json")):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def _exit_code(arg, environ):
@@ -274,9 +280,24 @@ def _exit_code(arg, environ):
     return 0                                 # systemctl stop before the bot ran
 
 
+def exec_bot(argv, guard=None, execv=os.execvp):
+    """systemd's `start.sh service`: wait out the pause in this process, then become the
+    bot (exec), so the service's main process is always one process (a stop during the
+    pause leaves nothing behind) and the bot keeps it. Returns 0: stay stopped."""
+    guard = guard or Guard()
+    if not guard.before_start():
+        return 0
+    sys.stdout.flush()
+    sys.stderr.flush()
+    execv(argv[0], argv)
+    return 0
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     cmd = argv[0] if argv else ""
+    if cmd == "exec-bot":
+        return exec_bot(argv[1:])
     guard = Guard()
     if cmd == "before-start":
         return 0 if guard.before_start() else STAY_STOPPED
@@ -294,6 +315,7 @@ def main(argv=None):
     if cmd == "clear":
         clear()
         return 0
-    print("usage: crashguard.py before-start|after-exit CODE|config-changed|status|clear",
+    print("usage: crashguard.py before-start|exec-bot ARGV...|after-exit CODE|config-changed|"
+          "status|clear",
           file=sys.stderr)
     return 2

@@ -250,9 +250,16 @@ class App(CommandsMixin, IntakeMixin):
         is polling the same token (say so to the owner, once an hour)."""
         code = getattr(err, "code", None)
         if code == 401:
-            # the token was revoked or mistyped: every retry gets the same answer
-            logger.error("Telegram rejected the bot token (401 Unauthorized).")
-            raise SystemExit(EXIT_TOKEN)
+            # the token was revoked or mistyped: every retry gets the same answer. One getMe
+            # first, so a 401 from a proxy or a captive portal does not stop a working bot
+            try:
+                self.tg.call("getMe", {}, timeout=15)
+            except Exception as e:  # noqa: BLE001
+                if getattr(e, "code", None) == 401:
+                    logger.error("Telegram rejected the bot token (401 Unauthorized).")
+                    raise SystemExit(EXIT_TOKEN) from None
+            logger.warning("getUpdates: 401, but getMe works or did not answer; trying again")
+            return 3
         if code != 409:
             self._conflict_since = None
             logger.warning("getUpdates: %s", err)

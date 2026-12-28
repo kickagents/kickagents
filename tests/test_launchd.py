@@ -60,6 +60,11 @@ class LaunchAgentPlistTests(unittest.TestCase):
         self.assertEqual(mode("1"), "restart")
         self.assertEqual(mode("0"), "once")             # KeepAlive off: nothing restarts it
 
+    def test_tells_start_sh_what_keepalive_means(self):
+        kind = lambda v=None: self.install({"TG_AGENT_LAUNCHD_KEEPALIVE": v} if v else None)[  # noqa: E731
+            "EnvironmentVariables"]["KICKAGENTS_LAUNCHD_KEEPALIVE"]
+        self.assertEqual((kind(), kind("1"), kind("0")), ("auto", "always", "never"))
+
     def test_explicit_settings_still_work(self):
         self.assertIs(self.install({"TG_AGENT_LAUNCHD_KEEPALIVE": "1"})["KeepAlive"], True)
         self.assertIs(self.install({"TG_AGENT_LAUNCHD_KEEPALIVE": "0"})["KeepAlive"], False)
@@ -111,12 +116,20 @@ class LaunchdCrashGuardTests(unittest.TestCase):
         with open(os.path.join(d, "secrets.env"), "w") as f:
             f.write('export TG_AGENT_MENU_BAR="0"\n')
 
-    def start_bot(self, body):
+    def start_bot(self, body, keepalive="auto"):
+        self.keepalive = keepalive
         with open(os.path.join(self.d, "bin", "bot.py"), "w") as f:
             f.write("open('ran', 'a').write('x')\n" + body)
         env = {k: v for k, v in os.environ.items() if not k.startswith("TG_")}
-        env.update(KICKAGENTS_SUPERVISOR="restart", TG_AGENT_SECRETS_FILE=os.path.join(
-            self.d, "secrets.env"))
+        fake = os.path.join(self.d, "fakebin")
+        os.makedirs(fake, exist_ok=True)
+        with open(os.path.join(fake, "launchctl"), "w") as f:
+            log = os.path.join(self.d, "launchctl.log")
+            f.write(f'#!/bin/sh\necho "$@" >> "{log}"\n')
+        os.chmod(os.path.join(fake, "launchctl"), 0o755)
+        env.update(KICKAGENTS_SUPERVISOR="restart", KICKAGENTS_LAUNCHD_KEEPALIVE=self.keepalive,
+                   PATH=fake + os.pathsep + env.get("PATH", ""),
+                   TG_AGENT_SECRETS_FILE=os.path.join(self.d, "secrets.env"))
         r = subprocess.run(["bash", os.path.join(self.d, "start.sh"), "--foreground"],
                            cwd=self.d, capture_output=True, text=True, timeout=60, env=env)
         return r.returncode
@@ -136,6 +149,24 @@ class LaunchdCrashGuardTests(unittest.TestCase):
             f.write('export TG_AGENT_DEFAULT_AGENT="claude"\n')
         self.assertEqual(self.start_bot("raise SystemExit(0)\n"), 0)
         self.assertEqual(self.ran(), 2)
+
+    def launchctl_calls(self):
+        import time
+        time.sleep(0.5)                                     # the bootout runs in the background
+        try:
+            with open(os.path.join(self.d, "launchctl.log")) as f:
+                return f.read().splitlines()
+        except OSError:
+            return []
+
+    def test_keepalive_always_unloads_the_job_instead_of_respawning_it(self):
+        # TG_AGENT_LAUNCHD_KEEPALIVE=1: launchd restarts even an exit 0, so the job unloads
+        self.assertEqual(self.start_bot("raise SystemExit(78)\n", keepalive="always"), 0)
+        self.assertTrue(any(c.startswith("bootout ") for c in self.launchctl_calls()))
+
+    def test_default_keepalive_just_exits_0(self):
+        self.assertEqual(self.start_bot("raise SystemExit(78)\n"), 0)
+        self.assertEqual(self.launchctl_calls(), [])
 
     def test_a_crash_is_still_reported_to_launchd(self):
         self.assertEqual(self.start_bot("raise SystemExit(1)\n"), 1)  # launchd restarts it

@@ -41,6 +41,15 @@ supervisor_mode() {
   esac
 }
 
+# what start.sh does when crashguard keeps the bot stopped (see launchd_stay_stopped)
+keep_alive_kind() {
+  case "$1" in
+    1|true|True|yes|Yes|on|On) echo "always" ;;
+    0|false|False|no|No|off|Off) echo "never" ;;
+    *) echo "auto" ;;
+  esac
+}
+
 keep_alive_xml() {
   case "$1" in
     1|true|True|yes|Yes|on|On) echo "<true/>" ;;
@@ -88,6 +97,8 @@ cat > "$plist" <<PLIST
         <string>$(xml_escape "$launchd_path")</string>
         <key>KICKAGENTS_SUPERVISOR</key>
         <string>$(supervisor_mode "$keep_alive")</string>
+        <key>KICKAGENTS_LAUNCHD_KEEPALIVE</key>
+        <string>$(keep_alive_kind "$keep_alive")</string>
     </dict>
 
     <key>RunAtLoad</key>
