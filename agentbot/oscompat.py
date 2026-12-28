@@ -613,7 +613,10 @@ _TOAST = (
 
 def notify(title, text):
     """One desktop notification, best effort: macOS Notification Center, notify-send on a
-    Linux desktop, a toast on Windows. Silently nothing where none is available."""
+    Linux desktop, a toast on Windows. Silently nothing where none is available, or with
+    KICKAGENTS_NO_NOTIFY=1 (tests, headless machines)."""
+    if os.environ.get("KICKAGENTS_NO_NOTIFY") == "1":
+        return
     try:
         if IS_WINDOWS:
             env = dict(os.environ, KICKAGENTS_NOTE_TITLE=str(title), KICKAGENTS_NOTE_TEXT=str(text))

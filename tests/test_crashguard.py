@@ -267,6 +267,15 @@ class OwnerNoticeTests(unittest.TestCase):
         self.assertEqual(desktop.call_count, 2)            # the desktop gets both
 
 
+class NotifySwitchTests(unittest.TestCase):
+    def test_no_notify_runs_nothing(self):
+        from agentbot import oscompat
+        with mock.patch.dict(os.environ, {"KICKAGENTS_NO_NOTIFY": "1"}), \
+                mock.patch.object(oscompat.subprocess, "run") as run:
+            oscompat.notify("t", "x")
+        run.assert_not_called()
+
+
 class CliTests(unittest.TestCase):
     def test_exit_code_from_systemd(self):
         f = crashguard._exit_code

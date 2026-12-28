@@ -128,6 +128,7 @@ class LaunchdCrashGuardTests(unittest.TestCase):
             f.write(f'#!/bin/sh\necho "$@" >> "{log}"\n')
         os.chmod(os.path.join(fake, "launchctl"), 0o755)
         env.update(KICKAGENTS_SUPERVISOR="restart", KICKAGENTS_LAUNCHD_KEEPALIVE=self.keepalive,
+                   KICKAGENTS_NO_NOTIFY="1",           # no osascript popup (or hang) in tests
                    PATH=fake + os.pathsep + env.get("PATH", ""),
                    TG_AGENT_SECRETS_FILE=os.path.join(self.d, "secrets.env"))
         r = subprocess.run(["bash", os.path.join(self.d, "start.sh"), "--foreground"],
