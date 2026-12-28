@@ -49,6 +49,15 @@ class RestartRuleTests(unittest.TestCase):
             self.assertEqual(supervise.main([], run=self.fail, sleep=self.fail, guard=guard), 0)
         self.assertEqual((runs, told), ([1], ["config"]))
 
+    def test_a_crashguard_bug_never_stops_the_bot(self):
+        broken = mock.Mock()
+        broken.before_start.side_effect = ValueError("bug")
+        broken.after_exit.side_effect = ValueError("bug")
+        safe = supervise._SafeGuard(broken)
+        with mock.patch("sys.stderr"):
+            self.assertTrue(safe.before_start(sleep=self.fail))
+            self.assertTrue(safe.after_exit(1))
+
     def test_a_second_copy_exits_at_once(self):
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch.object(supervise, "log_dir", return_value=d):

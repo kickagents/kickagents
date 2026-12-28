@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sys
 import tempfile
@@ -124,8 +125,12 @@ class Guard:
             return {}
         for key in ("started", "resume_at", "crashes"):
             if key in data and (isinstance(data[key], bool)
-                                or not isinstance(data[key], (int, float))):
+                                or not isinstance(data[key], (int, float))
+                                or not math.isfinite(data[key])):
                 return {}
+        if not 0 <= data.get("crashes", 0) <= 1000 or data.get("crashes", 0) != int(
+                data.get("crashes", 0)):
+            return {}
         if "stopped" in data and not isinstance(data["stopped"], dict):
             return {}
         return data
@@ -157,7 +162,7 @@ class Guard:
         """Seconds to wait before the next start after `crashes` crashes in a row."""
         if crashes <= 0:
             return 0
-        return min(self.base * 2 ** (crashes - 1), self.max)
+        return min(self.base * 2 ** min(crashes - 1, 30), self.max)
 
     def stopped(self, data=None):
         """The stop that still holds, or None. A fatal stop ends when secrets.env changed;

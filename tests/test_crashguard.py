@@ -221,7 +221,8 @@ class GuardTests(unittest.TestCase):
         g = self.guard()
         os.makedirs(os.path.dirname(g.path))
         for bad in ('{"started": "x", "resume_at": "x"}', '{"crashes": true}',
-                    '{"stopped": "config"}', '[1]'):
+                    '{"stopped": "config"}', '[1]', '{"crashes": NaN}', '{"crashes": 1e308}',
+                    '{"crashes": 10000000000}', '{"crashes": 2.5}', '{"resume_at": Infinity}'):
             with open(g.path, "w") as f:
                 f.write(bad)
             self.assertEqual(g.load(), {}, bad)
