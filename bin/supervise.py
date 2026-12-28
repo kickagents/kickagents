@@ -99,10 +99,12 @@ def run_once(python=None, console=False):
         p = subprocess.Popen(argv, cwd=ROOT, env=bot_env(), stdout=out, stderr=err,
                              stdin=subprocess.DEVNULL, **oscompat.run_kwargs())
         _child = p
+        job = oscompat.end_with_this_process(p)   # Windows: no orphan bot if we are killed
         try:
             return p.wait()
         finally:
             _child = None
+            oscompat.close_handle(job)
 
 
 def next_pause(code, ran_sec, pause):

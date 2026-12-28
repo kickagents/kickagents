@@ -421,6 +421,75 @@ def cmdline_too_long(argv):
     return n if n > CMDLINE_LIMIT else 0
 
 
+# -- the bot ends with its supervisor -----------------------------------------------------
+
+_JOB_LIMIT_SILENT_BREAKAWAY_OK = 0x00001000
+_JOB_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_JOB_EXTENDED_LIMIT_INFORMATION = 9
+
+
+def end_with_this_process(proc):
+    """Windows: put the just-started bot (Popen) into a job that Windows closes, and so
+    ends the bot, when this process dies, even by `taskkill /F`. Otherwise the login task
+    starts a new supervisor and a second bot next to the orphan, and both fight over
+    Telegram's updates. Whatever the bot starts (agents, helpers) silently leaves the job,
+    so a supervisor crash never ends a running agent (each agent gets its own job, see
+    track()). Returns the job handle (keep it while the bot runs, then close_handle()),
+    or None: not Windows, or the job could not be set up (best effort)."""
+    if not IS_WINDOWS:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _Basic(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
+                        ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD),
+                        ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t),
+                        ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t),
+                        ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class _Extended(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", _Basic),
+                        ("IoInfo", ctypes.c_ulonglong * 6),
+                        ("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t),
+                        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        k = _kernel32()
+        job = _new_job()
+        if not job:
+            return None
+        info = _Extended()
+        info.BasicLimitInformation.LimitFlags = (_JOB_LIMIT_KILL_ON_JOB_CLOSE
+                                                 | _JOB_LIMIT_SILENT_BREAKAWAY_OK)
+        ok = k.SetInformationJobObject(wintypes.HANDLE(job), _JOB_EXTENDED_LIMIT_INFORMATION,
+                                       ctypes.byref(info), ctypes.sizeof(info))
+        if ok and k.AssignProcessToJobObject(wintypes.HANDLE(job),
+                                             wintypes.HANDLE(int(proc._handle))):
+            return job
+        k.CloseHandle(wintypes.HANDLE(job))
+    except Exception:  # noqa: BLE001 - never fail a start over this
+        pass
+    return None
+
+
+def close_handle(handle):
+    """Close a handle from end_with_this_process() (Windows; None is fine)."""
+    if handle is None or not IS_WINDOWS:
+        return
+    try:
+        from ctypes import wintypes
+        _kernel32().CloseHandle(wintypes.HANDLE(handle))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 # -- one copy only -------------------------------------------------------------------------
 
 def lock_single(path):
