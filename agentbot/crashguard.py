@@ -219,11 +219,14 @@ class Guard:
         self.notify(kind, text)
 
     def describe(self):
-        stop = self.stopped()
-        if stop is None:
+        """Why it is stopped, for `status`: the stop as recorded (the next start decides
+        whether it still holds, e.g. after a login)."""
+        data = self.load()
+        stop = data.get("stopped")
+        if not isinstance(stop, dict) or stop.get("kind") not in MESSAGES:
             return ""
         return "kickagents stopped: " + MESSAGES[stop["kind"]].format(
-            crashes=self.load().get("crashes", 0))
+            crashes=data.get("crashes", 0))
 
     # -- telling the owner (once per stop) --
     def _notify(self, kind, text):

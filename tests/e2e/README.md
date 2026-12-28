@@ -43,6 +43,7 @@ Every case id of the E2E catalog (`CORE-E2E-NN`) is named in the docstring of it
 | CORE-E2E-26 | pass^3 per agent (file + answer), Claude cost under a cap | `integration/test_it_live.py` `LivePassK` |
 | CORE-E2E-27 | The line to Telegram cut mid-stream (stdlib TCP proxy): answer once, no dead Stop | `integration/test_it_netcut.py`, `integration/netproxy.py` |
 | CORE-E2E-28 | systemd: kill -9, restart limit, clean stop, `./start.sh stop`, reboot with linger | `service/run_linux.sh` (phases in `service/linux_inside.sh`) |
+| CORE-E2E-36 | crashguard: a wrong setting and a rejected token stay stopped until secrets.env changes, a crash loop gives up after N crashes, the 5-minute task and launchd leave a stop alone, start runs it again | `service/run_linux.sh` (`guard`), `macos_inside.sh guard`, `windows_inside.ps1 guard` |
 | CORE-E2E-29 | launchd: kill -9 after ThrottleInterval, no "Bootstrap failed: 5", after login | `service/macos_inside.sh` |
 | CORE-E2E-30 | Task Scheduler: real `install.ps1`, `taskkill /F`, re-install, after login | `service/windows_inside.ps1` |
 | CORE-E2E-31 | Install N-1, pair, install N over it: settings, pairing, session, one service | `service/run_linux.sh` (`install-old`, `pair`, `upgrade`) |
@@ -144,9 +145,11 @@ control port the scripts drive) and a fake `claude`: install N-1 with a relative
 `docker restart` as the reboot (linger brings the bot back), and the documented uninstall
 (`systemctl --user disable --now kickagents`; the folder and settings stay).
 
-What it documents: with `RestartSec=10` a crash loop can never reach systemd's default
-start limit (5 starts in 10 s), so the service keeps retrying every 10 s instead of ending
-in `failed`. A SIGTERM to the bot is a clean stop and stays stopped. The same phases run in
+What it checks about crashes: the unit never restarts on exit 76/77/78 and reports every
+exit to `agentbot/crashguard.py` (ExecStopPost); the `guard` phase shortens the pauses
+(`KICKAGENTS_CRASH_*` in secrets.env) and walks through a wrong setting, a rejected token
+(the fake Bot API answers 401 to another token), a fix through `kickagents-config.path`,
+a crash loop that gives up, and `./start.sh daemon` starting it again. A SIGTERM to the bot is a clean stop and stays stopped. The same phases run in
 the `kick-linux` VM: copy the code to `/opt/src`, N-1 to `/opt/old`, and run each phase as
 root with `KICKAGENTS_SERVICE_VM=1`.
 

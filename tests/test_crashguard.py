@@ -119,8 +119,8 @@ class GuardTests(unittest.TestCase):
         self.assertIn("a setting in secrets.env is wrong", g.describe())
         with open(self.secrets, "a") as f:
             f.write('export TG_AGENT_DEFAULT_AGENT="claude"\n')
-        self.assertEqual(g.describe(), "")
         self.assertTrue(g.before_start(sleep=self.fail))
+        self.assertEqual(g.describe(), "")
         self.assertNotIn("stopped", g.load())
         self.assertEqual(len(self.told), 1)                # told once
 

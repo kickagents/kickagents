@@ -167,6 +167,64 @@ function Phase-InstallAndCrash {
     Write-Host "Next: sign out and in again, then run: $PSCommandPath after-login"
 }
 
+function StartPs1([string]$Cmd) {
+    $shell = if ($env:KICKAGENTS_TEST_SHELL) { $env:KICKAGENTS_TEST_SHELL } else { "powershell" }
+    $ErrorActionPreference = "Continue"
+    $out = & $shell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Dir "start.ps1") $Cmd 2>&1
+    return (@($out) -join "`n")
+}
+function No-Supervisor { (@(Supervisor-Pids).Count -eq 0) -and (@(Bot-Pids).Count -eq 0) }
+function Tick-Stays-Stopped([string]$What) {
+    # the login task's 5-minute run: it must leave a crashguard stop alone
+    Start-ScheduledTask -TaskName $Task
+    Start-Sleep -Seconds 8
+    if (-not (No-Supervisor)) { Die "the task's run undid the stop ($What): $(Supervisor-Pids) $(Bot-Pids)" }
+}
+
+function Phase-Guard {
+    Say "when restarting cannot help (crashguard under Task Scheduler)"
+    Start-Api
+    Helper @("set", "KICKAGENTS_CRASH_BASE_SEC") "1" | Out-Null
+    Helper @("set", "KICKAGENTS_CRASH_MAX_SEC") "2" | Out-Null
+    Helper @("set", "KICKAGENTS_CRASH_GIVE_UP") "3" | Out-Null
+    # 1. a wrong setting: the supervisor stops, the task leaves it, the owner is told
+    Helper @("set", "TG_AGENT_DEFAULT_AGENT") "bogus" | Out-Null
+    StartPs1 "restart" | Out-Null
+    if (-not (Wait-Until 40 { No-Supervisor })) { Die "a wrong setting left it running: $(Supervisor-Pids) $(Bot-Pids)" }
+    Tick-Stays-Stopped "a wrong setting"
+    if ((StartPs1 "status") -notlike "*a setting in secrets.env is wrong*") { Die "status does not say why" }
+    $out = Ctl @("wait", "$Owner", "kickagents stopped: a setting in secrets.env is wrong", "30")
+    if ($script:CtlExit -ne 0) { Die "the owner was not told in Telegram: $out" }
+    Ok "exit 78: stays stopped (also through the 5-minute task), status and Telegram say why"
+    # 2. fixed: the next run of the task starts it
+    Helper @("set", "TG_AGENT_DEFAULT_AGENT") "" | Out-Null
+    Start-ScheduledTask -TaskName $Task
+    if (-not (Wait-Until 40 { One-Bot })) { Die "fixing secrets.env did not let the task start it" }
+    Task-Answer "win-after-config-fix"
+    Ok "fixed secrets.env: the task's next run starts it"
+    # 3. a crash loop gives up after 3 crashes; the task leaves it stopped
+    foreach ($n in 1..3) {
+        if (-not (Wait-Until 60 { One-Bot })) { Die "no bot to crash ($n)" }
+        $old = @(Bot-Pids)[0]
+        & taskkill.exe /PID $old /F | Out-Null
+        if (-not (Wait-Until 20 { -not (Get-Process -Id $old -ErrorAction SilentlyContinue) })) { Die "bot $old did not die" }
+    }
+    if (-not (Wait-Until 60 { No-Supervisor })) { Die "it kept restarting after 3 crashes" }
+    Tick-Stays-Stopped "gave up"
+    if ((StartPs1 "status") -notlike "*crashed 3 times in a row*") { Die "status does not say it gave up" }
+    $out = Ctl @("wait", "$Owner", "crashed 3 times in a row", "30")
+    if ($script:CtlExit -ne 0) { Die "the owner was not told it gave up: $out" }
+    Ok "3 crashes in a row: gave up, the task leaves it stopped, the owner is told once"
+    # 4. start.ps1 start: a fresh count
+    StartPs1 "start" | Out-Null
+    if (-not (Wait-Until 40 { One-Bot })) { Die "start.ps1 start did not start it after it gave up" }
+    Task-Answer "win-after-gave-up"
+    foreach ($k in @("KICKAGENTS_CRASH_BASE_SEC", "KICKAGENTS_CRASH_MAX_SEC", "KICKAGENTS_CRASH_GIVE_UP")) {
+        Helper @("set", $k) "" | Out-Null
+    }
+    Ok "start.ps1 start: running again"
+}
+
 function Phase-AfterLogin {
     Say "after signing in again"
     Start-Api
@@ -190,7 +248,8 @@ function Phase-Uninstall {
 
 switch ($Phase) {
     "install-and-crash" { Phase-InstallAndCrash }
+    "guard" { Phase-Guard }
     "after-login" { Phase-AfterLogin }
     "uninstall" { Phase-Uninstall }
-    default { Write-Host "usage: windows_inside.ps1 install-and-crash|after-login|uninstall"; exit 2 }
+    default { Write-Host "usage: windows_inside.ps1 install-and-crash|guard|after-login|uninstall"; exit 2 }
 }
