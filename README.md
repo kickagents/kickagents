@@ -49,10 +49,11 @@ evening, let the agent wait out a usage limit at night, read the result in the m
 Pro is a separate package (`kickagents_pro`) with a license key bound to your Telegram
 account, with a 7-day trial from [@kickagents_bot](https://t.me/kickagents_bot) (trial, purchase
 with Telegram Stars, your key). Send the key to your bot with `/license <key>`: Pro turns on
-at once, no restart. The key is checked on your computer (a signature). Once a day Pro sends
-that key, and nothing else, to the license server for a fresh one: keys last 7 days, so Pro
-works up to a week without a connection and then pauses until the server answers again. When
-Pro is off the bot keeps working as the free edition. The bot finds Pro through
+at once, no restart. The key is checked on your computer (a signature). Once a day, and after
+each start, Pro sends that key to the license server for a fresh one and asks whether a newer
+Pro build exists (SECURITY.md lists exactly what is sent): keys last 7 days (2 days for a Team
+member), so Pro works that long without a connection and then pauses until the server answers
+again. When Pro is off the bot keeps working as the free edition. The bot finds Pro through
 `KICKAGENTS_PRO_PATH` or a `pro/` folder next to it; the first `/license <key>` downloads
 it there for your Python version and platform.
 
