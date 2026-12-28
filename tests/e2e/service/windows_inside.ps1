@@ -118,6 +118,9 @@ function Phase-InstallAndCrash {
         Helper @("set", "TG_AGENT_API_BASE") $Api | Out-Null
         Helper @("set", "TG_AGENT_CLAUDE_BIN") (Join-Path $FakeBin "claude.py") | Out-Null
         Helper @("set", "FAKE_AGENT_LOG") (Join-Path $Work "agent-calls.jsonl") | Out-Null
+        # its own audit log and chat state: not the shared ~\.telegram-agent-bot-audit.log of a
+        # real install, whose saved update id would make this run skip the fake API's updates
+        Helper @("set", "TG_AGENT_LOG") (Join-Path $Work "audit.log") | Out-Null
     }
     Run-Install
     if (-not (Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue)) { Die "no scheduled task" }
