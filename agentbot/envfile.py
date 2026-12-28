@@ -24,12 +24,30 @@ def quote(value):
     return f'"{value}"'
 
 
+def _closing_quote(raw):
+    """Index of the quote that closes raw[0] (a ' or "), or -1. Inside "..." a backslash
+    escapes the next character, as in bash."""
+    i = 1
+    while i < len(raw):
+        if raw[0] == '"' and raw[i] == "\\":
+            i += 2
+            continue
+        if raw[i] == raw[0]:
+            return i
+        i += 1
+    return -1
+
+
 def _unquote(raw):
+    """The value bash would give: quotes removed, a trailing `# comment` after the closing
+    quote (as in the template's own lines) or after ` #` in a bare value ignored."""
     raw = raw.strip()
-    if len(raw) >= 2 and raw[0] == raw[-1] == "'":
-        return raw[1:-1]
-    if len(raw) >= 2 and raw[0] == raw[-1] == '"':
-        return re.sub(r'\\(["\\$`])', r"\1", raw[1:-1])
+    if raw[:1] in ("'", '"'):
+        end = _closing_quote(raw)
+        rest = raw[end + 1:].strip() if end > 0 else None
+        if rest is not None and (not rest or rest.startswith("#")):
+            inner = raw[1:end]
+            return inner if raw[0] == "'" else re.sub(r'\\(["\\$`])', r"\1", inner)
     return raw.split(" #", 1)[0].strip()
 
 

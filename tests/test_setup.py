@@ -40,6 +40,34 @@ class EnvFileTests(unittest.TestCase):
             envfile.set_vars(path, {"A": "y"})
             self.assertEqual(envfile.read(path), {"TG_BOT_TOKEN": "1:abc", "A": "y"})
 
+    def test_quoted_value_followed_by_a_comment(self):
+        # the template's own lines: bin/supervise.py (Windows) and a pip install read them
+        # with this parser, not a shell, so it must give what bash gives
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "secrets.env")
+            with open(path, "w") as f:
+                f.write('export TG_AGENT_DEFAULT_AGENT=""              # claude | cursor | codex\n'
+                        'export TG_AGENT_TIMEOUT_SEC="0"   # shared; 0 = no timeout\n'
+                        "export S='a # b'  # single quotes\n"
+                        'export E="say \\"hi\\" # not a comment"  # comment\n'
+                        'export P=plain  # comment\n'
+                        'export H="#start"\n'
+                        'export U="unterminated  # left as written\n')
+            self.assertEqual(envfile.read(path), {
+                "TG_AGENT_DEFAULT_AGENT": "", "TG_AGENT_TIMEOUT_SEC": "0", "S": "a # b",
+                "E": 'say "hi" # not a comment', "P": "plain", "H": "#start",
+                "U": '"unterminated',
+            })
+
+    def test_template_reads_like_bash(self):
+        template = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "templates", "secrets.env.example")
+        values = envfile.read(template)
+        self.assertEqual(values["TG_AGENT_DEFAULT_AGENT"], "")
+        self.assertEqual(values["TG_AGENT_START_MODE"], "ask")
+        for name, value in values.items():
+            self.assertFalse(value.startswith(('"', "'")), f"{name} kept its quotes: {value!r}")
+
     @unittest.skipIf(os.name == "nt", "secrets.env is sourced by bash only on macOS/Linux")
     def test_value_survives_a_real_shell(self):
         with tempfile.TemporaryDirectory() as d:
