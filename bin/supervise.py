@@ -109,10 +109,31 @@ def run_once(python=None, console=False):
             oscompat.close_handle(job)
 
 
+class _SafeGuard:
+    """crashguard, but a bug in it never stops the bot: a failed check means start."""
+
+    def __init__(self, guard):
+        self.guard = guard
+
+    def _try(self, name, *args, **kw):
+        try:
+            return getattr(self.guard, name)(*args, **kw)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] crashguard {name} failed ({type(e).__name__}: {e})",
+                  file=sys.stderr, flush=True)
+            return True
+
+    def before_start(self, sleep=time.sleep):
+        return self._try("before_start", sleep=sleep)
+
+    def after_exit(self, code):
+        return self._try("after_exit", code)
+
+
 def crash_guard():
     """The background runs follow crashguard: pauses that grow, no restart on a wrong
     setting, a rejected token or another copy, and a stop after 8 crashes in a row."""
-    return crashguard.Guard(path=os.path.join(log_dir(), "crash-state.json"))
+    return _SafeGuard(crashguard.Guard(path=os.path.join(log_dir(), "crash-state.json")))
 
 
 def next_pause(code, ran_sec, pause):
