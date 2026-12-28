@@ -372,8 +372,8 @@ class PowerShellTextTests(unittest.TestCase):
 
     def test_stop_marks_before_killing_and_start_clears(self):
         stop = self._body("Stop-Bot")
-        self.assertLess(stop.index("$StopFile"), stop.index("taskkill"))
-        self.assertLess(stop.index("Get-SupervisorPid"), stop.index("taskkill"))
+        self.assertLess(stop.index("$StopFile"), stop.index("Stop-Process"))
+        self.assertLess(stop.index("Get-SupervisorPid"), stop.index("Stop-Process"))
         start = self._body("Start-Bot")
         self.assertIn("Remove-Item -LiteralPath $StopFile", start)
         self.assertIn('Join-Path $Logs "stopped"', self.start)
@@ -383,10 +383,14 @@ class PowerShellTextTests(unittest.TestCase):
         stop = self._body("Stop-Bot")
         code = "\n".join(l for l in stop.splitlines() if not l.strip().startswith("#"))
         self.assertNotIn("/T", code)                      # never the whole tree
-        self.assertIn("& taskkill.exe /PID $id /F", code)  # the verified supervisor
-        self.assertIn("foreach ($b in $bots) { & taskkill.exe /PID $b /F", code)
+        # the verified supervisor, then its bot if the job did not end it already: quiet
+        # when the bot is gone (taskkill would print ERROR and fail under 2>&1)
+        self.assertIn("Stop-Process -Id $id -Force -ErrorAction SilentlyContinue", code)
+        self.assertIn("foreach ($b in $bots) { Stop-Process -Id $b -Force -ErrorAction "
+                      "SilentlyContinue }", code)
+        self.assertNotIn("taskkill", code)
         # the bot is found through its parent before the supervisor is gone
-        self.assertLess(code.index("$bots = Get-BotPids $id"), code.index("taskkill"))
+        self.assertLess(code.index("$bots = Get-BotPids $id"), code.index("Stop-Process"))
         bots = self._body("Get-BotPids")
         self.assertIn('Join-Path $Root "bin\\bot.py"', bots)
         self.assertIn("ParentProcessId", bots)

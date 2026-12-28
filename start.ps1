@@ -124,8 +124,10 @@ function Stop-Bot {
     # is found before the supervisor goes: the parent link is how it is found. Not through
     # Stop-ScheduledTask either: that would end every process the task started.
     $bots = Get-BotPids $id
-    & taskkill.exe /PID $id /F | Out-Null
-    foreach ($b in $bots) { & taskkill.exe /PID $b /F | Out-Null }
+    # Stop-Process, not taskkill: the bot usually ends with the supervisor (its job), and
+    # taskkill of a process that is gone prints an ERROR line (and fails under 2>&1)
+    Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+    foreach ($b in $bots) { Stop-Process -Id $b -Force -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $PidFile -ErrorAction SilentlyContinue
     Write-Host "  kickagents stopped (it stays stopped until: $StartCmd start)."
     Write-Host "  Agents that were still working keep running and may finish."
