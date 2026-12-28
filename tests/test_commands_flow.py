@@ -939,6 +939,41 @@ class PollConflictTests(unittest.TestCase):
                                           io.BytesIO(json.dumps({"description": desc}).encode()))
         return bot, err
 
+    def test_a_rejected_token_exits_77_instead_of_retrying(self):
+        bot, err = self.make()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
+            bot._poll_error(err("Unauthorized", code=401))
+        self.assertEqual(stop.exception.code, 77)
+
+    def test_another_copy_that_keeps_every_update_ends_this_one_after_3_minutes(self):
+        from agentbot import app as app_module
+        bot, err = self.make()
+        conflict = "Conflict: terminated by other getUpdates request"
+        now = [1000.0]
+        with mock.patch.object(app_module.time, "time", lambda: now[0]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            bot._poll_error(err(conflict))
+            now[0] += 179
+            bot._poll_error(err(conflict))                 # still trying
+            bot._poll_error(err("Bad Gateway", code=502))  # another error: not a conflict run
+            now[0] += 1
+            bot._poll_error(err(conflict))                 # counts from here again
+            now[0] += 180
+            with self.assertRaises(SystemExit) as stop:
+                bot._poll_error(err(conflict))
+        self.assertEqual(stop.exception.code, 76)
+
+    def test_a_wrong_setting_exits_78(self):
+        from agentbot import app as app_module
+        with mock.patch.object(app_module.Config, "from_env",
+                               side_effect=app_module.ConfigError("[fatal] TG_BOT_TOKEN is not set")), \
+                mock.patch.object(app_module.logs, "setup"), \
+                contextlib.redirect_stderr(io.StringIO()) as err, \
+                self.assertRaises(SystemExit) as stop:
+            app_module.main()
+        self.assertEqual(stop.exception.code, 78)
+        self.assertIn("TG_BOT_TOKEN is not set", err.getvalue())
+
     def test_webhook_is_deleted(self):
         bot, err = self.make()
         self.assertEqual(bot._poll_error(err("Conflict: can't use getUpdates method while "
@@ -949,7 +984,8 @@ class PollConflictTests(unittest.TestCase):
         bot, err = self.make()
         conflict = "Conflict: terminated by other getUpdates request"
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(bot._poll_error(err(conflict)), 10)
+            wait = bot._poll_error(err(conflict))
+            self.assertTrue(10 <= wait <= 30, wait)          # two copies: not in lockstep
             bot._poll_error(err(conflict))
         notices = [t for _, t in bot.tg.sent if "Another copy" in str(t)]
         self.assertEqual(len(notices), 1)

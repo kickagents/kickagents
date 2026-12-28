@@ -490,6 +490,130 @@ def close_handle(handle):
         pass
 
 
+# -- after a crash: which login, telling the owner -----------------------------------------
+
+def login_id(environ=None):
+    """An id of the current login session, or None where it is not known (macOS: launchd
+    only starts the bot at login, on `start`, or when secrets.env changes). Windows: the
+    logon session of this process's token; Linux: the systemd user manager (MANAGERPID)
+    plus the boot id. crashguard uses it to try again once at the next login."""
+    environ = os.environ if environ is None else environ
+    if IS_WINDOWS:
+        return _logon_session_windows()
+    if sys.platform == "darwin":
+        return None
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+            boot = f.read().strip()
+    except OSError:
+        boot = ""
+    return f"{boot}/{_user_manager(environ)}"
+
+
+def _user_manager(environ, proc="/proc"):
+    """`pid:start time` of this user's `systemd --user` (it lives as long as the login, or
+    until reboot with linger), the same from the service and from a terminal; "" without one."""
+    def start_time(pid):
+        try:
+            with open(os.path.join(proc, str(pid), "stat"), encoding="ascii") as f:
+                return f.read().rsplit(")", 1)[1].split()[19]   # field 22: start time
+        except (OSError, IndexError):
+            return ""
+
+    pid = environ.get("MANAGERPID", "")
+    if not pid.isdigit():
+        pid = ""
+        uid = str(os.getuid()) if hasattr(os, "getuid") else ""
+        try:
+            entries = [e for e in os.listdir(proc) if e.isdigit()]
+        except OSError:
+            entries = []
+        for e in sorted(entries, key=int):
+            try:
+                with open(os.path.join(proc, e, "cmdline"), "rb") as f:
+                    argv = f.read().split(b"\0")
+                with open(os.path.join(proc, e, "status"), encoding="ascii", errors="replace") as f:
+                    owner = next((ln.split()[1] for ln in f if ln.startswith("Uid:")), "")
+            except OSError:
+                continue
+            if owner == uid and argv[0].endswith(b"/systemd") and b"--user" in argv:
+                pid = e
+                break
+    return f"{pid}:{start_time(pid)}" if pid else ""
+
+
+def _logon_session_windows():
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _Luid(ctypes.Structure):
+            _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+        class _TokenStatistics(ctypes.Structure):
+            _fields_ = [("TokenId", _Luid), ("AuthenticationId", _Luid),
+                        ("ExpirationTime", ctypes.c_int64), ("TokenType", ctypes.c_int),
+                        ("ImpersonationLevel", ctypes.c_int),
+                        ("DynamicCharged", wintypes.DWORD), ("DynamicAvailable", wintypes.DWORD),
+                        ("GroupCount", wintypes.DWORD), ("PrivilegeCount", wintypes.DWORD),
+                        ("ModifiedId", _Luid)]
+
+        k = _kernel32()
+        advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+        k.GetCurrentProcess.restype = wintypes.HANDLE
+        token = wintypes.HANDLE()
+        if not advapi.OpenProcessToken(k.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+            return ""
+        try:
+            stats, size = _TokenStatistics(), wintypes.DWORD()
+            if not advapi.GetTokenInformation(token, 10, ctypes.byref(stats),   # TokenStatistics
+                                              ctypes.sizeof(stats), ctypes.byref(size)):
+                return ""
+        finally:
+            k.CloseHandle(token)
+        luid = stats.AuthenticationId
+        return f"logon-{luid.HighPart}-{luid.LowPart}"
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _applescript_string(text):
+    return '"' + str(text).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+# Windows PowerShell 5.1 shows a toast under its own app id; the texts come in through the
+# environment, never through the command line
+_TOAST = (
+    "$m=[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,"
+    "ContentType=WindowsRuntime];"
+    "$x=$m::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);"
+    "$t=$x.GetElementsByTagName('text');"
+    "[void]$t.Item(0).AppendChild($x.CreateTextNode($env:KICKAGENTS_NOTE_TITLE));"
+    "[void]$t.Item(1).AppendChild($x.CreateTextNode($env:KICKAGENTS_NOTE_TEXT));"
+    "$m::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0"
+    "\\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($x))"
+)
+
+
+def notify(title, text):
+    """One desktop notification, best effort: macOS Notification Center, notify-send on a
+    Linux desktop, a toast on Windows. Silently nothing where none is available."""
+    try:
+        if IS_WINDOWS:
+            env = dict(os.environ, KICKAGENTS_NOTE_TITLE=str(title), KICKAGENTS_NOTE_TEXT=str(text))
+            subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _TOAST],
+                           env=env, capture_output=True, timeout=20, **run_kwargs())
+        elif sys.platform == "darwin":
+            script = (f"display notification {_applescript_string(text)} "
+                      f"with title {_applescript_string(title)}")
+            subprocess.run(["osascript", "-e", script], capture_output=True, timeout=10)
+        elif shutil.which("notify-send"):
+            subprocess.run(["notify-send", "--", str(title), str(text)], capture_output=True,
+                           timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 # -- one copy only -------------------------------------------------------------------------
 
 def lock_single(path):

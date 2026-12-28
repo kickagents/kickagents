@@ -14,6 +14,7 @@ $Root = $PSScriptRoot
 $Logs = Join-Path $Root "logs"
 $PidFile = Join-Path $Logs "supervisor.pid"
 $StopFile = Join-Path $Logs "stopped"    # supervise.py exits at once while this exists
+$CrashFile = Join-Path $Logs "crash-state.json"   # agentbot/crashguard.py: crashes and its stops
 $PyFile = Join-Path $Root ".python-path"
 $Supervisor = Join-Path $Root "bin\supervise.py"
 $TaskName = if ($env:KICKAGENTS_TASK_NAME) { $env:KICKAGENTS_TASK_NAME } else { "kickagents" }
@@ -72,6 +73,9 @@ function Wait-Supervisor([int]$Seconds) {
 
 function Start-Bot {
     Remove-Item -LiteralPath $StopFile -ErrorAction SilentlyContinue
+    # started by hand: forget earlier crashes and crashguard's stops (a wrong setting, a
+    # rejected token, another copy, 8 crashes in a row)
+    Remove-Item -LiteralPath $CrashFile -ErrorAction SilentlyContinue
     if (Get-SupervisorPid) { Write-Host "  kickagents is already running."; return }
     # Through the login task when there is one: it runs in the user's own session, so the
     # bot keeps running after this window (or an SSH session) closes. Without a desktop
@@ -141,7 +145,11 @@ switch ($Command.ToLower()) {
         $id = Get-SupervisorPid
         if ($id) { Write-Host "  kickagents is running (pid $id). Logs: $Logs"; Write-Host "  Stop it: $StartCmd stop" }
         elseif (Test-Path -LiteralPath $StopFile) { Write-Host "  kickagents is stopped (start.ps1 stop). Start it: $StartCmd start" }
-        else { Write-Host "  kickagents is not running. Start it: $StartCmd start" }
+        else {
+            # why crashguard keeps it stopped, if it does
+            try { & (Get-Python) (Join-Path $Root "bin\crashguard.py") status } catch { }
+            Write-Host "  kickagents is not running. Start it: $StartCmd start"
+        }
     }
     "logs"     {
         foreach ($f in @("bot.out.log", "bot.err.log")) {

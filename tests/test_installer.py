@@ -272,7 +272,7 @@ class InstallScriptTests(unittest.TestCase):
 
     def _launchctl(self, calls):
         return [c.split()[0] + (" -k" if " -k " in f" {c} " else "")
-                for c in calls if not c.startswith("print")]
+                for c in calls if not c.startswith("print") and ".config" not in c]
 
     def test_launchd_fresh_install_starts_once(self):
         r, _, calls = self.run_install({"TG_BOT_TOKEN": TOKEN, "TG_ALLOWED_USER_IDS": "7"},

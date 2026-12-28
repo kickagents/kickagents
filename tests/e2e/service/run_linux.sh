@@ -72,6 +72,7 @@ phase install-old
 phase pair
 phase upgrade
 phase crash
+phase guard
 reboot
 phase after-reboot
 phase uninstall

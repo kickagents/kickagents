@@ -236,15 +236,44 @@ SuccessExitStatus=143
 KillMode=process
 Restart=on-failure
 RestartSec=10
+# a wrong setting (78), a rejected token (77), another copy (76): restarting cannot help
+# (agentbot/crashguard.py tells the owner; kickagents-config.path starts it again when
+# secrets.env changes). Pauses after other crashes grow in crashguard, which also stops
+# after 8 crashes in a row instead of restarting forever.
+RestartPreventExitStatus=76 77 78
+ExecStopPost=/bin/bash "$unit_start" after-exit
 
 [Install]
 WantedBy=default.target
 UNIT
+  cat > "$unit_dir/kickagents-config.path" <<UNIT
+[Unit]
+Description=kickagents: start again after secrets.env was fixed
+
+[Path]
+PathModified=$unit_workdir/secrets.env
+Unit=kickagents-config.service
+
+[Install]
+WantedBy=default.target
+UNIT
+  cat > "$unit_dir/kickagents-config.service" <<UNIT
+[Unit]
+Description=kickagents: secrets.env changed
+
+[Service]
+Type=oneshot
+WorkingDirectory=$unit_workdir
+Environment="PATH=$unit_path"
+ExecStart=/bin/bash "$unit_start" config-changed
+UNIT
+  python3 bin/crashguard.py clear || true          # an install is a fresh start
   # `enable --now` does not restart a running service, so a re-install would keep the old
   # code running. Restart only if it was already active; a fresh install starts it once.
   was_active=0
   systemctl --user is-active --quiet kickagents.service && was_active=1
   systemctl --user daemon-reload
+  systemctl --user enable --now kickagents-config.path >/dev/null 2>&1 || true
   if [[ "$was_active" -eq 1 ]]; then
     systemctl --user enable kickagents.service
     systemctl --user restart kickagents.service

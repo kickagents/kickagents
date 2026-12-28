@@ -6,6 +6,14 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+- The bot no longer restarts forever when restarting cannot help. A wrong setting
+  (exit 78) or a token Telegram rejects (401, exit 77) stops it with one notification
+  saying what to fix, and it starts again by itself when `secrets.env` changes
+  (`kickagents-config.path` on Linux, a small watcher LaunchAgent on macOS, the login task
+  on Windows). Another copy that keeps every update for 3 minutes stops this one (exit 76).
+  Other crashes restart after 10 s doubling up to 5 minutes, reset after 10 minutes of
+  normal running; after 8 crashes in a row it stays stopped until the next login or a
+  start. Linux: run `./install.sh` again to update the unit.
 - Windows: a fresh install no longer exits before pairing. secrets.env values followed by
   a comment (`export TG_AGENT_DEFAULT_AGENT=""  # ...`) kept their quotes, because
   `bin/supervise.py` reads the file without a shell; `$HOME` in its paths now becomes the

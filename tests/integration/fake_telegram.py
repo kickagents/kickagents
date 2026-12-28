@@ -227,12 +227,22 @@ class FakeTelegram:
                     params = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
                     self._reply(*fake._dispatch(method, params))
                     return
+                if self._wrong_token():
+                    return
                 self.send_error(404)
+
+            def _wrong_token(self):
+                """Another bot token: 401 with Telegram's own body (a revoked token)."""
+                if not self.path.startswith("/bot"):
+                    return False
+                self._reply(401, {"ok": False, "error_code": 401, "description": "Unauthorized"})
+                return True
 
             def do_POST(self):
                 prefix = f"/bot{fake.token}/"
                 if not self.path.startswith(prefix):
-                    self.send_error(404)
+                    if not self._wrong_token():
+                        self.send_error(404)
                     return
                 method = self.path[len(prefix):]
                 n = int(self.headers.get("Content-Length") or 0)

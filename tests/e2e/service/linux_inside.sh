@@ -12,8 +12,10 @@
 #   install-old      release N-1 through `kickagents setup` with a relative KICKAGENTS_DIR
 #   pair             pair the owner, run the setup wizard and a first task (CORE-E2E-31)
 #   upgrade          install N over it: settings, pairing, session kept, one service
-#   crash            kill -9 -> new PID after RestartSec; restart limit; clean stop stays
-#                    stopped                                              (CORE-E2E-28)
+#   crash            kill -9 -> new PID after RestartSec; clean stop stays stopped
+#                                                                         (CORE-E2E-28)
+#   guard            crashguard: a wrong setting and a rejected token stay stopped until
+#                    secrets.env changes; a crash loop gives up; start runs it again
 #   after-reboot     linger: the bot runs again after a reboot, same session
 #   uninstall        the documented way to stop for good                  (CORE-E2E-32)
 #   after-uninstall  after a reboot: still off, the owner's data still there
@@ -164,8 +166,10 @@ phase_upgrade() {
   [[ "$(helper get TG_BOT_TOKEN)" == "$token_before" ]] || die "token changed"
   [[ "$(helper get TG_ALLOWED_USER_IDS)" == "$owner_before" ]] || die "pairing lost"
   [[ -z "$(helper get TG_AGENT_SETUP_CODE)" ]] || die "a pairing code came back"
-  units=("$KHOME"/.config/systemd/user/kickagents*)
-  [[ "${#units[@]}" -eq 1 ]] || die "more than one unit file: ${units[*]}"
+  # the service and its secrets.env watcher (path + oneshot), nothing else
+  units="$(cd "$KHOME/.config/systemd/user" && printf '%s ' kickagents*)"
+  [[ "$units" == "kickagents-config.path kickagents-config.service kickagents.service " ]] \
+    || die "unexpected unit files: $units"
   wait_until 20 active || die "service not active after the upgrade"
   wait_until 30 one_bot || die "expected one bot process after the upgrade: $(bot_pids | tr '\n' ' ')"
   task "svc-after-upgrade"
@@ -212,20 +216,10 @@ phase_crash() {
   active || die "service not active again after its main process was killed"
   wait_until 30 one_bot || die "two bots after the main process was killed: $(bot_pids | tr '\n' ' ')"
   ok "kill -9 main process $main -> service back, one bot ($(bot_pids))"
-  # 3. the restart limit: with RestartSec=10 the default 5 starts in 10 s can never be
-  #    reached, so a crash loop never ends in the failed state (it keeps retrying every 10 s)
-  python3 - "$(prop RestartUSec)" "$(prop StartLimitBurst)" "$(prop StartLimitIntervalUSec)" <<'PY' || die "a crash loop could reach the start limit"
-import re, sys
-def sec(v):
-    total = 0.0
-    for n, u in re.findall(r"([\d.]+)(min|ms|us|s|h)?", v):
-        total += float(n) * {"min": 60, "ms": 1e-3, "us": 1e-6, "s": 1, "h": 3600, "": 1e-6 if v.isdigit() else 1}[u]
-    return total
-restart, burst, interval = sec(sys.argv[1]), int(sys.argv[2]), sec(sys.argv[3])
-print(f"  restart every {restart:g} s, limit {burst} starts in {interval:g} s")
-sys.exit(0 if restart * burst >= interval else 1)
-PY
-  ok "a crash loop retries every RestartSec and never ends in 'failed' (documented)"
+  # 3. the unit leaves the codes crashguard handles alone and reports every exit to it
+  [[ "$(prop RestartPreventExitStatus)" == "76 77 78" ]] || die "RestartPreventExitStatus=$(prop RestartPreventExitStatus)"
+  grep -q "after-exit" <<<"$(prop ExecStopPost)" || die "no ExecStopPost after-exit"
+  ok "no restart on exit 76/77/78; every exit goes to crashguard"
   # 4. a clean stop of the bot (SIGTERM, as from the menu bar or kill): not restarted
   pid="$(bot_pids)"
   kill -TERM "$pid"
@@ -247,6 +241,81 @@ PY
   ok "started again and enabled for the reboot"
 }
 
+set_secret() {   # set_secret NAME VALUE
+  as_user "cd kickagents && printf '%s' '$2' | python3 bin/setup_helper.py set $1"
+}
+status_says() {   # status_says TEXT: ./start.sh status mentions it (read in full, no SIGPIPE)
+  local out; out="$(as_user "cd kickagents && ./start.sh status" 2>&1 || true)"
+  grep -qF "$1" <<<"$out"
+}
+settled() {   # stopped and no restart scheduled (auto-restart is a pending restart)
+  [[ "$(prop ActiveState)" =~ ^(inactive|failed)$ && "$(prop SubState)" != auto-restart ]]
+}
+stays_inactive() {   # stays_inactive SECONDS: never active again in that time
+  if wait_until "$1" active; then return 1; fi
+  return 0
+}
+
+phase_guard() {
+  say "when restarting cannot help (crashguard)"
+  set_secret KICKAGENTS_CRASH_BASE_SEC 1
+  set_secret KICKAGENTS_CRASH_MAX_SEC 2
+  set_secret KICKAGENTS_CRASH_GIVE_UP 3
+  as_user "cd kickagents && ./start.sh restart" >/dev/null
+  wait_until 20 one_bot || die "no bot after the restart"
+  # 1. a wrong setting: exit 78, no restart, the owner is told, fixing it starts it again
+  set_secret TG_AGENT_DEFAULT_AGENT bogus
+  as_user "cd kickagents && ./start.sh restart" >/dev/null
+  wait_until 30 settled || die "a wrong setting left the service active"
+  local restarts; restarts="$(prop NRestarts)"
+  stays_inactive 15 || die "a wrong setting was restarted"
+  [[ "$(prop NRestarts)" == "$restarts" ]] || die "NRestarts grew: $restarts -> $(prop NRestarts)"
+  status_says "a setting in secrets.env is wrong" \
+    || die "status does not say why"
+  ctl wait "$OWNER" "kickagents stopped: a setting in secrets.env is wrong" 30 \
+    || die "the owner was not told in Telegram"
+  ok "exit 78: stays stopped, status and Telegram say what to fix"
+  set_secret TG_AGENT_DEFAULT_AGENT ""
+  wait_until 30 active || die "fixing secrets.env did not start it (kickagents-config.path)"
+  wait_until 30 one_bot || die "no bot after the fix"
+  task "svc-after-config-fix"
+  ok "fixed secrets.env: started again by itself"
+  # 2. a token Telegram rejects (401): exit 77, no restart, a new token starts it again
+  set_secret TG_BOT_TOKEN "4242:A-REVOKED-TOKEN"
+  as_user "cd kickagents && ./start.sh restart" >/dev/null
+  wait_until 30 settled || die "a rejected token left the service active"
+  stays_inactive 15 || die "a rejected token was restarted"
+  status_says "Telegram rejected the bot token" \
+    || die "status does not name the token"
+  set_secret TG_BOT_TOKEN "$TOKEN"
+  wait_until 30 active || die "a new token did not start it"
+  wait_until 30 one_bot || die "no bot after the new token"
+  task "svc-after-token-fix"
+  ok "exit 77: stays stopped until the token changes"
+  # 3. a crash loop: pauses, then it gives up after GIVE_UP crashes and stays stopped
+  local pid n
+  for n in 1 2 3; do
+    wait_until 60 one_bot || die "no bot to crash ($n)"
+    pid="$(bot_pids)"
+    kill -9 "$pid"
+    wait_until 20 bash -c "! kill -0 $pid 2>/dev/null" || die "bot $pid did not die"
+  done
+  wait_until 60 settled || die "it kept restarting after 3 crashes"
+  stays_inactive 20 || die "a restart undid 'gave up'"
+  status_says "crashed 3 times in a row" \
+    || die "status does not say it gave up"
+  ctl wait "$OWNER" "crashed 3 times in a row" 30 || die "the owner was not told it gave up"
+  ok "3 crashes in a row: gave up, stays stopped, the owner is told once"
+  # 4. the owner starts it: a fresh count
+  as_user "cd kickagents && ./start.sh daemon" >/dev/null
+  wait_until 30 one_bot || die "./start.sh daemon did not start it after it gave up"
+  task "svc-after-gave-up"
+  set_secret KICKAGENTS_CRASH_BASE_SEC ""
+  set_secret KICKAGENTS_CRASH_MAX_SEC ""
+  set_secret KICKAGENTS_CRASH_GIVE_UP ""
+  ok "./start.sh daemon: running again"
+}
+
 phase_after_reboot() {
   say "after a reboot (linger)"
   wait_until 60 test -S "/run/user/$(kuid)/bus" || die "no user manager after the reboot"
@@ -259,11 +328,12 @@ phase_after_reboot() {
 }
 
 phase_uninstall() {
-  say "uninstall (docs/QUICKSTART.md: systemctl --user disable --now kickagents)"
-  unit disable --now kickagents.service
+  say "uninstall (docs/QUICKSTART.md: systemctl --user disable --now kickagents kickagents-config.path)"
+  unit disable --now kickagents.service kickagents-config.path
   wait_until 20 inactive || die "still active"
   wait_until 20 no_bot || die "a bot is left: $(bot_pids)"
   [[ "$(unit is-enabled kickagents.service 2>/dev/null || true)" != enabled ]] || die "still enabled"
+  [[ "$(unit is-enabled kickagents-config.path 2>/dev/null || true)" != enabled ]] || die "the secrets.env watcher is still enabled"
   cmp -s "$KHOME/.bashrc" "$STATE/bashrc.before" || die ".bashrc was changed by the install"
   cmp -s "$KHOME/.profile" "$STATE/profile.before" || die ".profile was changed by the install"
   ok "stopped and disabled; no PATH lines were ever added"
@@ -285,6 +355,7 @@ case "${1:-}" in
   pair) phase_pair ;;
   upgrade) phase_upgrade ;;
   crash) phase_crash ;;
+  guard) phase_guard ;;
   after-reboot) phase_after_reboot ;;
   uninstall) phase_uninstall ;;
   after-uninstall) phase_after_uninstall ;;

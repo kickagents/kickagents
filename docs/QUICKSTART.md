@@ -106,8 +106,9 @@ Useful next:
 - macOS: `./start.sh stop` stops and removes the LaunchAgent; `./start.sh daemon` starts
   it again.
 - Linux: `./start.sh stop` stops the service until the next login, `./start.sh daemon`
-  starts it again. To stop it for good: `systemctl --user disable --now kickagents`;
-  `systemctl --user enable --now kickagents` starts it again.
+  starts it again. To stop it for good:
+  `systemctl --user disable --now kickagents kickagents-config.path`;
+  `systemctl --user enable --now kickagents kickagents-config.path` starts it again.
 - Windows: `powershell -NoProfile -ExecutionPolicy Bypass -File "<folder>\start.ps1" stop`
   stops the bot (agents that are still working keep running and may finish); it stays
   stopped, also after a login, until `start`.
