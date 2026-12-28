@@ -501,7 +501,7 @@ def login_id(environ=None):
     if IS_WINDOWS:
         return _logon_session_windows()
     if sys.platform == "darwin":
-        return None
+        return _loginwindow_session()
     try:
         with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
             boot = f.read().strip()
@@ -540,6 +540,22 @@ def _user_manager(environ, proc="/proc"):
                 pid = e
                 break
     return f"{pid}:{start_time(pid)}" if pid else ""
+
+
+def _loginwindow_session(run=subprocess.run):
+    """macOS: this user's loginwindow process (one per GUI login) with its start time, or
+    None without a GUI login (then any start counts as a new login)."""
+    try:
+        out = run(["ps", "-ax", "-o", "uid=,pid=,lstart=,comm="], capture_output=True,
+                  text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    me = str(os.getuid())
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 8 and parts[0] == me and parts[-1].endswith("/loginwindow"):
+            return "loginwindow-" + "-".join(parts[1:7])
+    return None
 
 
 def _logon_session_windows():

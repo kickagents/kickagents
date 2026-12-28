@@ -146,7 +146,8 @@ function Phase-InstallAndCrash {
     Say "taskkill /F of the bot: the supervisor starts a new one"
     $old = @(Bot-Pids)[0]
     & taskkill.exe /PID $old /F | Out-Null
-    if (-not (Wait-Until 40 { $p = @(Bot-Pids); $p.Count -eq 1 -and $p[0] -ne $old })) { Die "no new bot after taskkill" }
+    # crashguard's first pause is 10 s; a VM that just booted starts Python slowly
+    if (-not (Wait-Until 60 { $p = @(Bot-Pids); $p.Count -eq 1 -and $p[0] -ne $old })) { Die "no new bot after taskkill" }
     Ok "bot $old -> $(@(Bot-Pids)[0])"
 
     Say "taskkill /F of the supervisor, then the login task fires: still one bot"

@@ -259,11 +259,11 @@ class StartScriptTests(unittest.TestCase):
         self.assertIn(f"bootout {self.domain}/{LABEL}.config", self.config_calls)
 
     def test_service_mode_stays_stopped_when_crashguard_says_so(self):
-        # crashguard answers 3: a wrong setting or a rejected token stopped it; systemd's
-        # Restart=on-failure leaves a clean exit alone
+        # crashguard's exec-bot exits 0 instead of becoming the bot: a wrong setting or a
+        # rejected token stopped it; systemd's Restart=on-failure leaves a clean exit alone
         os.makedirs(os.path.join(self.app, "bin"), exist_ok=True)
         with open(os.path.join(self.app, "bin", "crashguard.py"), "w") as f:
-            f.write("import sys\nsys.exit(3)\n")
+            f.write("import sys\nsys.exit(0)  # ping answers, exec-bot stays stopped\n")
         with open(os.path.join(self.app, "bin", "bot.py"), "w") as f:
             f.write("print('BOT RAN')\n")
         env = {k: v for k, v in os.environ.items() if not k.startswith("TG_AGENT_")}
@@ -288,6 +288,30 @@ class StartScriptTests(unittest.TestCase):
                            stdin=subprocess.DEVNULL, capture_output=True, text=True,
                            env=env, timeout=60)
         self.assertIn("BOT RAN", r.stdout)
+
+    def test_service_mode_runs_the_bot_through_crashguard_as_one_process(self):
+        # the real crashguard: it waits (no pause here) and execs the bot, same pid
+        shutil.copy(os.path.join(ROOT, "bin", "crashguard.py"), os.path.join(self.app, "bin"))
+        with open(os.path.join(self.app, "bin", "bot.py"), "w") as f:
+            f.write("import os\nprint(os.getpid(), flush=True)\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TG_AGENT_")}
+        env.update(PATH=self.fakebin + os.pathsep + os.environ.get("PATH", ""),
+                   HOME=self.home, FAKE_LOG=self.log, FAKE_UNAME="Linux")
+        p = subprocess.Popen(["bash", os.path.join(self.app, "start.sh"), "service"],
+                             cwd=self.app, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             text=True, env=env)
+        out, _ = p.communicate(timeout=60)
+        self.assertEqual(out.strip(), str(p.pid))
+
+    def test_stop_forgets_crashguard_state(self):
+        # stopped by the owner: a later secrets.env edit must not start it through an old stop
+        shutil.copy(os.path.join(ROOT, "bin", "crashguard.py"), os.path.join(self.app, "bin"))
+        state = os.path.join(self.app, "logs", "crash-state.json")
+        with open(state, "w") as f:
+            f.write('{"stopped": {"kind": "config", "secrets": "x"}}')
+        self.unit_file()
+        self.start("stop", uname="Linux")
+        self.assertFalse(os.path.exists(state))
 
     def test_linux_never_uses_launchd(self):
         self.unit_file()

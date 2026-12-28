@@ -157,6 +157,42 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(g.load()["stopped"]["kind"], "gave-up")
         self.assertIn("8 times in a row", g.describe())
 
+    def test_a_clock_that_jumped_back_never_makes_the_pause_longer_than_5_minutes(self):
+        g = self.guard()
+        self.run_once(g, 1)
+        self.clock.now -= 86400                            # the wall clock went back a day
+        sleeps = []
+        self.assertTrue(g.before_start(sleep=sleeps.append))
+        self.assertEqual(sleeps, [300])
+
+    def test_a_signal_from_popen_counts_like_its_shell_code(self):
+        g = self.guard()
+        self.assertFalse(self.run_once(g, -15)[0])         # SIGTERM: a clean stop
+        self.assertNotIn("crashes", g.load())
+        self.assertTrue(self.run_once(g, -9)[0])           # SIGKILL: a crash
+        self.assertEqual(g.load()["crashes"], 1)
+
+    def test_changing_secrets_env_also_ends_gave_up_and_conflict(self):
+        # the owner touched the settings: that is a fresh try too (documented)
+        g = self.guard()
+        self.run_once(g, 76)
+        self.assertFalse(g.before_start(sleep=self.fail))
+        with open(self.secrets, "a") as f:
+            f.write("export X=1\n")
+        self.assertTrue(g.before_start(sleep=self.fail))
+
+    def test_exec_bot_waits_then_becomes_the_bot_or_stays_stopped(self):
+        g = self.guard()
+        execs = []
+        self.assertEqual(crashguard.exec_bot(["python3", "bin/bot.py"], guard=g,
+                                             execv=lambda f, a: execs.append((f, a))), 0)
+        self.assertEqual(execs, [("python3", ["python3", "bin/bot.py"])])
+        g.after_exit(78)
+        execs.clear()
+        self.assertEqual(crashguard.exec_bot(["python3", "bin/bot.py"], guard=g,
+                                             execv=lambda f, a: execs.append(1)), 0)
+        self.assertEqual(execs, [])                        # exit 0: systemd leaves it
+
     def test_knobs_shorten_the_pauses_for_tests(self):
         with open(self.secrets, "a") as f:
             f.write('export KICKAGENTS_CRASH_BASE_SEC="1"\nexport KICKAGENTS_CRASH_MAX_SEC="2"\n')
@@ -251,6 +287,50 @@ class CliTests(unittest.TestCase):
             self.assertFalse(os.path.exists(path))
             self.assertEqual(run(["nonsense"]), 2)
 
+
+
+class FallbackTests(unittest.TestCase):
+    """bin/crashguard.py when agentbot cannot be loaded (a broken update)."""
+
+    def load(self, d):
+        import importlib.util
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        spec = importlib.util.spec_from_file_location("cg_cli", os.path.join(root, "bin",
+                                                                             "crashguard.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.FALLBACK = os.path.join(d, "logs", "crash-fallback.json")
+        return mod
+
+    def test_8_starts_in_30_minutes_then_it_stays_stopped(self):
+        d = tempfile.mkdtemp()
+        mod = self.load(d)
+        execs = []
+        with mock.patch.object(mod.os, "execvp", lambda f, a: execs.append(a)), \
+                redirect_stderr(io.StringIO()) as err:
+            for _ in range(8):
+                self.assertEqual(mod.fallback(["exec-bot", "python3", "bin/bot.py"]), 0)
+            self.assertEqual(len(execs), 8)
+            self.assertEqual(mod.fallback(["exec-bot", "python3", "bin/bot.py"]), 0)
+            self.assertEqual(len(execs), 8)                # the 9th did not start it
+            self.assertEqual(mod.fallback(["before-start"]), 3)
+        self.assertIn("cannot load its own code", err.getvalue())
+        self.assertEqual(mod.fallback(["config-changed"]), 3)
+        self.assertEqual(mod.fallback(["clear"]), 0)
+        self.assertEqual(mod.fallback(["before-start"]), 0)
+
+
+class MacLoginTests(unittest.TestCase):
+    def test_the_loginwindow_of_this_user(self):
+        from agentbot import oscompat
+        me = os.getuid() if hasattr(os, "getuid") else 0
+        out = (f"{me + 1}   90 Mon  5 Oct 09:41:00 2026 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n"
+               f"{me}  413 Mon  5 Oct 09:41:29 2026 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n"
+               f"{me}  500 Mon  5 Oct 09:42:00 2026 /usr/bin/python3\n")
+        run = lambda *a, **k: mock.Mock(stdout=out)  # noqa: E731
+        with mock.patch.object(oscompat.os, "getuid", lambda: me, create=True):
+            self.assertEqual(oscompat._loginwindow_session(run), "loginwindow-413-Mon-5-Oct-09:41:29-2026")
+            self.assertIsNone(oscompat._loginwindow_session(lambda *a, **k: mock.Mock(stdout="")))
 
 
 @unittest.skipIf(os.name == "nt", "Linux /proc layout")
