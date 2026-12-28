@@ -82,6 +82,7 @@ install() {   # a fresh or repeated install through `kickagents setup`, output i
     printf '%s' "$API" | helper set TG_AGENT_API_BASE
     printf '%s' "$LABEL" | helper set TG_AGENT_LAUNCHD_LABEL
     printf '%s' "$WORK/agent-calls.jsonl" | helper set FAKE_AGENT_LOG
+    printf '%s' "$WORK/audit.log" | helper set TG_AGENT_LOG    # not a real install's chat state
     printf '%s' "0" | helper set TG_AGENT_MENU_BAR
   fi
   "$SRC/bin/kickagents" setup 2>&1 | tee "$WORK/install.log"
