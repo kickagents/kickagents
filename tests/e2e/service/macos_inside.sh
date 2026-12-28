@@ -147,7 +147,7 @@ set_secret() { printf '%s' "$2" | helper set "$1"; }
 job_running() { [[ "$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null)" == *"state = running"* ]]; }
 job_idle() { loaded && ! job_running && no_bot; }
 stays_idle() { if wait_until "$1" job_running; then return 1; fi; no_bot; }
-status_says() { local out; out="$(cd "$DIR" && ./start.sh status 2>&1 || true)"; [[ "$out" == *"$1"* ]]; }
+status_says() { local out; out="$( (cd "$DIR" && ./start.sh status) 2>&1)" || true; [[ "$out" == *"$1"* ]]; }
 
 phase_guard() {
   say "when restarting cannot help (crashguard under launchd)"

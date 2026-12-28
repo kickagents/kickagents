@@ -90,7 +90,8 @@ jobs:
           if ($left) { $left | Format-Table ProcessId, CommandLine -AutoSize | Out-String -Width 300; exit 1 }
 
   # `pip install` must give a bot that starts and finds its helper programs (no token:
-  # it stops at the clear "[fatal] TG_BOT_TOKEN is not set").
+  # it stops at the clear "[fatal] TG_BOT_TOKEN is not set", with exit 78: a wrong
+  # setting, which the service managers do not restart, see agentbot/crashguard.py).
   package:
     runs-on: ubuntu-22.04
     steps:
@@ -115,7 +116,7 @@ jobs:
           code=$?
           set -e
           echo "$out"
-          [ "$code" = 1 ] && echo "$out" | grep -q "TG_BOT_TOKEN is not set"
+          [ "$code" = 78 ] && echo "$out" | grep -q "TG_BOT_TOKEN is not set"
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
