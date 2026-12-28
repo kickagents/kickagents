@@ -114,12 +114,21 @@ class Guard:
 
     # -- state file --
     def load(self):
+        """The state, or {} when the file is missing, broken or holds wrong types."""
         try:
             with open(self.path, encoding="utf-8") as f:
                 data = json.load(f)
-            return data if isinstance(data, dict) else {}
         except (OSError, ValueError):
             return {}
+        if not isinstance(data, dict):
+            return {}
+        for key in ("started", "resume_at", "crashes"):
+            if key in data and (isinstance(data[key], bool)
+                                or not isinstance(data[key], (int, float))):
+                return {}
+        if "stopped" in data and not isinstance(data["stopped"], dict):
+            return {}
+        return data
 
     def save(self, data):
         """Best effort: a full disk or a read-only folder must never keep the bot down."""
@@ -284,9 +293,13 @@ def exec_bot(argv, guard=None, execv=os.execvp):
     """systemd's `start.sh service`: wait out the pause in this process, then become the
     bot (exec), so the service's main process is always one process (a stop during the
     pause leaves nothing behind) and the bot keeps it. Returns 0: stay stopped."""
-    guard = guard or Guard()
-    if not guard.before_start():
-        return 0
+    try:
+        guard = guard or Guard()
+        if not guard.before_start():
+            return 0
+    except Exception as e:  # noqa: BLE001 - a crashguard bug must never keep the bot down
+        print(f"[warn] crashguard failed ({type(e).__name__}: {e}), starting the bot anyway",
+              file=sys.stderr, flush=True)
     sys.stdout.flush()
     sys.stderr.flush()
     execv(argv[0], argv)

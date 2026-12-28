@@ -101,7 +101,9 @@ cleanup() {
 # and the secrets.env watcher loads it again after a fix.
 launchd_stay_stopped() {
   if [[ "${KICKAGENTS_LAUNCHD_KEEPALIVE:-}" == always ]]; then
-    launchctl bootout "$domain/$label" >/dev/null 2>&1 &
+    # in the foreground: a backgrounded launchctl dies with the job's process group before
+    # its request is sent (the bootout stops this script, as intended)
+    launchctl bootout "$domain/$label" >/dev/null 2>&1 || true
   fi
   exit 0
 }

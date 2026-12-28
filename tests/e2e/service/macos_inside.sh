@@ -189,6 +189,24 @@ phase_guard() {
   (cd "$DIR" && ./start.sh daemon) >/dev/null
   wait_until 30 one_bot || die "./start.sh daemon did not start it after it gave up"
   task "mac-after-gave-up"
+  # 4. KEEPALIVE=1 (launchd restarts even exit 0): a stop unloads the job instead of a
+  #    respawn every 10 s; fixing secrets.env loads it again (the watcher)
+  set_secret TG_AGENT_LAUNCHD_KEEPALIVE 1
+  (cd "$DIR" && ./start.sh restart) >/dev/null
+  wait_until 30 one_bot || die "no bot with KEEPALIVE=1"
+  set_secret TG_AGENT_DEFAULT_AGENT bogus
+  (cd "$DIR" && ./start.sh restart) >/dev/null
+  wait_until 40 not_loaded || die "KEEPALIVE=1: the stopped job stays loaded (respawns every 10 s)"
+  if wait_until 15 loaded; then die "KEEPALIVE=1: the job came back by itself"; fi
+  no_bot || die "a bot runs: $(bot_pids)"
+  ok "KEEPALIVE=1: a wrong setting unloads the job, no respawn"
+  set_secret TG_AGENT_DEFAULT_AGENT ""
+  wait_until 40 one_bot || die "KEEPALIVE=1: fixing secrets.env did not load it again"
+  task "mac-keepalive-after-fix"
+  set_secret TG_AGENT_LAUNCHD_KEEPALIVE ""
+  (cd "$DIR" && ./start.sh restart) >/dev/null
+  wait_until 30 one_bot || die "no bot after going back to the default KeepAlive"
+  ok "KEEPALIVE=1: fixed secrets.env loads it again"
   set_secret KICKAGENTS_CRASH_BASE_SEC ""
   set_secret KICKAGENTS_CRASH_MAX_SEC ""
   set_secret KICKAGENTS_CRASH_GIVE_UP ""
