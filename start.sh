@@ -105,6 +105,14 @@ run_foreground() {
   trap stop_foreground INT TERM
 
   local status=0
+  # under launchd (the plist sets KICKAGENTS_SUPERVISOR): crashguard decides about pauses
+  # and stops (see agentbot/crashguard.py); a terminal run is the owner watching it
+  local guarded=""
+  [[ -n "${KICKAGENTS_SUPERVISOR:-}" ]] && guarded=1
+  # only its answer 3 keeps the bot stopped: if crashguard itself fails, the bot still runs
+  if [[ -n "$guarded" ]]; then
+    python3 bin/crashguard.py before-start || [[ $? -ne 3 ]] || exit 0
+  fi
   python3 bin/bot.py &
   bot_pid="$!"
   start_menu_bar
@@ -115,6 +123,9 @@ run_foreground() {
   if [[ "$status" -eq 143 ]]; then
     status=0
   fi
+  if [[ -n "$guarded" ]]; then   # a wrong setting, a rejected token, gave up: no restart
+    python3 bin/crashguard.py after-exit "$status" || [[ $? -ne 3 ]] || exit 0
+  fi
   exit "$status"
 }
 
@@ -123,7 +134,31 @@ run_foreground() {
 # and KillMode=process (agents survive a restart) meant that a killed start.sh left its bot
 # running unsupervised while systemd started a second one on the same token.
 run_service() {
+  # crashguard: the pause after a crash, or stay stopped (a clean exit: systemd's
+  # Restart=on-failure leaves it); ExecStopPost runs `./start.sh after-exit`
+  python3 bin/crashguard.py before-start || [[ $? -ne 3 ]] || exit 0
   exec python3 bin/bot.py
+}
+
+# ExecStopPost of the systemd unit: how the bot ended (EXIT_CODE/EXIT_STATUS from systemd)
+service_after_exit() {
+  python3 bin/crashguard.py after-exit systemd || true
+}
+
+# secrets.env changed (the kickagents-config path unit, the launchd config watcher):
+# start the bot again if a wrong setting or a rejected token had stopped it
+config_changed() {
+  python3 bin/crashguard.py config-changed >/dev/null 2>&1 || return 0
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    launchctl kickstart "$domain/$label" >/dev/null 2>&1 || true
+  else
+    systemctl --user start --no-block "$linux_unit" || true
+  fi
+}
+
+# the owner starts it by hand: forget earlier crashes and crashguard's stops
+fresh_start() {
+  python3 bin/crashguard.py clear 2>/dev/null || true
 }
 
 # --- Linux ------------------------------------------------------------------------
@@ -207,6 +242,7 @@ linux_daemon_status() {
 # --- macOS: the launchd LaunchAgent. Anything else goes to the Linux functions above ---
 
 run_daemon() {
+  fresh_start
   if [[ "$(uname -s)" != "Darwin" ]]; then
     linux_daemon_start
     return
@@ -223,6 +259,7 @@ stop_daemon() {
 }
 
 restart_daemon() {
+  fresh_start
   if [[ "$(uname -s)" != "Darwin" ]]; then
     linux_daemon_restart
     return
@@ -232,6 +269,7 @@ restart_daemon() {
 }
 
 daemon_status() {
+  python3 bin/crashguard.py status 2>/dev/null || true   # why it stays stopped, if it does
   if [[ "$(uname -s)" != "Darwin" ]]; then
     linux_daemon_status
     return
@@ -281,6 +319,8 @@ case "$mode" in
   ask|menu|interactive|--ask|--menu) interactive_menu ;;
   terminal|foreground|session|--terminal|--foreground) run_foreground ;;
   service|--service) run_service ;;
+  after-exit) service_after_exit ;;
+  config-changed) config_changed ;;
   daemon|background|launchd|--daemon|--background) run_daemon ;;
   stop|--stop) stop_daemon ;;
   restart|--restart) restart_daemon ;;

@@ -238,6 +238,21 @@ Without a systemd user manager (containers, WSL) they run the bot in the backgro
 `bin/supervise.py` instead: it restarts the bot after a crash, keeps its logs in `logs/`,
 and does not start again after a reboot.
 
+**When the bot keeps exiting** (the same rules on macOS, Linux and Windows,
+`agentbot/crashguard.py`):
+
+- A wrong setting in `secrets.env` or a bot token Telegram rejects: no restart, it would fail
+  the same way. You get one desktop notification (and a Telegram message when the token
+  still works) saying what to fix; the bot starts again by itself when `secrets.env`
+  changes.
+- Another copy of the bot keeps all the messages for 3 minutes: this one stops and says so.
+- Any other crash: it is started again after 10 s, then 20, 40... up to 5 minutes; 10
+  minutes of normal running reset the count. After 8 crashes in a row it stays stopped,
+  tells you once, and tries again at the next login or when you start it.
+- Network problems and Telegram's rate limits never stop it: the bot waits them out.
+
+`./start.sh status` (`start.ps1 status`) says why it is stopped, if it is.
+
 On Windows, `start.ps1` is the control file. From any PowerShell window:
 
 ```powershell

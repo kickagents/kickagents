@@ -22,15 +22,32 @@ class RestartRuleTests(unittest.TestCase):
         self.assertEqual(supervise.next_pause(1, 500, 200), (False, 10))     # ran fine for a while
 
     def test_loop(self):
+        # background runs follow crashguard: a crash waits, a Pro update (75) does not and
+        # keeps the count, a clean exit stops
         codes = iter([1, 75, 1, 0])
         sleeps = []
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch.object(supervise, "log_dir", return_value=d):
+            guard = supervise.crashguard.Guard(path=os.path.join(d, "crash-state.json"),
+                                               clock=lambda: 1000.0, notify=self.fail, login="L")
             rc = supervise.main([], run=lambda: next(codes), sleep=sleeps.append,
-                                clock=iter(range(0, 1000, 1)).__next__)
+                                clock=iter(range(0, 1000, 1)).__next__, guard=guard)
             self.assertFalse(os.path.exists(os.path.join(d, "supervisor.pid")))
         self.assertEqual(rc, 0)
-        self.assertEqual(sleeps, [10, 10])      # no pause after the update, which resets it
+        self.assertEqual(sleeps, [10, 20])
+
+    def test_a_wrong_setting_is_not_restarted_and_the_login_task_leaves_it(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(supervise, "log_dir", return_value=d):
+            told = []
+            guard = supervise.crashguard.Guard(path=os.path.join(d, "crash-state.json"),
+                                               clock=lambda: 1000.0, login="L",
+                                               notify=lambda kind, text: told.append(kind))
+            runs = []
+            self.assertEqual(supervise.main([], run=lambda: runs.append(1) or 78,
+                                            sleep=self.fail, guard=guard), 0)
+            self.assertEqual(supervise.main([], run=self.fail, sleep=self.fail, guard=guard), 0)
+        self.assertEqual((runs, told), ([1], ["config"]))
 
     def test_a_second_copy_exits_at_once(self):
         with tempfile.TemporaryDirectory() as d, \

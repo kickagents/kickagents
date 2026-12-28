@@ -105,6 +105,44 @@ cat > "$plist" <<PLIST
 </plist>
 PLIST
 
+# A second, tiny agent watches secrets.env: when a wrong setting or a rejected token had
+# stopped the bot (agentbot/crashguard.py), fixing secrets.env starts it again. While the
+# bot runs, or after Quit, it does nothing (crashguard decides).
+config_label="$label.config"
+config_plist="$plist_dir/$config_label.plist"
+launchctl bootout "$domain/$config_label" >/dev/null 2>&1 || true
+cat > "$config_plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>$(xml_escape "$config_label")</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>$(xml_escape "$app_dir/start.sh")</string>
+        <string>config-changed</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>$(xml_escape "$app_dir")</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>$(xml_escape "$launchd_path")</string>
+    </dict>
+    <key>WatchPaths</key>
+    <array>
+        <string>$(xml_escape "$app_dir/secrets.env")</string>
+    </array>
+    <key>StandardErrorPath</key>
+    <string>$(xml_escape "$app_dir/launchd.err")</string>
+</dict>
+</plist>
+PLIST
+launchctl bootstrap "$domain" "$config_plist" >/dev/null 2>&1 || true
+python3 "$app_dir/bin/crashguard.py" clear || true     # an install or start is a fresh start
+
 # RunAtLoad starts the bot once here. kickstart without -k only starts it if it is not
 # running yet; -k would kill the instance bootstrap just started and start it a second time.
 launchctl bootstrap "$domain" "$plist"

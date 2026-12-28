@@ -30,6 +30,8 @@ if launchctl print "$domain/$label" >/dev/null 2>&1; then
 fi
 
 rm -f "$plist"
+launchctl bootout "$domain/$label.config" >/dev/null 2>&1 || true   # the secrets.env watcher
+rm -f "$HOME/Library/LaunchAgents/$label.config.plist"
 
 echo "Removed LaunchAgent: $label"
 echo "Plist removed: $plist"

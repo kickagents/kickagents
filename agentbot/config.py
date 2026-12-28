@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import sys
 from collections.abc import Iterable, MutableMapping
 from dataclasses import dataclass, field
 from typing import TypeVar
@@ -16,6 +15,15 @@ logger = logging.getLogger(__name__)
 
 def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default)
+
+
+EXIT_CONFIG = 78             # sysexits EX_CONFIG: the service managers do not restart it
+
+
+class ConfigError(SystemExit):
+    """A wrong setting. Uncaught it prints its text and exits 1, like sys.exit(text);
+    app.main() turns it into exit 78, so the bot is not restarted over and over
+    (see crashguard)."""
 
 
 def _env_any(names: Iterable[str], default: str = "") -> str:
@@ -175,7 +183,7 @@ class Config:
         """Read every setting; exits with a `[fatal]` line on a value it cannot use."""
         token = _env("TG_BOT_TOKEN")
         if not token:
-            sys.exit("[fatal] TG_BOT_TOKEN is not set")
+            raise ConfigError("[fatal] TG_BOT_TOKEN is not set")
         ids_raw = _env("TG_ALLOWED_USER_IDS")
         ids = {int(x) for x in ids_raw.replace(",", " ").split() if x.strip().isdigit()}
         home = os.path.realpath(os.path.expanduser("~"))
@@ -251,11 +259,11 @@ def _parse_projects(raw: str) -> tuple[Project, ...]:
             name = ""
         real = os.path.realpath(os.path.expanduser(os.path.expandvars(path)))
         if not os.path.isdir(real):
-            sys.exit(f"[fatal] TG_AGENT_PROJECTS path is not a directory: {real}")
+            raise ConfigError(f"[fatal] TG_AGENT_PROJECTS path is not a directory: {real}")
         name = name or os.path.basename(real) or real
         key = name.lower()
         if key in seen:
-            sys.exit(f"[fatal] TG_AGENT_PROJECTS contains duplicate project name: {name}")
+            raise ConfigError(f"[fatal] TG_AGENT_PROJECTS contains duplicate project name: {name}")
         seen.add(key)
         projects.append(Project(name=name, path=real))
     return tuple(projects)
@@ -286,7 +294,7 @@ def _free_navigation(projects: tuple[Project, ...]) -> bool:
 def _parse_default_backend(raw: str) -> str:
     backend = raw.strip().lower()
     if backend and backend not in ("claude", "cursor", "codex"):
-        sys.exit("[fatal] TG_AGENT_DEFAULT_AGENT must be one of: claude, cursor, codex")
+        raise ConfigError("[fatal] TG_AGENT_DEFAULT_AGENT must be one of: claude, cursor, codex")
     return backend
 
 
@@ -304,7 +312,7 @@ def _parse_menu_commands(raw: str) -> tuple[str, ...]:
         if not cmd:
             continue
         if cmd not in allowed:
-            sys.exit(f"[fatal] TG_AGENT_MENU_COMMANDS contains unknown command: {cmd}")
+            raise ConfigError(f"[fatal] TG_AGENT_MENU_COMMANDS contains unknown command: {cmd}")
         if cmd not in commands:
             commands.append(cmd)
     return tuple(commands)
@@ -325,7 +333,7 @@ def _env_number(names: tuple[str, ...], default: _Number) -> _Number:
         return type(default)(raw)
     except ValueError:
         kind = "a whole number" if isinstance(default, int) else "a number"
-        sys.exit(f"[fatal] {name} must be {kind}, not {raw!r}")
+        raise ConfigError(f"[fatal] {name} must be {kind}, not {raw!r}") from None
 
 
 def _env_bool(name: str, default: bool = False) -> bool:

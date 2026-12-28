@@ -6,7 +6,9 @@ What launchd's KeepAlive and start.sh do on macOS, in plain Python:
 
 - reads secrets.env into the bot's environment (start.sh `source`s it);
 - runs bin/bot.py and restarts it: right away after exit 75 (a Pro update asks for it),
-  after a short pause when it crashed, never after a clean exit 0 (Quit, `start.ps1 stop`);
+  never after a clean exit 0 (Quit, `start.ps1 stop`); after a crash it follows
+  agentbot/crashguard.py (growing pauses, no restart on a wrong setting, a rejected token
+  or another copy, a stop after 8 crashes in a row, the owner told once);
 - writes the bot's output to logs/bot.out.log and logs/bot.err.log;
 - keeps its own pid in logs/supervisor.pid so start.ps1 can stop it;
 - runs once: a second copy exits at once (logs/supervisor.lock);
@@ -35,12 +37,12 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from agentbot import envfile, oscompat  # noqa: E402
+from agentbot import crashguard, envfile, oscompat  # noqa: E402
 
-RESTART_EXIT = 75            # the bot asks for a restart (Pro update)
-CRASH_PAUSE_SEC = 10         # like launchd's ThrottleInterval
-MAX_PAUSE_SEC = 300          # a bot that keeps crashing is retried every 5 minutes
-STABLE_SEC = 120             # a run this long resets the pause
+RESTART_EXIT = crashguard.EXIT_RESTART    # the bot asks for a restart (Pro update)
+CRASH_PAUSE_SEC = 10         # console runs (start.ps1 terminal): like launchd's ThrottleInterval
+MAX_PAUSE_SEC = 300
+STABLE_SEC = 120
 MAX_LOG_BYTES = 5_000_000
 STOP_WAIT_SEC = 15           # how long --stop waits for a clean exit before SIGKILL
 
@@ -107,8 +109,15 @@ def run_once(python=None, console=False):
             oscompat.close_handle(job)
 
 
+def crash_guard():
+    """The background runs follow crashguard: pauses that grow, no restart on a wrong
+    setting, a rejected token or another copy, and a stop after 8 crashes in a row."""
+    return crashguard.Guard(path=os.path.join(log_dir(), "crash-state.json"))
+
+
 def next_pause(code, ran_sec, pause):
-    """(stop?, seconds to wait) after the bot exited with `code` after `ran_sec`."""
+    """Console runs only: (stop?, seconds to wait) after the bot exited with `code` after
+    `ran_sec`."""
     if code == 0:
         return True, 0
     if code == RESTART_EXIT:
@@ -170,7 +179,30 @@ def stop(wait=STOP_WAIT_SEC, sleep=time.sleep, clock=time.monotonic):
     return True
 
 
-def main(argv=None, run=run_once, sleep=time.sleep, clock=time.monotonic):
+def _loop(argv, run, sleep, clock, guard):
+    """Run the bot until it should stay stopped. Returns the exit code of main()."""
+    if guard is not None and not guard.before_start(sleep=sleep):
+        return 0                      # stopped by crashguard (the login task fires every 5 min)
+    pause = 0
+    while True:
+        started = clock()
+        code = run()
+        if "--once" in argv:
+            return code
+        if _stopping:
+            return 0
+        if guard is not None:
+            if not guard.after_exit(code) or not guard.before_start(sleep=sleep):
+                return 0
+            continue
+        done, pause = next_pause(code, clock() - started, pause)
+        if done:
+            return 0
+        if pause:
+            sleep(pause)
+
+
+def main(argv=None, run=run_once, sleep=time.sleep, clock=time.monotonic, guard=None):
     argv = sys.argv[1:] if argv is None else argv
     if "--status" in argv:
         pid = running_pid()
@@ -205,20 +237,10 @@ def main(argv=None, run=run_once, sleep=time.sleep, clock=time.monotonic):
     old_handler = None
     if "--console" not in argv:
         old_handler = oscompat.on_terminate(_on_sigterm)
-    pause = 0
+    if "--console" not in argv and "--once" not in argv and guard is None:
+        guard = crash_guard()
     try:
-        while True:
-            started = clock()
-            code = run()
-            if "--once" in argv:
-                return code
-            if _stopping:
-                return 0
-            done, pause = next_pause(code, clock() - started, pause)
-            if done:
-                return 0
-            if pause:
-                sleep(pause)
+        return _loop(argv, run, sleep, clock, guard)
     finally:
         if old_handler is not None:
             signal.signal(signal.SIGTERM, old_handler)

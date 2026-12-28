@@ -140,7 +140,8 @@ class StartScriptTests(unittest.TestCase):
         if os.path.exists(self.log):
             with open(self.log) as f:
                 calls = f.read().splitlines()
-        return r, calls
+        self.config_calls = [c for c in calls if ".config" in c]   # the secrets.env watcher
+        return r, [c for c in calls if ".config" not in c]
 
     # --- macOS: exactly what start.sh did before Linux support -----------------------
 
@@ -241,6 +242,52 @@ class StartScriptTests(unittest.TestCase):
         out, _ = p.communicate(timeout=60)
         self.assertEqual(p.returncode, 0)
         self.assertEqual(out.strip(), str(p.pid))
+
+    def test_macos_daemon_and_stop_handle_the_secrets_watcher(self):
+        r, _ = self.start("daemon")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        watcher = os.path.join(self.home, "Library", "LaunchAgents", f"{LABEL}.config.plist")
+        self.assertTrue(os.path.exists(watcher))
+        with open(watcher, "rb") as f:
+            plist = __import__("plistlib").load(f)
+        self.assertEqual(plist["ProgramArguments"][-1], "config-changed")
+        self.assertEqual(plist["WatchPaths"], [os.path.join(os.path.realpath(self.app), "secrets.env")])
+        self.assertNotIn("RunAtLoad", plist)
+        self.assertTrue(any(c.startswith("bootstrap ") for c in self.config_calls))
+        r, _ = self.start("stop", loaded=True)
+        self.assertFalse(os.path.exists(watcher))
+        self.assertIn(f"bootout {self.domain}/{LABEL}.config", self.config_calls)
+
+    def test_service_mode_stays_stopped_when_crashguard_says_so(self):
+        # crashguard answers 3: a wrong setting or a rejected token stopped it; systemd's
+        # Restart=on-failure leaves a clean exit alone
+        os.makedirs(os.path.join(self.app, "bin"), exist_ok=True)
+        with open(os.path.join(self.app, "bin", "crashguard.py"), "w") as f:
+            f.write("import sys\nsys.exit(3)\n")
+        with open(os.path.join(self.app, "bin", "bot.py"), "w") as f:
+            f.write("print('BOT RAN')\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TG_AGENT_")}
+        env.update(PATH=self.fakebin + os.pathsep + os.environ.get("PATH", ""),
+                   HOME=self.home, FAKE_LOG=self.log, FAKE_UNAME="Linux")
+        r = subprocess.run(["bash", os.path.join(self.app, "start.sh"), "service"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           env=env, timeout=60)
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn("BOT RAN", r.stdout)
+
+    def test_service_mode_runs_the_bot_when_crashguard_itself_fails(self):
+        os.makedirs(os.path.join(self.app, "bin"), exist_ok=True)
+        with open(os.path.join(self.app, "bin", "crashguard.py"), "w") as f:
+            f.write("raise RuntimeError('broken')\n")
+        with open(os.path.join(self.app, "bin", "bot.py"), "w") as f:
+            f.write("print('BOT RAN')\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TG_AGENT_")}
+        env.update(PATH=self.fakebin + os.pathsep + os.environ.get("PATH", ""),
+                   HOME=self.home, FAKE_LOG=self.log, FAKE_UNAME="Linux")
+        r = subprocess.run(["bash", os.path.join(self.app, "start.sh"), "service"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           env=env, timeout=60)
+        self.assertIn("BOT RAN", r.stdout)
 
     def test_linux_never_uses_launchd(self):
         self.unit_file()

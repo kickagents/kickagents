@@ -91,5 +91,57 @@ class ForegroundExitCodeTests(unittest.TestCase):
             "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n"), 0)
 
 
+
+@unittest.skipIf(os.name == "nt", "macOS LaunchAgent and start.sh (bash)")
+class LaunchdCrashGuardTests(unittest.TestCase):
+    """Under launchd (KICKAGENTS_SUPERVISOR set by the plist) start.sh asks crashguard:
+    a wrong setting ends with exit 0, so KeepAlive {SuccessfulExit: false} leaves it, and
+    the next start (a login, the secrets.env watcher) does not run the bot until
+    secrets.env changed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        d = self.d = self.tmp.name
+        shutil.copy(os.path.join(ROOT, "start.sh"), d)
+        os.makedirs(os.path.join(d, "bin"))
+        os.makedirs(os.path.join(d, "logs"))
+        shutil.copy(os.path.join(ROOT, "bin", "crashguard.py"), os.path.join(d, "bin"))
+        os.symlink(os.path.join(ROOT, "agentbot"), os.path.join(d, "agentbot"))
+        with open(os.path.join(d, "secrets.env"), "w") as f:
+            f.write('export TG_AGENT_MENU_BAR="0"\n')
+
+    def start_bot(self, body):
+        with open(os.path.join(self.d, "bin", "bot.py"), "w") as f:
+            f.write("open('ran', 'a').write('x')\n" + body)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TG_")}
+        env.update(KICKAGENTS_SUPERVISOR="restart", TG_AGENT_SECRETS_FILE=os.path.join(
+            self.d, "secrets.env"))
+        r = subprocess.run(["bash", os.path.join(self.d, "start.sh"), "--foreground"],
+                           cwd=self.d, capture_output=True, text=True, timeout=60, env=env)
+        return r.returncode
+
+    def ran(self):
+        try:
+            with open(os.path.join(self.d, "ran")) as f:
+                return len(f.read())
+        except OSError:
+            return 0
+
+    def test_a_wrong_setting_exits_0_and_stays_stopped_until_secrets_change(self):
+        self.assertEqual(self.start_bot("raise SystemExit(78)\n"), 0)
+        self.assertEqual(self.start_bot("raise SystemExit(78)\n"), 0)
+        self.assertEqual(self.ran(), 1)                       # the second start ran nothing
+        with open(os.path.join(self.d, "secrets.env"), "a") as f:
+            f.write('export TG_AGENT_DEFAULT_AGENT="claude"\n')
+        self.assertEqual(self.start_bot("raise SystemExit(0)\n"), 0)
+        self.assertEqual(self.ran(), 2)
+
+    def test_a_crash_is_still_reported_to_launchd(self):
+        self.assertEqual(self.start_bot("raise SystemExit(1)\n"), 1)  # launchd restarts it
+        with open(os.path.join(self.d, "logs", "crash-state.json")) as f:
+            self.assertEqual(__import__("json").load(f)["crashes"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

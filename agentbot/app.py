@@ -5,6 +5,7 @@ import dataclasses
 import json
 import logging
 import os
+import random
 import sys
 import threading
 import time
@@ -12,7 +13,7 @@ from datetime import datetime, timezone
 
 from . import agent, approvals, backends, hooks, logs, navigation, oscompat, redact, wizard
 from .commands import CommandsMixin
-from .config import FREE_NAVIGATION_WARNING, Config, scrub_secret_env
+from .config import EXIT_CONFIG, FREE_NAVIGATION_WARNING, Config, ConfigError, scrub_secret_env
 
 # kept importable from agentbot.app for older callers
 from .intake import ALBUM_WINDOW_SEC, SPLIT_MIN_LEN, SPLIT_WINDOW_SEC, IntakeMixin, _attachment_meta  # noqa: F401
@@ -222,7 +223,7 @@ class App(CommandsMixin, IntakeMixin):
         if self.cfg.restrict_to_project or self.hooks.allows("free_navigation", 1):
             return
         if not self.cfg.projects:
-            sys.exit("[fatal] Free navigation is a Pro feature. Set TG_AGENT_PROJECTS to "
+            raise ConfigError("[fatal] Free navigation is a Pro feature. Set TG_AGENT_PROJECTS to "
                      "the folders the bot may use.")
         self.cfg = dataclasses.replace(self.cfg, restrict_to_project=True)
         logger.info("Free navigation is a Pro feature; using TG_AGENT_PROJECTS.")
@@ -247,7 +248,13 @@ class App(CommandsMixin, IntakeMixin):
         409 means Telegram will not hand us updates: either a webhook is set on this bot
         (getUpdates and webhooks exclude each other: remove it) or another copy of the bot
         is polling the same token (say so to the owner, once an hour)."""
-        if getattr(err, "code", None) != 409:
+        code = getattr(err, "code", None)
+        if code == 401:
+            # the token was revoked or mistyped: every retry gets the same answer
+            logger.error("Telegram rejected the bot token (401 Unauthorized).")
+            raise SystemExit(EXIT_TOKEN)
+        if code != 409:
+            self._conflict_since = None
             logger.warning("getUpdates: %s", err)
             return 3
         desc = _error_description(err).lower()
@@ -259,6 +266,14 @@ class App(CommandsMixin, IntakeMixin):
                 logger.warning("deleteWebhook: %s", e)
             return 1
         now = time.time()
+        since = getattr(self, "_conflict_since", None) or now
+        self._conflict_since = since
+        if now - since >= CONFLICT_GIVE_UP_SEC:
+            # no update for minutes: the other copy keeps them all. Stop instead of
+            # fighting it forever (crashguard tells the owner and keeps this one stopped)
+            logger.error("Another copy of this bot kept Telegram's updates for %d minutes.",
+                         CONFLICT_GIVE_UP_SEC // 60)
+            raise SystemExit(EXIT_CONFLICT)
         if now - getattr(self, "_conflict_noticed", 0.0) >= CONFLICT_NOTICE_SEC:
             self._conflict_noticed = now
             msg = ("⚠️ Another copy of this bot is running with the same token, so Telegram "
@@ -270,7 +285,7 @@ class App(CommandsMixin, IntakeMixin):
                     self.tg.send(cid, msg)
                 except Exception:  # noqa: BLE001
                     pass
-        return 10
+        return random.uniform(10, 30)            # two copies must not poll in lockstep
 
     def start_approvals(self):
         """Start the Allow / Deny broker when approvals are on and it is not running yet:
@@ -314,6 +329,7 @@ class App(CommandsMixin, IntakeMixin):
             if not resp.get("ok"):
                 time.sleep(3)
                 continue
+            self._conflict_since = None                    # updates come to this copy
             for upd in resp.get("result", []):
                 offset = upd["update_id"] + 1
                 if replayed(upd["update_id"], handled):
@@ -334,6 +350,9 @@ class App(CommandsMixin, IntakeMixin):
 
 
 CONFLICT_NOTICE_SEC = 3600
+CONFLICT_GIVE_UP_SEC = 180       # 409 with no update in between this long: stop (exit 76)
+EXIT_CONFLICT = 76               # the codes crashguard and the service managers know
+EXIT_TOKEN = 77
 
 
 def _error_description(err):
@@ -345,6 +364,11 @@ def _error_description(err):
 
 def main():
     logs.setup()                # [info] to stdout, [warn]/[error] to stderr, as launchd logs expect
-    cfg = Config.from_env()
-    scrub_secret_env()          # agents and their commands must not inherit the bot token
-    App(cfg).run()
+    try:
+        cfg = Config.from_env()
+        scrub_secret_env()      # agents and their commands must not inherit the bot token
+        app = App(cfg)
+    except ConfigError as e:    # a wrong setting: exit 78, not restarted over and over
+        print(str(e), file=sys.stderr, flush=True)
+        raise SystemExit(EXIT_CONFIG) from None
+    app.run()
