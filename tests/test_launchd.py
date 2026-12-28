@@ -16,14 +16,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 @unittest.skipUnless(sys.platform == "darwin", "launchd is macOS only")
 @unittest.skipIf(os.name == "nt", "macOS LaunchAgent and start.sh (bash)")
 class LaunchAgentPlistTests(unittest.TestCase):
-    def install(self, env_extra=None):
+    def install(self, env_extra=None, secrets=""):
         with tempfile.TemporaryDirectory() as d:
             app = os.path.join(d, "app")
             os.makedirs(os.path.join(app, "bin"))
             shutil.copy(os.path.join(ROOT, "bin", "install-macos-launchagent.sh"),
                         os.path.join(app, "bin"))
             with open(os.path.join(app, "secrets.env"), "w") as f:
-                f.write('export TG_AGENT_LAUNCHD_LABEL="com.test.kick"\n')
+                f.write(secrets + 'export TG_AGENT_LAUNCHD_LABEL="com.test.kick"\n')
             fake = os.path.join(d, "fakebin")
             os.makedirs(fake)
             with open(os.path.join(fake, "launchctl"), "w") as f:
@@ -43,6 +43,14 @@ class LaunchAgentPlistTests(unittest.TestCase):
 
     def test_default_restarts_after_a_crash_only(self):
         self.assertEqual(self.install()["KeepAlive"], {"SuccessfulExit": False})
+
+    def test_a_new_install_from_the_template_restarts_after_a_crash(self):
+        # the template once said KEEPALIVE="0": a crashed bot stayed down until the next login
+        with open(os.path.join(ROOT, "templates", "secrets.env.example")) as f:
+            template = f.read()
+        plist = self.install(secrets=template)
+        self.assertEqual(plist["KeepAlive"], {"SuccessfulExit": False})
+        self.assertEqual(plist["EnvironmentVariables"]["KICKAGENTS_SUPERVISOR"], "restart")
 
     def test_tells_pro_whether_exit_75_brings_the_bot_back(self):
         def mode(keep_alive=None):
