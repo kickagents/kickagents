@@ -5,6 +5,7 @@
 # LaunchAgent. It refuses to run unless KICKAGENTS_SERVICE_VM=1.
 #
 #   KICKAGENTS_SERVICE_VM=1 bash tests/e2e/service/macos_inside.sh install-and-crash
+#   KICKAGENTS_SERVICE_VM=1 bash tests/e2e/service/macos_inside.sh guard
 #   (log out and in again, or reboot)
 #   KICKAGENTS_SERVICE_VM=1 bash tests/e2e/service/macos_inside.sh after-login
 #   KICKAGENTS_SERVICE_VM=1 bash tests/e2e/service/macos_inside.sh uninstall
@@ -133,12 +134,65 @@ phase_install_and_crash() {
   say "install again over the running one: no 'Bootstrap failed: 5', one job, one bot"
   install
   wait_until 20 loaded || die "not loaded after the re-install"
-  [[ "$(launchctl list | grep -c "$LABEL")" -eq 1 ]] || die "more than one job"
+  [[ "$(launchctl list | awk -v l="$LABEL" '$3 == l' | wc -l | tr -d ' ')" -eq 1 ]] \
+    || die "more than one job"
   wait_until 30 one_bot || die "expected one bot after the re-install: $(bot_pids | tr '\n' ' ')"
   task "mac-after-reinstall"
   ok "re-install restarted it cleanly"
   echo
   echo "Next: log out and in again (or reboot), then run: $0 after-login"
+}
+
+set_secret() { printf '%s' "$2" | helper set "$1"; }
+job_running() { [[ "$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null)" == *"state = running"* ]]; }
+job_idle() { loaded && ! job_running && no_bot; }
+stays_idle() { if wait_until "$1" job_running; then return 1; fi; no_bot; }
+status_says() { local out; out="$(cd "$DIR" && ./start.sh status 2>&1 || true)"; [[ "$out" == *"$1"* ]]; }
+
+phase_guard() {
+  say "when restarting cannot help (crashguard under launchd)"
+  start_api
+  # start.sh restart/daemon write the plist with this shell's PATH: the fake claude first,
+  # as install() does (never the real CLI)
+  export PATH="$FAKEBIN:$PATH" KICKAGENTS_APP=0
+  set_secret KICKAGENTS_CRASH_BASE_SEC 1
+  set_secret KICKAGENTS_CRASH_MAX_SEC 2
+  set_secret KICKAGENTS_CRASH_GIVE_UP 3
+  [[ -f "$HOME/Library/LaunchAgents/$LABEL.config.plist" ]] || die "no secrets.env watcher agent"
+  # 1. a wrong setting: exit 0 to launchd (no restart), the owner told, a fix starts it
+  set_secret TG_AGENT_DEFAULT_AGENT bogus
+  (cd "$DIR" && ./start.sh restart) >/dev/null
+  wait_until 30 job_idle || die "a wrong setting left the bot running"
+  stays_idle 15 || die "a wrong setting was restarted"
+  status_says "a setting in secrets.env is wrong" || die "status does not say why"
+  ctl wait "$OWNER" "kickagents stopped: a setting in secrets.env is wrong" 30 \
+    || die "the owner was not told in Telegram"
+  ok "exit 78: stays stopped, status and Telegram say what to fix"
+  set_secret TG_AGENT_DEFAULT_AGENT ""
+  wait_until 40 one_bot || die "fixing secrets.env did not start it (the watcher agent)"
+  task "mac-after-config-fix"
+  ok "fixed secrets.env: started again by itself"
+  # 2. a crash loop gives up after 3 crashes and stays stopped
+  local pid n
+  for n in 1 2 3; do
+    wait_until 60 one_bot || die "no bot to crash ($n)"
+    pid="$(bot_pids)"
+    kill -9 "$pid"
+    wait_until 20 bash -c "! kill -0 $pid 2>/dev/null" || die "bot $pid did not die"
+  done
+  wait_until 60 job_idle || die "it kept restarting after 3 crashes"
+  stays_idle 20 || die "launchd undid 'gave up'"
+  status_says "crashed 3 times in a row" || die "status does not say it gave up"
+  ctl wait "$OWNER" "crashed 3 times in a row" 30 || die "the owner was not told it gave up"
+  ok "3 crashes in a row: gave up, stays stopped, the owner is told once"
+  # 3. the owner starts it: a fresh count
+  (cd "$DIR" && ./start.sh daemon) >/dev/null
+  wait_until 30 one_bot || die "./start.sh daemon did not start it after it gave up"
+  task "mac-after-gave-up"
+  set_secret KICKAGENTS_CRASH_BASE_SEC ""
+  set_secret KICKAGENTS_CRASH_MAX_SEC ""
+  set_secret KICKAGENTS_CRASH_GIVE_UP ""
+  ok "./start.sh daemon: running again"
 }
 
 phase_after_login() {
@@ -156,6 +210,7 @@ phase_uninstall() {
   wait_until 20 not_loaded || die "still loaded"
   wait_until 20 no_bot || die "a bot is left: $(bot_pids)"
   [[ ! -f "$HOME/Library/LaunchAgents/$LABEL.plist" ]] || die "the plist is still there"
+  [[ ! -f "$HOME/Library/LaunchAgents/$LABEL.config.plist" ]] || die "the watcher plist is still there"
   for f in .zshrc .zprofile .bash_profile .profile; do
     shasum "$HOME/$f" 2>/dev/null || echo "none $f"
   done > "$WORK/rc.after"
@@ -167,6 +222,7 @@ phase_uninstall() {
 
 case "${1:-}" in
   install-and-crash) phase_install_and_crash ;;
+  guard) phase_guard ;;
   after-login) phase_after_login ;;
   uninstall) phase_uninstall ;;
   *) echo "usage: KICKAGENTS_SERVICE_VM=1 $0 install-and-crash|after-login|uninstall" >&2; exit 2 ;;
