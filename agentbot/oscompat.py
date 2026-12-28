@@ -547,7 +547,7 @@ def _loginwindow_session(run=subprocess.run):
     None without a GUI login (then any start counts as a new login)."""
     try:
         out = run(["ps", "-ax", "-o", "uid=,pid=,lstart=,comm="], capture_output=True,
-                  text=True, timeout=5).stdout
+                  text=True, timeout=5, env=dict(os.environ, LC_ALL="C")).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     me = str(os.getuid())

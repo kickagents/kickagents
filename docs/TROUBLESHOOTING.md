@@ -132,7 +132,9 @@ so resending the message usually works.
 - `Quit kickagents` in the menu bar stops the bot until the next login. After a crash
   launchd starts it again by itself (10 seconds later). Set
   `TG_AGENT_LAUNCHD_KEEPALIVE="1"` in `secrets.env` and run `./start.sh restart` to
-  restart it after quits too, `"0"` to never restart it.
+  restart it after quits too, `"0"` to never restart it. With `"1"`, a wrong setting, a
+  rejected token or 8 crashes in a row unload the LaunchAgent until the next login (or
+  until `secrets.env` is fixed); `./start.sh status` says why.
 - Moved or renamed the kickagents folder? The LaunchAgent still points to the old path.
   Run `./install.sh` again from the new folder.
 - A project in Desktop, Documents or Downloads may be blocked for background processes

@@ -230,7 +230,9 @@ machine. The essentials (details in **[SECURITY.md](SECURITY.md)**):
 Set `TG_AGENT_START_MODE="terminal"` or `"daemon"` in `secrets.env` to skip the question.
 The LaunchAgent starts at login and starts the bot again after a crash or a requested
 restart (a Pro update), but not after you quit it. `TG_AGENT_LAUNCHD_KEEPALIVE="1"`
-restarts it after quits too, `"0"` never.
+restarts it after quits too, `"0"` never. With `"1"`, a stop for a reason below unloads the
+LaunchAgent until the next login (or until `secrets.env` is fixed), since launchd would
+otherwise start it again every 10 seconds.
 
 On Linux, `daemon`, `stop`, `restart` and `status` drive the `systemd --user` service
 `kickagents.service` that `install.sh` sets up (`stop` stops it until the next login).

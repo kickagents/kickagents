@@ -217,6 +217,25 @@ class GuardTests(unittest.TestCase):
             f.write("{not json")
         self.assertTrue(g.before_start(sleep=self.fail))
 
+    def test_wrong_types_in_the_state_file_count_as_none(self):
+        g = self.guard()
+        os.makedirs(os.path.dirname(g.path))
+        for bad in ('{"started": "x", "resume_at": "x"}', '{"crashes": true}',
+                    '{"stopped": "config"}', '[1]'):
+            with open(g.path, "w") as f:
+                f.write(bad)
+            self.assertEqual(g.load(), {}, bad)
+            self.assertTrue(g.before_start(sleep=self.fail), bad)
+
+    def test_exec_bot_starts_the_bot_even_when_crashguard_breaks(self):
+        broken = mock.Mock()
+        broken.before_start.side_effect = TypeError("bug")
+        execs = []
+        self.assertEqual(crashguard.exec_bot(["python3", "bin/bot.py"], guard=broken,
+                                             execv=lambda f, a: execs.append(a)), 0)
+        self.assertEqual(execs, [["python3", "bin/bot.py"]])
+        self.assertIn("starting the bot anyway", self.err.getvalue())
+
     def test_clear_forgets_everything(self):
         g = self.guard()
         self.run_once(g, 78)
