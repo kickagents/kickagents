@@ -61,17 +61,61 @@ class EnvFileTests(unittest.TestCase):
 
     def test_home_is_expanded_like_bash(self):
         home = "C:\\Users\\Ann Lee"           # Windows: no HOME variable, backslashes
-        got = envfile.expand_home({"LOG": "$HOME/.audit.log", "BASE": "${HOME}",
-                                   "KEEP": "$HOMEBREW/x", "T": "1:abc"}, home)
-        self.assertEqual(got, {"LOG": home + "/.audit.log", "BASE": home,
-                               "KEEP": "$HOMEBREW/x", "T": "1:abc"})
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "secrets.env")
+            envfile.set_vars(path, {"SAVED": "ab$HOME!"})     # a literal the bot saved
+            with open(path, "a") as f:
+                f.write('export LOG="$HOME/.audit.log"   # comment\n'
+                        'export BASE="${HOME}"\n'
+                        "export SINGLE='$HOME/x'\n"
+                        'export BARE=$HOME/y\n'
+                        'export KEEP="$HOMEBREW/x $HOME_X"\n'
+                        'export WINDIR="C:\\code\\"\n')
+            self.assertEqual(envfile.read(path, home), {
+                "SAVED": "ab$HOME!", "LOG": home + "/.audit.log", "BASE": home,
+                "SINGLE": "$HOME/x", "BARE": home + "/y", "KEEP": "$HOMEBREW/x $HOME_X",
+                "WINDIR": "C:\\code\\",
+            })
+
+    @unittest.skipIf(os.name == "nt", "secrets.env is sourced by bash only on macOS/Linux")
+    def test_home_matches_a_real_bash(self):
+        import subprocess
+        # only $HOME: other variables stay as text here (bash would expand them too)
+        names = ("SAVED", "LOG", "BASE", "SINGLE", "BARE")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "secrets.env")
+            envfile.set_vars(path, {"SAVED": "a$HOME`b\\\"c"})
+            with open(path, "a") as f:
+                f.write('export LOG="$HOME/.audit.log"   # comment\nexport BASE="${HOME}"\n'
+                        "export SINGLE='$HOME/x'\nexport BARE=$HOME/y\n")
+            script = f'source "{path}"; ' + "; ".join(f'printf "%s\\0" "${n}"' for n in names)
+            out = subprocess.run(["bash", "-c", script], env={"HOME": d, "PATH": os.defpath},
+                                 capture_output=True, text=True).stdout.split("\0")[:-1]
+            got = envfile.read(path, d)
+            self.assertEqual([got[n] for n in names], out)
 
     def test_cursor_bin_left_empty_uses_the_default_for_this_system(self):
         from agentbot import config
         env = {"TG_BOT_TOKEN": "1:abc", "TG_AGENT_CURSOR_BIN": ""}
+        if "LOCALAPPDATA" in os.environ:                    # Windows keeps its default path
+            env["LOCALAPPDATA"] = os.environ["LOCALAPPDATA"]
         with mock.patch.dict(os.environ, env, clear=True):
             cfg = config.Config.from_env()
-        self.assertEqual(cfg.cursor_bin, config.default_cursor_bin())
+            self.assertEqual(cfg.cursor_bin, config.default_cursor_bin())
+
+    def test_old_template_cursor_path_means_the_default_when_missing(self):
+        from agentbot import config
+        missing = os.path.join(tempfile.gettempdir(), "no-such-home", ".local", "bin",
+                               "cursor-agent")
+        self.assertEqual(config._cursor_bin(missing), config.default_cursor_bin())
+        self.assertEqual(config._cursor_bin("C:\\Users\\ann/.local/bin/cursor-agent"),
+                         config.default_cursor_bin())
+        with tempfile.TemporaryDirectory() as d:
+            real = os.path.join(d, ".local", "bin", "cursor-agent")
+            os.makedirs(os.path.dirname(real))
+            open(real, "w").close()
+            self.assertEqual(config._cursor_bin(real), real)
+        self.assertEqual(config._cursor_bin("D:\\tools\\cursor.cmd"), "D:\\tools\\cursor.cmd")
 
     def test_template_reads_like_bash(self):
         template = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),

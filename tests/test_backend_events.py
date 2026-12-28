@@ -276,6 +276,12 @@ class ClaudeEventTests(unittest.TestCase):
         self.assertEqual(len(self.lines), 1)
         self.assertTrue(self.s.retried)
 
+    def test_commands_changed_is_ignored(self):
+        # Claude Code 2.1.358 sometimes sends it after init (seen by record.py --check)
+        self.ev({"type": "system", "subtype": "commands_changed", "session_id": "S1"})
+        self.assertEqual(self.lines, [])
+        self.assertEqual((self.s.inits, self.s.stale_turns, self.s.retried), (0, 0, False))
+
     def test_system_init_captures_model(self):
         self.ev({"type": "system", "subtype": "init", "model": "claude-x"})
         self.assertEqual(self.s.model, "claude-x")
