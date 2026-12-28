@@ -6,6 +6,18 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+- Windows: a fresh install no longer exits before pairing. secrets.env values followed by
+  a comment (`export TG_AGENT_DEFAULT_AGENT=""  # ...`) kept their quotes, because
+  `bin/supervise.py` reads the file without a shell; `$HOME` in its paths now becomes the
+  home folder, as bash does, so the audit log and the chat state are saved again.
+- Windows: the bot ends with its supervisor (a job with kill-on-close), so a killed
+  supervisor no longer leaves a second bot on the same token; running agents are not part
+  of that job and keep running. `start.ps1 stop` no longer prints "process not found".
+- Windows: Cursor is found at `%LOCALAPPDATA%\cursor-agent` even when secrets.env still has
+  the old macOS/Linux path from the template.
+- macOS: a new install brings a crashed bot back (launchd KeepAlive after a crash, not
+  after Quit). The template used to turn that off. Existing installs: remove
+  `TG_AGENT_LAUNCHD_KEEPALIVE="0"` from secrets.env and run `./start.sh restart`.
 - Linux: the systemd unit runs `./start.sh service`, so the bot is the service's main
   process. With `terminal`, a killed `start.sh` left its bot running unsupervised while
   systemd started a second bot on the same token. Run `./install.sh` again to update the

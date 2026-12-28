@@ -79,6 +79,13 @@ REQUIRED = {
     "cursor": {"system/init", "assistant", "result/success"},
     "codex": {"thread.started", "turn.started"},
 }
+# event types a CLI sends only sometimes and the backends deliberately ignore (each has a
+# unit test in test_backend_events.py): seen in a --check run, they are a note, not drift
+TOLERATED = {
+    "claude": {"system/commands_changed"},    # Claude Code 2.1.358, after init, not every run
+    "cursor": set(),
+    "codex": set(),
+}
 
 
 def scrub_init(line):
@@ -195,9 +202,10 @@ def drift(agent, old, new):
     """(failures, notes) between a manifest shape and a new recording's shape: new types
     and vanished required types fail, other vanished types are notes."""
     old, new = set(old), set(new)
-    failures = [f"new event type {t!r}" for t in sorted(new - old)]
+    failures = [f"new event type {t!r}" for t in sorted(new - old - TOLERATED[agent])]
     failures += [f"required event type {t!r} vanished" for t in sorted((old - new) & REQUIRED[agent])]
     notes = [f"optional event type {t!r} not seen" for t in sorted((old - new) - REQUIRED[agent])]
+    notes += [f"known ignored event type {t!r} seen" for t in sorted((new - old) & TOLERATED[agent])]
     return failures, notes
 
 

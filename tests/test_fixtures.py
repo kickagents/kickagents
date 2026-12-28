@@ -151,6 +151,14 @@ class StreamShape(unittest.TestCase):
         failures, _ = record.drift("cursor", old, ["assistant", "system/init", "thinking/delta"])
         self.assertEqual(failures, ["required event type 'result/success' vanished"])
 
+    def test_a_known_ignored_type_is_a_note_not_drift(self):
+        old = ["assistant", "result/success", "system/init"]
+        failures, notes = record.drift("claude", old, old + ["system/commands_changed"])
+        self.assertEqual(failures, [])
+        self.assertEqual(notes, ["known ignored event type 'system/commands_changed' seen"])
+        failures, _ = record.drift("cursor", old, old + ["system/commands_changed"])
+        self.assertEqual(failures, ["new event type 'system/commands_changed'"])
+
     def test_every_agent_has_a_recorded_stream(self):
         """Codex too: its `--json` vocabulary was renamed before (CORE-E2E-25)."""
         for agent in ("claude", "cursor", "codex"):

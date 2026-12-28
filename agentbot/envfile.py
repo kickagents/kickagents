@@ -38,33 +38,55 @@ def _closing_quote(raw):
     return -1
 
 
-def _unquote(raw):
-    """The value bash would give: quotes removed, a trailing `# comment` after the closing
-    quote (as in the template's own lines) or after ` #` in a bare value ignored."""
-    raw = raw.strip()
-    if raw[:1] in ("'", '"'):
-        end = _closing_quote(raw)
-        rest = raw[end + 1:].strip() if end > 0 else None
-        if rest is not None and (not rest or rest.startswith("#")):
-            inner = raw[1:end]
-            return inner if raw[0] == "'" else re.sub(r'\\(["\\$`])', r"\1", inner)
-    return raw.split(" #", 1)[0].strip()
-
-
 _HOME_VAR = re.compile(r"\$(?:HOME\b|\{HOME\})")
 
 
-def expand_home(values, home=None):
-    """`$HOME` and `${HOME}` in the values replaced by the home folder, as bash's `source`
-    does for the template's own lines (TG_AGENT_LOG="$HOME/..."). For the readers that are
-    not a shell: bin/supervise.py on Windows, which has no HOME, and a pip install."""
+def _double_quoted(inner, home):
+    """The text of "...": a backslash before \\, ", $ or ` dropped, an unescaped $HOME
+    or ${HOME} expanded (Windows has no HOME variable; bash expands it when it sources
+    the file)."""
+    out, i = [], 0
+    while i < len(inner):
+        c = inner[i]
+        if c == "\\" and i + 1 < len(inner) and inner[i + 1] in '"\\$`':
+            out.append(inner[i + 1])
+            i += 2
+            continue
+        m = _HOME_VAR.match(inner, i) if c == "$" else None
+        if m:
+            out.append(home)
+            i = m.end()
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _unquote(raw, home):
+    """The value bash would give: quotes removed, a trailing ` # comment` after the
+    closing quote (as in the template's own lines) or after ` #` in a bare value ignored,
+    $HOME expanded except inside single quotes or after a backslash."""
+    raw = raw.strip()
+    if raw[:1] in ("'", '"'):
+        end = _closing_quote(raw)
+        rest = raw[end + 1:] if end > 0 else None
+        if rest is not None and (not rest.strip() or (rest[0].isspace()
+                                                      and rest.strip().startswith("#"))):
+            inner = raw[1:end]
+            return inner if raw[0] == "'" else _double_quoted(inner, home)
+        if len(raw) >= 2 and raw[-1] == raw[0]:
+            # no closing quote by bash's rules, e.g. a hand-written "C:\\code\\" whose
+            # last backslash looks like an escape: the quotes still go, as before
+            inner = raw[1:-1]
+            return inner if raw[0] == "'" else _double_quoted(inner, home)
+    bare = raw.split(" #", 1)[0].strip()
+    return re.sub(r"(?<!\\)" + _HOME_VAR.pattern, lambda _m: home, bare)
+
+
+def read(path, home=None):
+    """NAME -> value for every assignment in the file (later lines win). `home`: what
+    $HOME stands for (default: this user's home folder)."""
     home = home or os.path.expanduser("~")
-    return {name: _HOME_VAR.sub(lambda _m: home, value) if "$" in value
-            else value for name, value in values.items()}
-
-
-def read(path):
-    """NAME -> value for every assignment in the file (later lines win)."""
     values = {}
     try:
         # utf-8-sig: PowerShell 5.1 and older Notepad save UTF-8 with a BOM, which would
@@ -73,7 +95,7 @@ def read(path):
             for line in f:
                 m = _LINE.match(line)
                 if m:
-                    values[m.group(1)] = _unquote(m.group(2))
+                    values[m.group(1)] = _unquote(m.group(2), home)
     except OSError:
         pass
     return values
