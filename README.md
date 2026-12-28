@@ -52,8 +52,8 @@ with Telegram Stars, your key). Send the key to your bot with `/license <key>`: 
 at once, no restart. The key is checked on your computer (a signature). Once a day, and after
 each start, Pro sends that key to the license server for a fresh one and asks whether a newer
 Pro build exists (SECURITY.md lists exactly what is sent): keys last 7 days (2 days for a Team
-member), so Pro works that long without a connection and then pauses until the server answers
-again. When Pro is off the bot keeps working as the free edition. The bot finds Pro through
+member), so without a connection Pro works up to 7 days (up to 2 for a Team member) and then
+pauses until the server answers again. When Pro is off the bot keeps working as the free edition. The bot finds Pro through
 `KICKAGENTS_PRO_PATH` or a `pro/` folder next to it; the first `/license <key>` downloads
 it there for your Python version and platform.
 
