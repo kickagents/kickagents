@@ -59,6 +59,20 @@ class EnvFileTests(unittest.TestCase):
                 "U": '"unterminated',
             })
 
+    def test_home_is_expanded_like_bash(self):
+        home = "C:\\Users\\Ann Lee"           # Windows: no HOME variable, backslashes
+        got = envfile.expand_home({"LOG": "$HOME/.audit.log", "BASE": "${HOME}",
+                                   "KEEP": "$HOMEBREW/x", "T": "1:abc"}, home)
+        self.assertEqual(got, {"LOG": home + "/.audit.log", "BASE": home,
+                               "KEEP": "$HOMEBREW/x", "T": "1:abc"})
+
+    def test_cursor_bin_left_empty_uses_the_default_for_this_system(self):
+        from agentbot import config
+        env = {"TG_BOT_TOKEN": "1:abc", "TG_AGENT_CURSOR_BIN": ""}
+        with mock.patch.dict(os.environ, env, clear=True):
+            cfg = config.Config.from_env()
+        self.assertEqual(cfg.cursor_bin, config.default_cursor_bin())
+
     def test_template_reads_like_bash(self):
         template = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                 "templates", "secrets.env.example")
