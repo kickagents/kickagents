@@ -547,5 +547,55 @@ class FileHelperTests(unittest.TestCase):
         self.assertIsNotNone(again)
         again.close()
 
+
+class EndWithThisProcessTests(unittest.TestCase):
+    def test_nothing_to_do_outside_windows(self):
+        with mock.patch.object(oscompat, "IS_WINDOWS", False):
+            self.assertIsNone(oscompat.end_with_this_process(mock.Mock()))
+            oscompat.close_handle(None)
+
+    @unittest.skipUnless(os.name == "nt", "real Windows job objects")
+    def test_taskkill_of_the_supervisor_ends_the_bot_but_not_its_agent(self):
+        # supervisor -> bot (in the job) -> agent (silently leaves the job)
+        import subprocess
+        import time
+        d = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        pids = os.path.join(d, "pids")
+        bot = ("import subprocess, sys, time\n"
+               "a = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+               f"open({pids!r} + '.agent', 'w').write(str(a.pid))\n"
+               "time.sleep(60)\n")
+        sup = ("import subprocess, sys, time\n"
+               f"sys.path.insert(0, {root!r})\n"
+               "from agentbot import oscompat\n"
+               f"p = subprocess.Popen([sys.executable, '-c', {bot!r}])\n"
+               "job = oscompat.end_with_this_process(p)\n"
+               f"open({pids!r} + '.bot', 'w').write(str(p.pid) + ' ' + str(bool(job)))\n"
+               "time.sleep(60)\n")
+        s = subprocess.Popen([sys.executable, "-c", sup])
+        self.addCleanup(lambda: s.poll() is None and s.kill())
+        deadline = time.monotonic() + 30
+        while not (os.path.exists(pids + ".bot") and os.path.exists(pids + ".agent")):
+            self.assertLess(time.monotonic(), deadline, "the processes did not start")
+            time.sleep(0.1)
+        time.sleep(0.2)
+        with open(pids + ".bot") as f:
+            bot_pid, has_job = f.read().split()
+        with open(pids + ".agent") as f:
+            agent_pid = int(f.read())
+        self.assertEqual(has_job, "True")
+        subprocess.run(["taskkill", "/PID", str(s.pid), "/F"], capture_output=True)
+        deadline = time.monotonic() + 10
+        while oscompat.pid_alive(int(bot_pid)) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        try:
+            self.assertFalse(oscompat.pid_alive(int(bot_pid)), "the bot outlived its supervisor")
+            self.assertTrue(oscompat.pid_alive(agent_pid), "the agent was ended with the bot")
+        finally:
+            subprocess.run(["taskkill", "/PID", str(agent_pid), "/F"], capture_output=True)
+
+
 if __name__ == "__main__":
     unittest.main()
