@@ -226,7 +226,7 @@ WorkingDirectory=$unit_workdir
 Environment="PATH=$unit_path"
 # Restart=on-failure starts it again after exit 75 (Pro's "Restart now")
 Environment="KICKAGENTS_SUPERVISOR=restart"
-# `service`: the bot itself is the main process, so a killed start.sh cannot leave a
+# "service": the bot itself is the main process, so a killed start.sh cannot leave a
 # second, unsupervised bot behind (CORE-E2E-28)
 ExecStart=/bin/bash "$unit_start" service
 # a stop by SIGTERM is clean; 143 is how a shell in between would report it

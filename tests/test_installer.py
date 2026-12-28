@@ -226,6 +226,14 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(dirs[0], os.path.join(self.home, ".local", "bin"))
         self.assertIn(self.fakebin, dirs)
         self.assertIn("SuccessExitStatus=143", text)
+        # crashguard: no restart on 76/77/78, every exit reported, comments written as is
+        # (a backquote in the heredoc once ran a command at install time)
+        self.assertIn("RestartPreventExitStatus=76 77 78", text)
+        self.assertIn("after-exit", text)
+        self.assertIn('# "service": the bot itself is the main process', text)
+        watcher = os.path.join(self.home, ".config", "systemd", "user", "kickagents-config.path")
+        with open(watcher) as f:
+            self.assertIn("PathModified=", f.read())
         # Restart=on-failure brings it back after exit 75: Pro's "Restart now" may offer it
         self.assertIn('Environment="KICKAGENTS_SUPERVISOR=restart"', text)
         self.assertIn("Restart=on-failure", text)
