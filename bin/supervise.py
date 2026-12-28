@@ -66,7 +66,7 @@ def bot_env(base=None):
     """The bot's environment: this process's, plus secrets.env, plus UTF-8 output (a
     redirected Windows console is cp1252, which cannot print the bot's emoji)."""
     env = dict(os.environ if base is None else base)
-    env.update(envfile.read(os.path.join(ROOT, "secrets.env")))
+    env.update(envfile.expand_home(envfile.read(os.path.join(ROOT, "secrets.env"))))
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     env.setdefault("TG_AGENT_SECRETS_FILE", os.path.join(ROOT, "secrets.env"))

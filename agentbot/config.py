@@ -62,7 +62,7 @@ def load_app_env(environ: MutableMapping[str, str] | None = None, root: str = RO
         logger.warning("cannot create %s: %s", app_dir(root), e)
     path = environ.get("TG_AGENT_SECRETS_FILE") or os.path.join(app_dir(root), "secrets.env")
     added = []
-    for name, value in envfile.read(path).items():
+    for name, value in envfile.expand_home(envfile.read(path)).items():
         if name not in environ:
             environ[name] = value
             added.append(name)
@@ -196,8 +196,8 @@ class Config:
                 _env_any(("TG_AGENT_LOG", "TGCLAUDE_LOG"), "~/.telegram-agent-bot-audit.log")
             )),
             claude_bin=_env_any(("TG_AGENT_CLAUDE_BIN", "TGCLAUDE_CLAUDE_BIN"), "claude"),
-            cursor_bin=_env_any(("TG_AGENT_CURSOR_BIN", "TGCLAUDE_CURSOR_BIN"),
-                                default_cursor_bin()),
+            cursor_bin=(_env_any(("TG_AGENT_CURSOR_BIN", "TGCLAUDE_CURSOR_BIN")).strip()
+                        or default_cursor_bin()),
             codex_bin=_env_any(("TG_AGENT_CODEX_BIN", "TGCLAUDE_CODEX_BIN"), "codex"),
             projects=projects,
             restrict_to_project=not free_navigation,

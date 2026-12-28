@@ -51,6 +51,18 @@ def _unquote(raw):
     return raw.split(" #", 1)[0].strip()
 
 
+_HOME_VAR = re.compile(r"\$(?:HOME\b|\{HOME\})")
+
+
+def expand_home(values, home=None):
+    """`$HOME` and `${HOME}` in the values replaced by the home folder, as bash's `source`
+    does for the template's own lines (TG_AGENT_LOG="$HOME/..."). For the readers that are
+    not a shell: bin/supervise.py on Windows, which has no HOME, and a pip install."""
+    home = home or os.path.expanduser("~")
+    return {name: _HOME_VAR.sub(lambda _m: home, value) if "$" in value
+            else value for name, value in values.items()}
+
+
 def read(path):
     """NAME -> value for every assignment in the file (later lines win)."""
     values = {}
