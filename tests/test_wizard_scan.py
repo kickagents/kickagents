@@ -172,7 +172,8 @@ class WizardAnswersInTime(Case):
                 self.assertLess(time.monotonic() - started, 2)
         self.assertIn("did not answer in time", bot.tg.sent[-1][1])
         self.assertIn("Privacy & Security", bot.tg.sent[-1][1])
-        self.assertNotIn(guarded, bot.wiz().chats[7]["cands"])
+        w = bot.wiz().chats[7]                     # not ticked (other systems list it)
+        self.assertFalse([i for i in w["sel"] if w["cands"][i] == guarded])
 
 
 if __name__ == "__main__":
