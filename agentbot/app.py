@@ -59,6 +59,7 @@ class App(CommandsMixin, IntakeMixin):
             self.cfg = dataclasses.replace(self.cfg, projects=full)
         self._project_notice = ""
         self._limit_projects()
+        self._refresh_model_choice()             # a /model choice works at once, no restart
         for cid in self.cfg.allowed_ids:
             self.set_menu_for(cid, self.store.get(cid))
 
@@ -94,11 +95,18 @@ class App(CommandsMixin, IntakeMixin):
             if p and p.poll() is None:
                 agent.kill_tree(p.pid)           # the agent and its background commands
 
-    def _normalize_restored_state(self):
-        # model choice is Pro: without it the saved choice is kept but not used
+    def _refresh_model_choice(self):
+        """Model choice is Pro: without it the saved choice is kept but not used. New chats
+        take the store's flag, existing ones are updated here (at startup and whenever Pro
+        turns on or off)."""
         self.store.model_choice = "/model" in self.hooks.commands
-        for chat_id, st in self.store.items():
+        # a list: /license turns Pro on from its download thread while chats may be added
+        for _, st in list(self.store.items()):
             st.model_choice = self.store.model_choice
+
+    def _normalize_restored_state(self):
+        self._refresh_model_choice()
+        for chat_id, st in self.store.items():
             self._apply_default_backend(st)
             if not os.path.isdir(st.cwd) or not navigation.is_allowed_path(self.cfg, st.cwd):
                 st.cwd = self.cfg.start_dir

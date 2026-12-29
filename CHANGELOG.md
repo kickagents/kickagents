@@ -6,6 +6,16 @@ All notable changes to the open core are listed here. Versions follow
 
 ## [Unreleased]
 
+- macOS: the setup wizard no longer stops at "2/4 · Which folders". Its search for git
+  projects looked into Desktop, Documents and Downloads, and macOS holds a background
+  process's first look there until somebody answers a dialog on the Mac's screen. Those
+  folders are no longer searched on macOS (Pictures, Movies, Music and Library with
+  iCloud Drive never were); send a path there to add a project. The search starts in the background when
+  the wizard opens and gets 3 seconds, so the step always arrives, with what was found by
+  then. A typed path that does not answer in 5 seconds gets a reply instead of a hang.
+- A model picked with `/model` right after the first `/license` is used at once. Turning
+  Pro on (or off) at runtime did not update the chats, so agents ignored the choice until
+  the bot restarted.
 - The bot no longer restarts forever when restarting cannot help. A wrong setting
   (exit 78) or a token Telegram rejects (401, exit 77) stops it with one notification
   saying what to fix, and it starts again by itself when `secrets.env` changes

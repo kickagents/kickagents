@@ -139,7 +139,9 @@ so resending the message usually works.
   Run `./install.sh` again from the new folder.
 - A project in Desktop, Documents or Downloads may be blocked for background processes
   by macOS privacy settings. Allow access in System Settings, Privacy & Security, or keep
-  projects elsewhere.
+  projects elsewhere. The setup wizard does not search these folders on macOS (the first
+  look would wait for a dialog on the Mac's screen); send the project's full path in the
+  folders step to add it, and answer the dialog on the Mac if one appears.
 
 ### Linux (systemd user service)
 

@@ -25,6 +25,17 @@ import sys
 
 IS_WINDOWS = os.name == "nt"
 
+# macOS guards these home folders (TCC): the first look into one by a process without
+# access blocks until somebody answers a dialog on the Mac's screen. iCloud Drive and
+# other cloud folders live under ~/Library.
+MACOS_PRIVACY_DIRS = frozenset({"Desktop", "Documents", "Downloads", "Library",
+                                "Pictures", "Movies", "Music"})
+
+
+def privacy_guarded_home_dirs():
+    """Home folder names a background scan must not open on this system (macOS only)."""
+    return MACOS_PRIVACY_DIRS if sys.platform == "darwin" else frozenset()
+
 SIGTERM = signal.SIGTERM
 SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)    # Windows has no SIGKILL
 
