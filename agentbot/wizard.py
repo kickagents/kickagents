@@ -78,7 +78,7 @@ SCAN_SECONDS = 3.0                     # the folder scan never holds the wizard 
 PATH_CHECK_SECONDS = 5.0               # a typed path: how long to wait for a slow disk
 PATH_REUSE_SECONDS = 120.0             # a timed-out check's late answer stays valid this long
 FOLDER_OK, FOLDER_MISSING, FOLDER_DENIED, FOLDER_SLOW = "ok", "missing", "denied", "slow"
-_path_checks = {}                      # typed path -> its check still running (one per path)
+_path_checks: dict[str, tuple] = {}    # typed path -> (its check, result box)
 _path_checks_lock = threading.Lock()
 
 
