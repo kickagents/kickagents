@@ -85,6 +85,10 @@ install() {   # a fresh or repeated install through `kickagents setup`, output i
     printf '%s' "$WORK/agent-calls.jsonl" | helper set FAKE_AGENT_LOG
     printf '%s' "$WORK/audit.log" | helper set TG_AGENT_LOG    # not a real install's chat state
     printf '%s' "0" | helper set TG_AGENT_MENU_BAR
+    # never the owner's real Pro: no license file under ~/.kickagents, no license server
+    printf '%s' "$WORK/license.key" | helper set KICKAGENTS_LICENSE_FILE
+    printf '%s' "" | helper set KICKAGENTS_LICENSE_SERVER
+    printf '%s' "1" | helper set KICKAGENTS_NO_NOTIFY        # crashguard: no osascript dialogs
   fi
   "$SRC/bin/kickagents" setup 2>&1 | tee "$WORK/install.log"
   ! grep -q "Bootstrap failed" "$WORK/install.log" || die "launchctl: Bootstrap failed"

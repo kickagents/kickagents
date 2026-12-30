@@ -8,7 +8,9 @@ Flow (the installer writes a one-time `TG_AGENT_SETUP_CODE` and prints a link
    deleted. Without the code nobody is paired; a wrong code is ignored and counted.
 2. Agent. Buttons for the agent CLIs found on this machine; saved as the default agent.
 3. Projects. Buttons for git repositories found under the home folder, or a typed path;
-   saved as `TG_AGENT_PROJECTS`.
+   saved as `TG_AGENT_PROJECTS`. The scan starts in the background when the wizard opens
+   and gets `SCAN_SECONDS`; on macOS it skips the privacy-guarded folders (Desktop,
+   Documents, Downloads...), whose first look waits for a dialog on the Mac's screen.
 4. Permissions. Ask in Telegram before risky actions (Allow / Deny buttons, the default) or
    allow everything, like the agents' own "skip permissions" modes (`TG_AGENT_APPROVALS=0`).
 5. Folders. Only the chosen projects (default) or every folder (`TG_AGENT_FREE_NAVIGATION`,
@@ -29,7 +31,10 @@ import logging
 import os
 import re
 import shutil
+import stat
 import sys
+import threading
+import time
 
 from . import envfile, hooks, keyboard, oscompat
 from .config import Project
@@ -64,6 +69,17 @@ MAX_PAIR_FAILURES_TOTAL = 200          # all accounts together: bounds memory an
 MAX_CANDIDATES = 8
 SKIP_DIRS = {"Library", "Applications", "Pictures", "Movies", "Music", "Public",
              "node_modules", "venv", "target", "build", "dist", "vendor"}
+# macOS guards Desktop, Documents, Downloads... (oscompat.MACOS_PRIVACY_DIRS): a bot
+# started by launchd would wait for a dialog on the Mac's screen while the owner looks at
+# the phone. They are not scanned on macOS; a project there is added by sending its path.
+# The scan and a typed-path check run in their own threads, but the polling thread still
+# waits for them, bounded by these limits (other updates wait that long during setup).
+SCAN_SECONDS = 3.0                     # the folder scan never holds the wizard longer
+PATH_CHECK_SECONDS = 5.0               # a typed path: how long to wait for a slow disk
+PATH_REUSE_SECONDS = 120.0             # a timed-out check's late answer stays valid this long
+FOLDER_OK, FOLDER_MISSING, FOLDER_DENIED, FOLDER_SLOW = "ok", "missing", "denied", "slow"
+_path_checks: dict[str, tuple] = {}    # typed path -> (its check, result box)
+_path_checks_lock = threading.Lock()
 
 
 def example_path():
@@ -86,15 +102,22 @@ def find_agents(cfg):
     return found
 
 
-def find_repos(root, max_depth=3, limit=MAX_CANDIDATES, budget=4000):
-    """Git repositories under `root` (not descending into them), newest first."""
-    repos, visited = [], 0
+def privacy_dirs():
+    """Home folder names never scanned on this system (macOS only)."""
+    return oscompat.privacy_guarded_home_dirs()
+
+
+def _scan(root, max_depth, budget, found):
+    """Walk `root`, appending (repo, last activity) to `found` as repositories turn up,
+    so a walk stopped by the time limit still returns what it saw."""
+    guarded = privacy_dirs()
+    visited = 0
     stack = [(os.path.realpath(root), 0)]
     while stack and visited < budget:
         path, depth = stack.pop()
         visited += 1
         if os.path.isdir(os.path.join(path, ".git")):
-            repos.append(path)
+            found.append((path, last_activity(path)))
             continue
         if depth >= max_depth:
             continue
@@ -103,7 +126,8 @@ def find_repos(root, max_depth=3, limit=MAX_CANDIDATES, budget=4000):
         except OSError:
             continue
         for e in entries:
-            if e.name.startswith(".") or e.name in SKIP_DIRS:
+            if e.name.startswith(".") or e.name in SKIP_DIRS or \
+                    (depth == 0 and e.name in guarded):
                 continue
             try:
                 if e.is_dir(follow_symlinks=False):
@@ -111,7 +135,105 @@ def find_repos(root, max_depth=3, limit=MAX_CANDIDATES, budget=4000):
             except OSError:
                 continue
 
-    return sorted(repos, key=last_activity, reverse=True)[:limit]
+
+def find_repos(root, max_depth=3, limit=MAX_CANDIDATES, budget=4000, timeout=None):
+    """Git repositories under `root` (not descending into them), newest first.
+
+    The walk runs in its own thread and gets `timeout` seconds: a folder that blocks (a
+    macOS privacy dialog nobody answers, a dead network mount) cannot hold the setup
+    wizard. What was found by then is returned; the blocked thread is a daemon and ends
+    with the bot. `timeout` defaults to SCAN_SECONDS."""
+    timeout = SCAN_SECONDS if timeout is None else timeout
+    found = []
+
+    def work():
+        try:
+            _scan(root, max_depth, budget, found)
+        except Exception as e:  # noqa: BLE001 - the wizard goes on with what it has
+            logger.warning("setup: folder scan failed: %s", e)
+    t = threading.Thread(target=work, daemon=True, name="repo-scan")
+    try:
+        t.start()
+    except RuntimeError as e:          # cannot start a thread: no suggestions, typed paths work
+        logger.warning("setup: cannot scan for projects: %s", e)
+        return []
+    t.join(timeout)
+    if t.is_alive():
+        logger.warning("setup: the folder scan of %s took over %.0f s; showing what it found",
+                       root, timeout)
+    repos = list(found)
+    return [p for p, _ in sorted(repos, key=lambda r: r[1], reverse=True)[:limit]]
+
+
+class RepoScan:
+    """find_repos started in the background when the wizard opens, so the projects step
+    usually has its list ready by the time the agent is picked."""
+
+    def __init__(self, root):
+        self.repos = []
+        self._thread = threading.Thread(target=self._run, args=(root,), daemon=True,
+                                        name="repo-prefetch")
+        try:
+            self._thread.start()
+        except RuntimeError as e:
+            logger.warning("setup: cannot scan for projects: %s", e)
+
+    def _run(self, root):
+        try:
+            self.repos = find_repos(root)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("setup: folder scan failed: %s", e)
+
+    def result(self):
+        if self._thread.ident is not None:
+            self._thread.join(SCAN_SECONDS + 1)
+        return list(self.repos)
+
+
+def _check_folder_now(text):
+    """(real path or "", FOLDER_*), on the calling thread."""
+    try:
+        real = os.path.realpath(os.path.expanduser(text))
+        st = os.stat(real)
+    except PermissionError:            # macOS: the privacy dialog was denied
+        return "", FOLDER_DENIED
+    except (OSError, ValueError):      # missing; Windows: an unreachable network share
+        return "", FOLDER_MISSING
+    return (real, FOLDER_OK) if stat.S_ISDIR(st.st_mode) else ("", FOLDER_MISSING)
+
+
+def check_folder(text, timeout=None):
+    """A typed path -> (real path or "", FOLDER_*). In its own thread, waited for up to
+    `timeout` (PATH_CHECK_SECONDS): on macOS the first look into Desktop, Documents or
+    Downloads waits for the privacy dialog, and a sleeping network drive can take long to
+    spin up. A check that timed out is reused when the same path is sent again (its answer
+    too, if it came within PATH_REUSE_SECONDS), so resends do not pile up threads."""
+    timeout = PATH_CHECK_SECONDS if timeout is None else timeout
+    with _path_checks_lock:
+        running = _path_checks.get(text)
+        if running is not None and not running[0].is_alive() and \
+                time.monotonic() - running[1].get("done", 0) > PATH_REUSE_SECONDS:
+            running = None                     # an old answer: look again
+        if running is None:
+            box = {}
+
+            def work():
+                box["result"] = _check_folder_now(text)
+                box["done"] = time.monotonic()
+            running = (threading.Thread(target=work, daemon=True, name="path-check"), box)
+            try:
+                running[0].start()
+            except RuntimeError:       # cannot start a thread: check here
+                return _check_folder_now(text)
+            _path_checks[text] = running
+    thread, box = running
+    thread.join(timeout)
+    if thread.is_alive():
+        return "", FOLDER_SLOW
+    with _path_checks_lock:
+        if _path_checks.get(text) is running:
+            del _path_checks[text]             # answered: the next send looks again
+    return box.get("result", ("", FOLDER_MISSING))
 
 
 def last_activity(repo):
@@ -219,7 +341,12 @@ class Wizard:
             self.chats[chat_id].update(step="projects", projects_only=True)
             self._ask_projects(chat_id)
             return
+        # the scan runs while the owner picks the agent
+        self.chats[chat_id]["scan"] = RepoScan(self._home())
         self._ask_agent(chat_id)
+
+    def _home(self):
+        return self.cfg.home_dir or os.path.expanduser("~")
 
     def _ask_agent(self, chat_id):
         found = find_agents(self.cfg)
@@ -242,8 +369,9 @@ class Wizard:
         w = self.chats[chat_id]
         if not w.get("scanned"):
             w["scanned"] = True
-            w["cands"] += [p for p in find_repos(self.cfg.home_dir or os.path.expanduser("~"))
-                           if p not in w["cands"]]
+            scan = w.pop("scan", None)
+            found = scan.result() if scan is not None else find_repos(self._home())
+            w["cands"] += [p for p in found if p not in w["cands"]]
         rows = [[{"text": ("☑️ " if i in w["sel"] else "⬜ ") + self._label(p),
                   "callback_data": f"wz:prj:{i}"}] for i, p in enumerate(w["cands"])]
         only = w.get("projects_only")
@@ -260,6 +388,9 @@ class Wizard:
                 "This is not a sandbox: an agent's own commands can still reach other files. "
                 "For an OS sandbox (Cursor/Codex) set TG_AGENT_SANDBOX=1."
                 f"{note}\nTap to select, or send a full path like {example_path()}."
+                + ("\nDesktop, Documents and Downloads are not searched, as macOS would ask "
+                   "on the Mac's screen first; send a path there to add one."
+                   if privacy_dirs() else "")
                 + ("\nThen tap Save; the agent and other settings stay as they are."
                    if only else ""))
         markup = {"inline_keyboard": rows}
@@ -329,12 +460,25 @@ class Wizard:
             (oscompat.IS_WINDOWS and re.match(r"^(?:[A-Za-z]:[\\/]|\\\\)", t) is not None)
         if not w or w["step"] != "projects" or not is_path:
             return False
-        try:
-            real = os.path.realpath(os.path.expanduser(text.strip()))
-        except OSError:                # Windows: an unreachable network share
-            real = ""
-        if not real or not os.path.isdir(real):
-            self.app.tg.send(chat_id, f"Not a folder: {text.strip()}")
+        real, state = check_folder(t)
+        mac = oscompat.is_macos()
+        if state == FOLDER_SLOW:
+            self.app.tg.send(chat_id, f"⏳ {t} did not answer in time. " + (
+                "If the Mac shows a dialog asking to allow access to a folder, allow it (or "
+                "in System Settings, Privacy & Security, Files and Folders), then send the "
+                "path again. " if mac else "")
+                + "A slow or sleeping network drive can take a while to wake up: send the "
+                "path again in a moment.")
+            return True
+        if state == FOLDER_DENIED:
+            self.app.tg.send(chat_id, (
+                f"🔒 macOS denied access to {t}. Allow it in System Settings, Privacy & "
+                "Security, Files and Folders (or Full Disk Access), then send the path again."
+                if mac else f"🔒 No permission to open {t}. Give the bot's user access to "
+                "it, then send the path again."))
+            return True
+        if not real:
+            self.app.tg.send(chat_id, f"Not a folder: {t}")
             return True
         if real not in w["cands"]:
             w["cands"].append(real)

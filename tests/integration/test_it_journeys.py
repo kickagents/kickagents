@@ -283,5 +283,50 @@ class CrashRecoveryJourney(BotTestCase):
         assert_clean_logs(self, self.bot)
 
 
+# a stand-in for the closed Pro package: on only once a key is saved, and it brings /model
+FAKE_PRO = """
+import os
+
+
+def activate(app, hooks):
+    if not os.path.exists(app.cfg.license_file):
+        app.pro_status = "no key yet"
+        return False
+
+    def model(app, chat_id, st, arg):
+        st.set_model("claude", arg.strip())
+        app.tg.send(chat_id, "Model saved: " + arg.strip())
+    hooks.commands["/model"] = model
+    app.pro_status = "fake Pro"
+    return True
+"""
+
+
+class LicenseJourney(BotTestCase):
+    """BUG-QA-01: the first /license turns Pro on at runtime, and a model picked with /model
+    right after it reaches the agent without a restart."""
+
+    @classmethod
+    def prepare(cls, bot):
+        pkg = os.path.join(bot.env["KICKAGENTS_PRO_PATH"], "kickagents_pro")
+        os.makedirs(pkg)
+        with open(os.path.join(pkg, "__init__.py"), "w", encoding="utf-8") as f:
+            f.write(FAKE_PRO)
+
+    def test_model_picked_after_the_first_license_is_used_at_once(self):
+        self.activate("claude")
+        self.ask("j-free", "echo: j-free")
+        self.assertNotIn("--model", self.calls("j-free")[-1]["argv"])
+        self.say(f"/license {LICENSE}")
+        self.expect("✅ Pro is on. fake Pro", timeout=15)
+        self.say("/model fake-opus")
+        self.expect("Model saved: fake-opus")
+        self.ask("j-pro", "echo: j-pro")
+        argv = self.calls("j-pro")[-1]["argv"]
+        self.assertIn("--model", argv)
+        self.assertEqual(argv[argv.index("--model") + 1], "fake-opus")
+        assert_clean_logs(self, self.bot)
+
+
 if __name__ == "__main__":
     unittest.main()

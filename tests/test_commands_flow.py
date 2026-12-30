@@ -685,6 +685,21 @@ class AppHelperTests(Case):
         self.assertEqual(len(b.cfg.projects), 4)
         self.assertEqual(b._project_notice, "")
 
+    def test_apply_edition_turns_the_model_choice_on_and_off(self):
+        # BUG-QA-01: after /license the saved /model choice was ignored until a restart
+        b, st = self.bot()
+        b._normalize_restored_state()                     # started free: choice not used
+        st.claude_model = "opus"
+        self.assertEqual(st.model_for("claude"), "")
+        b.hooks.commands["/model"] = lambda *a: None      # Pro turned on at runtime
+        b.apply_edition()
+        self.assertEqual(st.model_for("claude"), "opus")
+        self.assertTrue(b.store.get(99).model_choice)     # a chat opened after it too
+        b.hooks.commands.clear()                          # Pro turned off again
+        b.apply_edition()
+        self.assertEqual((st.model_for("claude"), b.store.get(99).model_for("claude"),
+                          b.store.get(100).model_choice), ("", "", False))
+
     def test_ensure_allowed_state_moves_back_into_the_projects(self):
         b, st = self.bot(default_backend="claude")
         st.cwd, st.active, st.session, st.gen = os.path.join(self.dir, "gone"), True, "s", 1
