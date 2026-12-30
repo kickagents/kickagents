@@ -90,7 +90,7 @@ class PrivacyFoldersOnMacOnly(Case):
             started = time.monotonic()
             repos = wizard.find_repos(self.home, timeout=10)
         self.assertLess(time.monotonic() - started, 2, "the scan waited for a guarded folder")
-        guarded = {self.path(f) for f in wizard.MACOS_PRIVACY_DIRS}
+        guarded = {self.path(f) for f in oscompat.MACOS_PRIVACY_DIRS}
         self.assertEqual([p for p in self.looked if p in guarded], [])
         self.assertEqual(sorted(repos), sorted([self.path("code", "app"),
                                                 self.path("code", "Documents", "nested")]))
@@ -153,28 +153,106 @@ class WizardAnswersInTime(Case):
             bot.handle_callback(cbq("wz:agent:claude"))
         self.assertNotIn("not searched", self.projects_text(bot))
 
-    def test_a_typed_path_that_blocks_gets_an_answer(self):
+    def typed(self, path, stat_fn, platform):
+        """Open the projects step, then send `path` while os.stat behaves like stat_fn."""
         bot = setup_app(self.home, code="", allowed={7})
-        real_isdir = os.path.isdir
-        guarded = self.path("Documents", "tool")
-
-        def isdir(path):
-            if str(path) == guarded:
-                self.release.wait(30)              # waits for the privacy dialog
-            return real_isdir(path)
-        with mock.patch.object(wizard, "find_agents", return_value=CLAUDE):
+        with mock.patch.object(wizard, "find_agents", return_value=CLAUDE), \
+                mock.patch.object(oscompat.sys, "platform", platform):
             bot.wiz().start(7)
             bot.handle_callback(cbq("wz:agent:claude"))
             with mock.patch.object(wizard, "PATH_CHECK_SECONDS", 0.3), \
-                    mock.patch.object(wizard.os.path, "isdir", isdir):
+                    mock.patch.object(wizard.os, "stat", stat_fn):
                 started = time.monotonic()
-                self.assertTrue(bot.wiz().on_text(7, guarded))
+                self.assertTrue(bot.wiz().on_text(7, path))
                 self.assertLess(time.monotonic() - started, 2)
-        self.assertIn("did not answer in time", bot.tg.sent[-1][1])
-        self.assertIn("Privacy & Security", bot.tg.sent[-1][1])
         w = bot.wiz().chats[7]                     # not ticked (other systems list it)
-        self.assertFalse([i for i in w["sel"] if w["cands"][i] == guarded])
+        self.assertFalse([i for i in w["sel"] if w["cands"][i] == path])
+        return bot.tg.sent[-1][1]
 
+    def blocking_stat(self, path_to_block):
+        real_stat = os.stat
+
+        def stat_fn(path, *a, **kw):
+            if str(path) == path_to_block:
+                self.release.wait(30)              # the privacy dialog, or a NAS spinning up
+            return real_stat(path, *a, **kw)
+        return stat_fn
+
+    def denying_stat(self, path_to_deny):
+        real_stat = os.stat
+
+        def stat_fn(path, *a, **kw):
+            if str(path) == path_to_deny:
+                raise PermissionError(1, "Operation not permitted", str(path))
+            return real_stat(path, *a, **kw)
+        return stat_fn
+
+    def test_a_typed_path_that_blocks_on_macos_mentions_the_dialog_and_a_slow_drive(self):
+        guarded = self.path("Documents", "tool")
+        text = self.typed(guarded, self.blocking_stat(guarded), "darwin")
+        self.assertIn("did not answer in time", text)
+        self.assertIn("Privacy & Security", text)
+        self.assertIn("network drive", text)
+        self.assertIn("send the path again", text)
+
+    def test_a_typed_path_that_blocks_elsewhere_mentions_only_a_slow_drive(self):
+        for platform in ("linux", "win32"):
+            with self.subTest(platform=platform):
+                nas = self.path("Downloads", "tool")
+                text = self.typed(nas, self.blocking_stat(nas), platform)
+                self.assertIn("did not answer in time", text)
+                self.assertIn("network drive", text)
+                self.assertIn("send the path again", text)
+                self.assertNotIn("Mac", text)
+                self.assertNotIn("Privacy & Security", text)
+
+    def test_a_denied_folder_is_not_called_missing(self):
+        guarded = self.path("Documents", "tool")
+        text = self.typed(guarded, self.denying_stat(guarded), "darwin")
+        self.assertIn("macOS denied access to " + guarded, text)
+        self.assertIn("Privacy & Security, Files and Folders", text)
+        self.assertNotIn("Not a folder", text)
+        text = self.typed(guarded, self.denying_stat(guarded), "linux")
+        self.assertIn("No permission to open " + guarded, text)
+        self.assertNotIn("macOS", text)
+        self.assertNotIn("Not a folder", text)
+
+    def test_a_missing_folder_is_still_not_a_folder(self):
+        gone = self.path("nope")
+        self.assertIn("Not a folder: " + gone, self.typed(gone, os.stat, "darwin"))
+
+    def test_sending_a_slow_path_again_reuses_the_running_check(self):
+        nas = self.path("code", "app")
+        calls = []
+        stat_fn = self.blocking_stat(nas)
+
+        def counting(path, *a, **kw):
+            if str(path) == nas:
+                calls.append(path)
+            return stat_fn(path, *a, **kw)
+        with mock.patch.object(wizard.os, "stat", counting):
+            self.assertEqual(wizard.check_folder(nas, timeout=0.2), ("", wizard.FOLDER_SLOW))
+            self.assertEqual(wizard.check_folder(nas, timeout=0.2), ("", wizard.FOLDER_SLOW))
+            self.assertEqual(len(calls), 1)            # one thread, not one per resend
+            self.release.set()                         # the drive is up
+            self.assertEqual(wizard.check_folder(nas, timeout=2), (nas, wizard.FOLDER_OK))
+        self.assertEqual(len(calls), 1)                # the answer came from that check
+        self.assertEqual(wizard.check_folder(nas, timeout=2), (nas, wizard.FOLDER_OK))
+
+    def test_the_scan_runs_in_the_background_while_the_agent_is_picked(self):
+        # the list is ready when the agent button is tapped: no wait on the polling thread
+        bot = setup_app(self.home, code="", allowed={7})
+        with mock.patch.object(wizard, "SCAN_SECONDS", 0.5), \
+                mock.patch.object(oscompat.sys, "platform", "linux"), \
+                mock.patch.object(wizard.os, "scandir", self.blocking_scandir()), \
+                mock.patch.object(wizard, "find_agents", return_value=CLAUDE):
+            bot.wiz().start(7)
+            time.sleep(0.9)                            # the owner reads "1/4" meanwhile
+            started = time.monotonic()
+            bot.handle_callback(cbq("wz:agent:claude"))
+            elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 0.3, "the scan started only when the agent was picked")
+        self.assertIn("⬜ app · " + os.path.join("~", "code"), buttons(bot.tg.markup[-1][2]))
 
 if __name__ == "__main__":
     unittest.main()

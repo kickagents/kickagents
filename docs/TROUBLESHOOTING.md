@@ -141,7 +141,9 @@ so resending the message usually works.
   by macOS privacy settings. Allow access in System Settings, Privacy & Security, or keep
   projects elsewhere. The setup wizard does not search these folders on macOS (the first
   look would wait for a dialog on the Mac's screen); send the project's full path in the
-  folders step to add it, and answer the dialog on the Mac if one appears.
+  folders step to add it, and answer the dialog on the Mac if one appears. Denied it
+  earlier? Allow the bot in System Settings, Privacy & Security, Files and Folders, then
+  send the path again.
 
 ### Linux (systemd user service)
 

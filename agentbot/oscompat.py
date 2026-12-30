@@ -32,9 +32,14 @@ MACOS_PRIVACY_DIRS = frozenset({"Desktop", "Documents", "Downloads", "Library",
                                 "Pictures", "Movies", "Music"})
 
 
+def is_macos():
+    """Read at call time (not a constant), so tests can switch the platform."""
+    return sys.platform == "darwin"
+
+
 def privacy_guarded_home_dirs():
     """Home folder names a background scan must not open on this system (macOS only)."""
-    return MACOS_PRIVACY_DIRS if sys.platform == "darwin" else frozenset()
+    return MACOS_PRIVACY_DIRS if is_macos() else frozenset()
 
 SIGTERM = signal.SIGTERM
 SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)    # Windows has no SIGKILL

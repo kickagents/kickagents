@@ -31,8 +31,10 @@ import logging
 import os
 import re
 import shutil
+import stat
 import sys
 import threading
+import time
 
 from . import envfile, hooks, keyboard, oscompat
 from .config import Project
@@ -70,9 +72,14 @@ SKIP_DIRS = {"Library", "Applications", "Pictures", "Movies", "Music", "Public",
 # macOS guards Desktop, Documents, Downloads... (oscompat.MACOS_PRIVACY_DIRS): a bot
 # started by launchd would wait for a dialog on the Mac's screen while the owner looks at
 # the phone. They are not scanned on macOS; a project there is added by sending its path.
-MACOS_PRIVACY_DIRS = oscompat.MACOS_PRIVACY_DIRS
+# The scan and a typed-path check run in their own threads, but the polling thread still
+# waits for them, bounded by these limits (other updates wait that long during setup).
 SCAN_SECONDS = 3.0                     # the folder scan never holds the wizard longer
 PATH_CHECK_SECONDS = 5.0               # a typed path: how long to wait for a slow disk
+PATH_REUSE_SECONDS = 120.0             # a timed-out check's late answer stays valid this long
+FOLDER_OK, FOLDER_MISSING, FOLDER_DENIED, FOLDER_SLOW = "ok", "missing", "denied", "slow"
+_path_checks = {}                      # typed path -> its check still running (one per path)
+_path_checks_lock = threading.Lock()
 
 
 def example_path():
@@ -183,28 +190,50 @@ class RepoScan:
         return list(self.repos)
 
 
-def check_folder(text, timeout=None):
-    """A typed path -> (real path or "", timed_out). Off the polling thread: on macOS the
-    first look into Desktop, Documents or Downloads waits for the privacy dialog."""
-    timeout = PATH_CHECK_SECONDS if timeout is None else timeout
-    box = {}
-
-    def work():
-        try:
-            real = os.path.realpath(os.path.expanduser(text))
-            box["real"] = real if os.path.isdir(real) else ""
-        except (OSError, ValueError):      # Windows: an unreachable network share
-            box["real"] = ""
-    t = threading.Thread(target=work, daemon=True, name="path-check")
+def _check_folder_now(text):
+    """(real path or "", FOLDER_*), on the calling thread."""
     try:
-        t.start()
-    except RuntimeError:
-        work()
-        return box.get("real", ""), False
-    t.join(timeout)
-    if t.is_alive():
-        return "", True
-    return box.get("real", ""), False
+        real = os.path.realpath(os.path.expanduser(text))
+        st = os.stat(real)
+    except PermissionError:            # macOS: the privacy dialog was denied
+        return "", FOLDER_DENIED
+    except (OSError, ValueError):      # missing; Windows: an unreachable network share
+        return "", FOLDER_MISSING
+    return (real, FOLDER_OK) if stat.S_ISDIR(st.st_mode) else ("", FOLDER_MISSING)
+
+
+def check_folder(text, timeout=None):
+    """A typed path -> (real path or "", FOLDER_*). In its own thread, waited for up to
+    `timeout` (PATH_CHECK_SECONDS): on macOS the first look into Desktop, Documents or
+    Downloads waits for the privacy dialog, and a sleeping network drive can take long to
+    spin up. A check that timed out is reused when the same path is sent again (its answer
+    too, if it came within PATH_REUSE_SECONDS), so resends do not pile up threads."""
+    timeout = PATH_CHECK_SECONDS if timeout is None else timeout
+    with _path_checks_lock:
+        running = _path_checks.get(text)
+        if running is not None and not running[0].is_alive() and \
+                time.monotonic() - running[1].get("done", 0) > PATH_REUSE_SECONDS:
+            running = None                     # an old answer: look again
+        if running is None:
+            box = {}
+
+            def work():
+                box["result"] = _check_folder_now(text)
+                box["done"] = time.monotonic()
+            running = (threading.Thread(target=work, daemon=True, name="path-check"), box)
+            try:
+                running[0].start()
+            except RuntimeError:       # cannot start a thread: check here
+                return _check_folder_now(text)
+            _path_checks[text] = running
+    thread, box = running
+    thread.join(timeout)
+    if thread.is_alive():
+        return "", FOLDER_SLOW
+    with _path_checks_lock:
+        if _path_checks.get(text) is running:
+            del _path_checks[text]             # answered: the next send looks again
+    return box.get("result", ("", FOLDER_MISSING))
 
 
 def last_activity(repo):
@@ -431,12 +460,22 @@ class Wizard:
             (oscompat.IS_WINDOWS and re.match(r"^(?:[A-Za-z]:[\\/]|\\\\)", t) is not None)
         if not w or w["step"] != "projects" or not is_path:
             return False
-        real, timed_out = check_folder(t)
-        if timed_out:
-            self.app.tg.send(chat_id, f"⏳ {t} did not answer in time. If the Mac shows a "
-                             "dialog asking to allow access to a folder, allow it (or in "
-                             "System Settings, Privacy & Security, Files and Folders), then "
-                             "send the path again.")
+        real, state = check_folder(t)
+        mac = oscompat.is_macos()
+        if state == FOLDER_SLOW:
+            self.app.tg.send(chat_id, f"⏳ {t} did not answer in time. " + (
+                "If the Mac shows a dialog asking to allow access to a folder, allow it (or "
+                "in System Settings, Privacy & Security, Files and Folders), then send the "
+                "path again. " if mac else "")
+                + "A slow or sleeping network drive can take a while to wake up: send the "
+                "path again in a moment.")
+            return True
+        if state == FOLDER_DENIED:
+            self.app.tg.send(chat_id, (
+                f"🔒 macOS denied access to {t}. Allow it in System Settings, Privacy & "
+                "Security, Files and Folders (or Full Disk Access), then send the path again."
+                if mac else f"🔒 No permission to open {t}. Give the bot's user access to "
+                "it, then send the path again."))
             return True
         if not real:
             self.app.tg.send(chat_id, f"Not a folder: {t}")
