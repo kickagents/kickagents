@@ -10,10 +10,13 @@ This document says what protects you, what does not, and what you should do abou
   outbound HTTPS only, **no open port, no tunnel, no web server**.
 - There is **no kickagents server** in the path of your prompts, code or answers. Your
   messages go Telegram -> your bot -> the agent CLI on your machine, and back.
-  The only call to a kickagents server is Pro's license renewal: once a day it sends the
-  license key (your Telegram id, license id, plan, expiry) to
-  `https://license.kickagents.com/v1/renew` and nothing else. Set
-  `KICKAGENTS_LICENSE_SERVER=` (empty) to turn it off and renew with `/license <key>` by hand.
+  Pro makes two calls to a kickagents server, once a day and after each start:
+  `https://license.kickagents.com/v1/renew` (retried if the server does not answer) with the license
+  key (your Telegram id, license id, plan, issue date, expiry, paid-until date) for a fresh
+  key, and `/v1/updates` with the same key plus your Python version, OS and CPU type to
+  learn about a newer Pro build. Keys last 7 days (2 days for a Team member), so without
+  these calls (no connection, or `KICKAGENTS_LICENSE_SERVER=` empty) Pro pauses after up to
+  7 days (up to 2 for a Team member) and the free edition keeps running.
   The first `/license <key>` also downloads the Pro package from the same server over
   HTTPS. The server is not trusted with that code: every Pro build has a manifest (file,
   SHA-256, size, version, platform) signed offline with a release key whose public half is
@@ -122,10 +125,11 @@ through, and **files the agent sends are not changed**.
 - Chat state (current folder, session id, settings) is kept next to the audit log
   (`<audit log>.state.json`), with the first 200 characters (masked) of a running
   prompt so a restart can name it.
-- Nothing is sent anywhere except to Telegram and to the agent CLIs you run.
-- Pro: the license key is checked **offline** (a signature bound to your Telegram user id).
-  Key renewal and updates contact the license server with your Telegram user id and
-  license id only, never prompts, code or files.
+- Nothing is sent anywhere except to Telegram, to the agent CLIs you run and, with Pro, the
+  two license calls below.
+- Pro: the license key is checked on your computer (a signature bound to your Telegram user
+  id). Key renewal and updates send the license key (and for updates your Python version,
+  OS and CPU type) to the license server, never prompts, code or files.
 
 ## Recommended setup for teams and sensitive code
 
