@@ -11,6 +11,10 @@ All notable changes to the open core are listed here. Versions follow
   every agent. Nothing listens in the free edition; a failing observer is logged and skipped.
 - `secrets.env` writes in one process take turns, so two settings saved at the same moment
   (the setup wizard and an add-on) both survive.
+- Approvals can be answered from another channel than the card's buttons:
+  `ApprovalBroker.listeners` see each request and its outcome, `decide()` answers it (the
+  first answer wins, the card then says where and when it was answered) and `extra_rows`
+  adds buttons under the card. `pro_api` exports `approvals`.
 - macOS: the setup wizard no longer stops at "2/4 · Which folders". Its search for git
   projects looked into Desktop, Documents and Downloads, and macOS holds a background
   process's first look there until somebody answers a dialog on the Mac's screen. Those

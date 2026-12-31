@@ -289,6 +289,11 @@ class Request:
         self.allow = False
         self.reason = ""
         self.message_id = None
+        self.created = time.time()
+        self.choice = ""              # what decided it: y, n, a, or "" (timeout, task ended)
+        self.via = ""                 # the channel that answered ("" = this chat's buttons)
+        self.decided_at = 0.0
+        self.card_text = ""           # the card's text once it was answered
 
 
 class Run:
@@ -312,6 +317,11 @@ class ApprovalBroker:
         self.path = os.path.join(self.dir, SOCKET_NAME)
         self.sock = None
         self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        # fn(kind, request) with kind "request" (a card goes out) or "resolved" (answered,
+        # timed out or the task ended): another channel (a phone UI) shows the same request
+        self.listeners = []
+        # fn(request) -> extra button rows under the card (say a button that opens that UI)
+        self.extra_rows = None
 
     # -- lifecycle --
     def start(self):
@@ -416,7 +426,10 @@ class ApprovalBroker:
                 return True, ""
             req.id = self._new_id()
             self.requests[req.id] = req
+        self._notify("request", req)
         self._send_card(req)
+        if req.done.is_set() and req.message_id:      # answered elsewhere while it was sent
+            self._edit_resolved(req)
         self._set_waiting(run, True)
         reminded = False
         deadline = time.monotonic() + self.timeout_sec
@@ -450,6 +463,11 @@ class ApprovalBroker:
         if req.rules:                             # not for calls no rule can cover
             rows.append([{"text": f"✅ Always allow {req.rule}"[:100],
                           "callback_data": f"ap:{req.id}:a"}])
+        if self.extra_rows is not None:
+            try:
+                rows += list(self.extra_rows(req) or [])
+            except Exception as e:  # an add-on's button must not cost the owner the card
+                logger.warning("approvals extra buttons: %s", e, exc_info=True)
         markup = {"inline_keyboard": rows}
         # a question: this one notifies
         req.message_id = self.tg.send_card(run.chat_id, text, markup, silent=False)
@@ -463,18 +481,64 @@ class ApprovalBroker:
             except Exception as e:  # a card glitch must not block a decision
                 logger.warning("approvals card: %s", e, exc_info=True)
 
-    def _resolve(self, req, allow, reason, card_text):
+    def _resolve(self, req, allow, reason, card_text, choice="", via="", remember=False):
+        """Settle a request once: the first answer wins, whatever channel it came from.
+        False when it was already settled (a double tap, the other channel was faster).
+        `remember`: store the request's "always" rules, under the same lock and only when
+        this answer wins (an "Always" that lost to a Deny must not allow anything later)."""
         with self.lock:
             if req.done.is_set():
                 return False
+            if remember and req.rules:
+                self.rules.setdefault((req.run.chat_id, req.run.cwd), set()).update(req.rules)
             self.requests.pop(req.id, None)
             req.allow, req.reason = allow, reason
+            req.choice, req.via, req.decided_at = choice, via, time.time()
+            req.card_text = card_text
             req.done.set()
         if req.message_id:
-            text = (f"{card_text}\n\n{req.run.agent} · {req.tool}:\n"
-                    f"{preview(req.tool, req.input)}")
-            self.tg.edit_message(req.run.chat_id, req.message_id, text, None)
+            self._edit_resolved(req)
+        self._notify("resolved", req)
         return True
+
+    def _edit_resolved(self, req):
+        text = (f"{req.card_text}\n\n{req.run.agent} · {req.tool}:\n"
+                f"{preview(req.tool, req.input)}")
+        self.tg.edit_message(req.run.chat_id, req.message_id, text, None)
+
+    def _notify(self, kind, req):
+        for fn in list(self.listeners):
+            try:
+                fn(kind, req)
+            except Exception as e:  # a listener bug must not block a decision
+                logger.warning("approvals listener (%s): %s", kind, e, exc_info=True)
+
+    def get(self, rid):
+        """The pending request with this id, or None."""
+        with self.lock:
+            return self.requests.get(rid)
+
+    def decide(self, rid, chat_id, choice, via=""):
+        """Answer request `rid` of `chat_id` with y (allow), n (deny) or a (always) from any
+        channel. `via` names a channel other than the card's buttons ("Mini App"): the card
+        then says where and when it was answered. Returns "allowed", "always" or "denied",
+        or None when the request is gone (answered, timed out, the task ended) or belongs to
+        another chat. Shares `_resolve` with the buttons, so the first answer wins. Any choice
+        other than y or a is a denial (the safe answer)."""
+        with self.lock:
+            req = self.requests.get(rid)
+        if req is None or req.run.chat_id != chat_id:
+            return None
+        where = f" in {via}, {time.strftime('%H:%M')}" if via else ""
+        if choice == "a" and req.rules:
+            done = self._resolve(req, True, "", f"✅ Allowed{where}, and from now on: {req.rule}",
+                                 "a", via, remember=True)
+            return "always" if done else None
+        if choice in ("y", "a"):
+            done = self._resolve(req, True, "", f"✅ Allowed{where}", "y", via)
+            return "allowed" if done else None
+        done = self._resolve(req, False, "The owner denied this.", f"❌ Denied{where}", "n", via)
+        return "denied" if done else None
 
     def on_callback(self, cbq, chat_id, data):
         """`ap:<id>:y|n|a` from the owner. Answers the callback query."""
@@ -498,17 +562,9 @@ class ApprovalBroker:
             # tapped before send_card returned (a slow reply from Telegram): the card is the
             # message the button sits on, so it still gets its "Allowed"/"Denied" text
             req.message_id = (cbq.get("message") or {}).get("message_id")
-        if choice == "a" and req.rules:
-            with self.lock:
-                self.rules.setdefault((chat_id, req.run.cwd), set()).update(req.rules)
-            done = self._resolve(req, True, "", f"✅ Allowed, and from now on: {req.rule}")
-            self.tg.answer_cbq(cbq_id, "Always allowed" if done else None)
-        elif choice in ("y", "a"):
-            done = self._resolve(req, True, "", "✅ Allowed")
-            self.tg.answer_cbq(cbq_id, "Allowed" if done else None)
-        else:
-            done = self._resolve(req, False, "The owner denied this.", "❌ Denied")
-            self.tg.answer_cbq(cbq_id, "Denied" if done else None)
+        outcome = self.decide(rid, chat_id, choice)
+        self.tg.answer_cbq(cbq_id, {"always": "Always allowed", "allowed": "Allowed",
+                                    "denied": "Denied"}.get(outcome or ""))
 
     def forget_rules(self, chat_id):
         with self.lock:
