@@ -110,6 +110,26 @@ class ChannelTests(unittest.TestCase):
         self.assertIn("and from now on: Bash: git push", self.tg.edits[-1][1])
         self.assertEqual(self.broker.ask(self.key, "Bash", {"command": "git push"}), (True, ""))
 
+    def test_an_always_that_loses_the_race_stores_no_rule(self):
+        t, out = self.ask_async()
+        req = self.wait_request()
+        self.broker.on_callback({"id": "q", "message": {"message_id": 1}}, 7, f"ap:{req.id}:n")
+        t.join(3)
+        self.assertFalse(out["r"][0])
+        # the phone's "Always" arrives a moment later: too late, and it must not allow later
+        done = self.broker._resolve(req, True, "", "late", "a", "Mini App", remember=True)
+        self.assertFalse(done)
+        self.assertEqual(self.broker.rules, {})
+        self.assertIsNone(self.broker.decide(req.id, 7, "a", via="Mini App"))
+        self.assertEqual(self.broker.rules, {})
+
+    def test_unknown_choices_deny(self):
+        t, out = self.ask_async()
+        req = self.wait_request()
+        self.assertEqual(self.broker.decide(req.id, 7, "maybe", via="Mini App"), "denied")
+        t.join(3)
+        self.assertFalse(out["r"][0])
+
     def test_the_task_ending_is_reported_as_resolved(self):
         t, out = self.ask_async()
         req = self.wait_request()

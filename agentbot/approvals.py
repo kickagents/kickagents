@@ -481,12 +481,16 @@ class ApprovalBroker:
             except Exception as e:  # a card glitch must not block a decision
                 logger.warning("approvals card: %s", e, exc_info=True)
 
-    def _resolve(self, req, allow, reason, card_text, choice="", via=""):
+    def _resolve(self, req, allow, reason, card_text, choice="", via="", remember=False):
         """Settle a request once: the first answer wins, whatever channel it came from.
-        False when it was already settled (a double tap, the other channel was faster)."""
+        False when it was already settled (a double tap, the other channel was faster).
+        `remember`: store the request's "always" rules, under the same lock and only when
+        this answer wins (an "Always" that lost to a Deny must not allow anything later)."""
         with self.lock:
             if req.done.is_set():
                 return False
+            if remember and req.rules:
+                self.rules.setdefault((req.run.chat_id, req.run.cwd), set()).update(req.rules)
             self.requests.pop(req.id, None)
             req.allow, req.reason = allow, reason
             req.choice, req.via, req.decided_at = choice, via, time.time()
@@ -519,17 +523,16 @@ class ApprovalBroker:
         channel. `via` names a channel other than the card's buttons ("Mini App"): the card
         then says where and when it was answered. Returns "allowed", "always" or "denied",
         or None when the request is gone (answered, timed out, the task ended) or belongs to
-        another chat. Shares `_resolve` with the buttons, so the first answer wins."""
+        another chat. Shares `_resolve` with the buttons, so the first answer wins. Any choice
+        other than y or a is a denial (the safe answer)."""
         with self.lock:
             req = self.requests.get(rid)
         if req is None or req.run.chat_id != chat_id:
             return None
         where = f" in {via}, {time.strftime('%H:%M')}" if via else ""
         if choice == "a" and req.rules:
-            with self.lock:
-                self.rules.setdefault((chat_id, req.run.cwd), set()).update(req.rules)
             done = self._resolve(req, True, "", f"✅ Allowed{where}, and from now on: {req.rule}",
-                                 "a", via)
+                                 "a", via, remember=True)
             return "always" if done else None
         if choice in ("y", "a"):
             done = self._resolve(req, True, "", f"✅ Allowed{where}", "y", via)
