@@ -81,6 +81,16 @@ class ArgvTests(unittest.TestCase):
 
         self.assertEqual(argv[argv.index("--model") + 1], "gpt-test-high")
 
+    def test_cursor_full_variant_keeps_its_own_effort(self):
+        # a full variant already names its effort: no second suffix (grok-4.7-medium-medium)
+        for model in ("grok-4.7-medium", "grok-4.7-medium-fast", "gpt-5.1-high"):
+            with self.subTest(model=model):
+                st = ChatState(cwd="/repo")
+                st.cursor_model = model
+                st.cursor_effort = "medium"
+                argv = backends.get("cursor").build_argv(cfg(), "hi", "/repo", None, st)
+                self.assertEqual(argv[argv.index("--model") + 1], model)
+
     def test_approval_options_go_before_the_prompt(self):
         from agentbot.backends.base import add_options
         argv = backends.get("claude").build_argv(cfg(), "-x", "/repo", None, ChatState(cwd="/repo"))

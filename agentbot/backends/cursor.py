@@ -53,7 +53,9 @@ class CursorBackend(Backend):
     def _model_arg(self, st):
         model = st.model_for("cursor").strip()
         effort = st.effort_for("cursor")
-        if model and effort:                # older choices: a family plus an effort
+        # older choices: a family plus an effort. A full variant (grok-4.7-medium) already
+        # names its effort: adding it again made an unknown model (grok-4.7-medium-medium).
+        if model and effort and not _split_model_effort(re.sub(r"-fast$", "", model))[1]:
             model = self._effort_variants.get((model, effort), f"{model}-{effort}")
         return model if model and model != "auto" else ""
 
