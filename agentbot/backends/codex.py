@@ -110,6 +110,7 @@ class CodexBackend(Backend):
         elif t == "item.started":
             it = o.get("item", {})
             if it.get("type") == "command_execution":
+                sink.event("tool", name="Bash", input={"command": it.get("command", "")})
                 sink.emit(_cmd_block("Bash", it.get("command", "")))
         elif t == "item.completed":
             it = o.get("item", {})
@@ -123,9 +124,12 @@ class CodexBackend(Backend):
                     status == "failed" and "approval" in out.lower())):
                 what = str(it.get("command") or "command")
                 sink.blocked.append(what)
+                sink.event("tool_result", ok=False, text=f"not allowed: {what[:160]}")
                 sink.emit(f"⛔ not allowed: {what[:160]}")
             elif itype == "command_execution" and it.get("exit_code") not in (None, 0):
                 tail = out.strip().replace("\n", " ")[-200:]
+                sink.event("tool_result", ok=False,
+                           text=f"exit {it.get('exit_code')}" + (f": {tail}" if tail else ""))
                 sink.emit(f"  ↳ exit {it.get('exit_code')}" + (f": {tail}" if tail else ""))
             elif itype == "agent_message":
                 txt = it.get("text", "")
@@ -147,8 +151,11 @@ class CodexBackend(Backend):
                     kind = ch.get("kind")
                     _note_paths(sink, ch, existed=None if not kind else kind != "add")
                 paths = ", ".join(c.get("path", "") for c in changes)
+                sink.event("tool", name="Edit", input={"paths": [str(c.get("path", ""))
+                                                                  for c in changes]})
                 sink.emit("✏️ " + paths[:120])
             elif itype == "mcp_tool_call":
+                sink.event("tool", name=f"{it.get('server')}/{it.get('tool')}", input={})
                 sink.emit(f"🔧 {it.get('server')}/{it.get('tool')}")
         elif t == "turn.completed":
             sink.result = True

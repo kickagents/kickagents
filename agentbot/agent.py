@@ -352,6 +352,7 @@ class Runner:
 
     def emit(self, line):
         line = outputs.strip_send_markers(line)   # files go out after the answer
+        self.sink.event("line", text=line)
         if self.intercept_emit(line):
             return
         self.last_out = time.monotonic()
@@ -500,11 +501,16 @@ class Runner:
                 (self.backend.name == "claude" or (callable(live) and live(self.cfg))):
             label = getattr(self.backend, "label", "") or self.backend.name.capitalize()
             self.approval_key = broker.register(self.chat_id, self.cwd, label, self.card)
+        self.sink.event("start", backend=self.backend.name, cwd=self.cwd or "", prompt=self.prompt)
+        outcome = (self.session, "the run failed")    # what `end` says if _run raises
         try:
-            return self._run()
+            outcome = self._run()
+            return outcome
         finally:
             if self.approval_key:
                 broker.unregister(self.approval_key)
+            self.sink.event("end", session=outcome[0], error=outcome[1],
+                            answer=self.sink.answer or "", cancelled=bool(self.st.cancelled))
 
     def _run(self):
         """One turn: start the CLI, wait for the answer (and, in the free edition, for its

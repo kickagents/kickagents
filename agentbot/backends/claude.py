@@ -81,6 +81,7 @@ class ClaudeBackend(Backend):
         elif t == "user":
             for c in o.get("message", {}).get("content", []):
                 if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("is_error"):
+                    sink.event("tool_result", ok=False, text="tool returned an error")
                     sink.emit("  ⚠️ tool returned an error")
         elif t == "system":
             if o.get("model"):
