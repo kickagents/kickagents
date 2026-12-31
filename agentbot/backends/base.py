@@ -19,7 +19,9 @@ logger = logging.getLogger(__name__)
 
 # What `Sink.event` reports to observers (an add-on such as a phone UI keeps its own log):
 #   start        {backend, cwd, prompt}       the run is about to launch the CLI
-#   line         {text}                       one live progress line, as handed to `emit`
+#   line         {text}                       one live progress line, as handed to `emit` (sent
+#                                             before Runner.intercept_emit, so observers also see
+#                                             the lines a subclass takes over, say after detaching)
 #   tool         {name, input}                the agent calls a tool (input: the raw arguments)
 #   tool_result  {ok, text}                   a tool ended with an error or a non-zero exit
 #   end          {session, error, answer, cancelled}   the turn is over
