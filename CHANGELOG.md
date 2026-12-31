@@ -9,6 +9,8 @@ All notable changes to the open core are listed here. Versions follow
 - Add-ons can follow a run as structured events: `Sink.observe(fn)` gets `start`, `line`,
   `tool` (name and raw arguments), `tool_result` (a failed tool) and `end` for every turn of
   every agent. Nothing listens in the free edition; a failing observer is logged and skipped.
+- `secrets.env` writes in one process take turns, so two settings saved at the same moment
+  (the setup wizard and an add-on) both survive.
 - macOS: the setup wizard no longer stops at "2/4 · Which folders". Its search for git
   projects looked into Desktop, Documents and Downloads, and macOS holds a background
   process's first look there until somebody answers a dialog on the Mac's screen. Those

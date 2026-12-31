@@ -10,8 +10,14 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import threading
 
 from . import oscompat
+
+# One writer at a time in this process: the setup wizard, Settings and add-ons (say the Pro
+# Mini App saving its address) may save at the same moment, and each write reads the file
+# first, so without it the later write would drop the earlier one's change.
+_WRITE_LOCK = threading.RLock()
 
 _LINE = re.compile(r'^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$')
 
@@ -102,7 +108,13 @@ def read(path, home=None):
 
 
 def set_vars(path, values):
-    """Set (or, with value None, remove) variables in the file, creating it if needed."""
+    """Set (or, with value None, remove) variables in the file, creating it if needed.
+    Writers in this process take turns (read, change, replace as one step)."""
+    with _WRITE_LOCK:
+        _set_vars(path, values)
+
+
+def _set_vars(path, values):
     try:
         with open(path, encoding="utf-8-sig") as f:
             lines = f.read().splitlines()
