@@ -6,7 +6,7 @@ ship a matching Pro first. tests/test_pro_api.py checks that every name still ex
 Extension points (commands, buttons, events, runner class) are registered in hooks.py.
 """
 
-from . import agent, backends, hooks, navigation, oscompat, pro_download, redact, render
+from . import agent, approvals, backends, hooks, navigation, oscompat, pro_download, redact, render
 from .agent import Runner
 from .agent import _reap as reap
 from .backends import Backend, ClaudeBackend, CodexBackend, CursorBackend, Sink
@@ -19,7 +19,7 @@ from .pro_download import _get as http_get
 __all__ = [
     "APP_ATTRIBUTES", "APP_METHODS", "TELEGRAM_METHODS",
     "Backend", "ClaudeBackend", "CodexBackend", "CursorBackend", "Runner", "Sink",
-    "agent", "backends", "codex_model_info", "enter_dir", "hooks", "http_get",
+    "agent", "approvals", "backends", "codex_model_info", "enter_dir", "hooks", "http_get",
     "is_allowed_path", "is_hidden", "navigation", "oscompat", "pro_download",
     "project_by_name", "project_for_path", "project_root", "reap", "redact", "render",
     "split_model_effort",
