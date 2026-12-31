@@ -199,10 +199,11 @@ class CursorBackend(Backend):
         _note_paths(sink, args)
         sub = o.get("subtype")
         if sub == "started":
+            label = kind[:-8] if kind.endswith("ToolCall") else (kind or "tool")
+            sink.event("tool", name="Bash" if kind == "shellToolCall" else label, input=args)
             if kind == "shellToolCall" and str(args.get("command", "")).strip():
                 sink.emit(_cmd_block("Bash", args["command"]))
             else:
-                label = kind[:-8] if kind.endswith("ToolCall") else (kind or "tool")
                 sink.emit(f"🔧 {label} {_short_input(args)}".rstrip())
         elif sub == "completed":
             res = body.get("result") if isinstance(body.get("result"), dict) else {}
@@ -211,6 +212,7 @@ class CursorBackend(Backend):
                 what = str(denied.get("command") or denied.get("path") or args.get("command")
                            or args.get("path") or kind)
                 sink.blocked.append(what)
+                sink.event("tool_result", ok=False, text=f"not allowed: {what[:160]}")
                 sink.emit(f"⛔ not allowed: {what[:160]}")
                 return
             # a non-zero shell exit lands under result.failure (result.success is
@@ -219,8 +221,10 @@ class CursorBackend(Backend):
             code = detail.get("exitCode") if isinstance(detail, dict) else None
             if code not in (None, 0):
                 err = (detail.get("stderr") or "").strip().replace("\n", " ")[:200]
+                sink.event("tool_result", ok=False, text=f"exit {code}" + (f": {err}" if err else ""))
                 sink.emit(f"  ↳ exit {code}" + (f": {err}" if err else ""))
             elif res.get("error"):
+                sink.event("tool_result", ok=False, text=str(res["error"])[:200])
                 sink.emit(f"  ⚠️ {str(res['error'])[:200]}")
 
     def _model_line(self, sink, st, cfg):

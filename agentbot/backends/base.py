@@ -3,6 +3,7 @@ Backend interface with the free-edition defaults."""
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from typing import TYPE_CHECKING, Any, Callable
@@ -13,6 +14,16 @@ from ..outputs import touched_path as outputs_touched_path
 if TYPE_CHECKING:
     from ..config import Config
     from ..state import ChatState
+
+logger = logging.getLogger(__name__)
+
+# What `Sink.event` reports to observers (an add-on such as a phone UI keeps its own log):
+#   start        {backend, cwd, prompt}       the run is about to launch the CLI
+#   line         {text}                       one live progress line, as handed to `emit`
+#   tool         {name, input}                the agent calls a tool (input: the raw arguments)
+#   tool_result  {ok, text}                   a tool ended with an error or a non-zero exit
+#   end          {session, error, answer, cancelled}   the turn is over
+EVENT_KINDS = ("start", "line", "tool", "tool_result", "end")
 
 # --------------------------------------------------------------------------- #
 # Streaming sink - the mutable accumulator a backend fills while parsing events
@@ -50,6 +61,21 @@ class Sink:
         self.stale_turns = 0             # Claude: turns for notices left from an earlier run
         self.call_usage = False          # last_usage came from one API call, not a sum
         self.cursor_deltas = ""          # Cursor: text of the partial-output deltas so far
+        # fn(kind, data) per structured event (see EVENT_KINDS); empty in the free edition
+        self.observers: list[Callable[[str, dict[str, Any]], None]] = []
+
+    def observe(self, fn: Callable[[str, dict[str, Any]], None]) -> None:
+        """Call `fn(kind, data)` for every structured event of this run."""
+        self.observers.append(fn)
+
+    def event(self, kind: str, **data: Any) -> None:
+        """Tell the observers about one event. A failing observer is logged and skipped:
+        it must never cost the run its answer."""
+        for fn in list(self.observers):
+            try:
+                fn(kind, data)
+            except Exception as e:  # an observer bug must not break the run
+                logger.warning("sink observer (%s): %s", kind, e, exc_info=True)
 
     def hint(self, text: str) -> None:
         if not self.wrote_hint:
@@ -100,6 +126,7 @@ def _emit_tool(sink: Sink, name: str, inp: dict | None) -> None:
     """Emit a tool call - shell commands as a code block, everything else compact."""
     inp = inp or {}
     _note_paths(sink, inp)
+    sink.event("tool", name=name or "", input=inp)
     cmd = inp.get("command")
     if isinstance(cmd, str) and cmd.strip():
         sink.emit(_cmd_block(name or "cmd", cmd))
