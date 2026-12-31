@@ -23,6 +23,17 @@ from .base import (
 BRIDGE = helpers.path("acp_bridge")
 
 
+def _own_effort(model) -> str:
+    """The effort a Cursor model id names itself ("" for a family): grok-4.7-medium,
+    grok-4.7-medium-fast, claude-4.6-opus-high-thinking, muse-ember-1.1-minimal."""
+    text = re.sub(r"(-fast|-thinking)+$", "", str(model or ""))
+    suffix = _split_model_effort(text)[1]
+    if suffix:
+        return suffix
+    match = re.search(r"-(minimal|none)$", text, re.I)
+    return match.group(1).lower() if match else ""
+
+
 def _turn_tokens_line(used, window):
     """Cursor reports the tokens of the whole turn (every model call added up), not how
     full the context is, so a percentage of the window would be wrong (it showed 521%)."""
@@ -52,10 +63,12 @@ class CursorBackend(Backend):
 
     def _model_arg(self, st):
         model = st.model_for("cursor").strip()
+        if model == "auto":                 # Cursor picks the model: no effort suffix either
+            return ""
         effort = st.effort_for("cursor")
         # older choices: a family plus an effort. A full variant (grok-4.7-medium) already
         # names its effort: adding it again made an unknown model (grok-4.7-medium-medium).
-        if model and effort and not _split_model_effort(re.sub(r"-fast$", "", model))[1]:
+        if model and effort and not _own_effort(model):
             model = self._effort_variants.get((model, effort), f"{model}-{effort}")
         return model if model and model != "auto" else ""
 
@@ -244,8 +257,8 @@ class CursorBackend(Backend):
                 self.usage_report() or self.usage_line() or "📊 limits: unavailable"]
 
     def effort_label(self, cfg, st, model):
-        _base, suffix = _split_model_effort(re.sub(r"-fast$", "", str(model or "")))
-        return st.effort_for("cursor") or suffix or "managed by Cursor"
+        # a model that names its own effort runs with it, whatever effort is saved
+        return _own_effort(model) or st.effort_for("cursor") or "managed by Cursor"
 
 
     def login_argv(self, cfg):

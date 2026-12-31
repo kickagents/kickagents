@@ -83,13 +83,36 @@ class ArgvTests(unittest.TestCase):
 
     def test_cursor_full_variant_keeps_its_own_effort(self):
         # a full variant already names its effort: no second suffix (grok-4.7-medium-medium)
-        for model in ("grok-4.7-medium", "grok-4.7-medium-fast", "gpt-5.1-high"):
+        for model in ("grok-4.7-medium", "grok-4.7-medium-fast", "gpt-5.1-high",
+                      "claude-4.6-opus-high-thinking", "muse-ember-1.1-minimal", "gpt-6-sol-none"):
             with self.subTest(model=model):
                 st = ChatState(cwd="/repo")
                 st.cursor_model = model
                 st.cursor_effort = "medium"
                 argv = backends.get("cursor").build_argv(cfg(), "hi", "/repo", None, st)
                 self.assertEqual(argv[argv.index("--model") + 1], model)
+
+    def test_cursor_family_still_gets_the_saved_effort(self):
+        for model, want in (("gpt-5.3-codex", "gpt-5.3-codex-high"), ("composer-2.5", "composer-2.5-high")):
+            with self.subTest(model=model):
+                st = ChatState(cwd="/repo")
+                st.cursor_model = model
+                st.cursor_effort = "high"
+                argv = backends.get("cursor").build_argv(cfg(), "hi", "/repo", None, st)
+                self.assertEqual(argv[argv.index("--model") + 1], want)
+
+    def test_cursor_auto_sends_no_model(self):
+        st = ChatState(cwd="/repo")
+        st.cursor_model = "auto"
+        st.cursor_effort = "high"
+        self.assertNotIn("--model", backends.get("cursor").build_argv(cfg(), "hi", "/repo", None, st))
+
+    def test_cursor_effort_label_prefers_the_models_own_effort(self):
+        st = ChatState(cwd="/repo")
+        st.cursor_effort = "medium"
+        backend = backends.get("cursor")
+        self.assertEqual(backend.effort_label(cfg(), st, "grok-4.7-high"), "high")
+        self.assertEqual(backend.effort_label(cfg(), st, "gpt-5.3-codex"), "medium")
 
     def test_approval_options_go_before_the_prompt(self):
         from agentbot.backends.base import add_options
